@@ -1,0 +1,27 @@
+// expect: E0417
+struct Box[T] {
+    item: T,
+}
+
+// Generic: which Box would it make?
+sample fn boxed[T](item: T) -> Box[T] {
+    return Box { item: item };
+}
+
+struct Rule {
+    apply: fn(i64) -> i64,
+}
+
+// A function is not a generated value.
+sample fn rule(apply: fn(i64) -> i64) -> Rule {
+    return Rule { apply: apply };
+}
+
+fn main() uses io {
+    let b: Box[i64] = boxed(1);
+    let r: Rule = rule(fn(x: i64) -> i64 {
+        return x;
+    });
+    let f: fn(i64) -> i64 = r.apply;
+    print("{b.item} {f(2)}");
+}

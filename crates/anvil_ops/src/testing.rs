@@ -103,6 +103,7 @@ pub(crate) fn run_one(
             match anvil_interp::run_property(program, i, cases, seed, max_steps, rec.as_deref_mut(), host) {
                 Property::Passed { .. } => {}
                 Property::Stopped(m) => (ran.failure, ran.stopped) = (Some(m), true),
+                Property::Unmade(m) => ran.failure = Some(format!("an input could not be made: {m}")),
                 Property::Failed { case, inputs, message, output, shrinks } => {
                     let shown: Vec<String> = t
                         .inputs
@@ -149,6 +150,10 @@ pub(crate) enum Checked {
     Stopped {
         inputs: String,
     },
+    /// An argument could not be made, since a sample fn failed: the message says how.
+    Unmade {
+        message: String,
+    },
     /// It kept its steps bound on every call, but its steps grow faster than the bound does.
     /// It kept its bounds on every call, but what one bounds (`clause`, in `unit`) grows faster
     /// than the bound does.
@@ -171,7 +176,9 @@ pub(crate) fn check_contracts(
     let steps = max_steps.map_or(CONTRACT_STEPS, |m| m.min(CONTRACT_STEPS));
     let mut out = Vec::new();
     for (id, f) in program.funcs.iter().enumerate() {
-        let has_contract = !f.requires.is_empty() || !f.ensures.is_empty() || f.steps.is_some() || f.allocs.is_some();
+        // A sample fn promises a value for any arguments, whether or not it says more.
+        let has_contract =
+            !f.requires.is_empty() || !f.ensures.is_empty() || f.steps.is_some() || f.allocs.is_some() || f.sample;
         if f.module != 0 || f.captures.is_some() || f.external.is_some() || !has_contract {
             continue;
         }
@@ -212,6 +219,7 @@ pub(crate) fn check_contracts(
                 Checked::Broken { inputs: shown(&inputs), message, shrinks }
             }
             Contract::Stopped { inputs } => Checked::Stopped { inputs: shown(&inputs) },
+            Contract::Unmade { message } => Checked::Unmade { message },
         };
         out.push((id, checked));
     }

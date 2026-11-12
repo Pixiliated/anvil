@@ -52,13 +52,18 @@ pub(crate) struct Measured {
 
 /// The runs measured from a file's tests and its golden run. `golden` is the golden check's
 /// status and counts.
-pub(crate) fn measured(tests: &[Ran], golden: (&str, Option<&Counts>)) -> Measured {
+pub(crate) fn measured(tests: &[Ran], golden: (&str, Option<&Counts>, &[(String, Counts)])) -> Measured {
     let mut runs = Vec::new();
     let mut skipped = Vec::new();
     match golden {
-        ("ok", Some(c)) => runs.push(Usage { run: "main".into(), counts: [c.steps, c.bytes, c.copied] }),
-        ("no_main", _) => {}
-        (status, _) => skipped.push(("main".into(), format!("its golden check is {status}"))),
+        ("ok", Some(c), cases) => {
+            runs.push(Usage { run: "main".into(), counts: [c.steps, c.bytes, c.copied] });
+            for (case, c) in cases {
+                runs.push(Usage { run: format!("main `{case}`"), counts: [c.steps, c.bytes, c.copied] });
+            }
+        }
+        ("no_main", ..) => {}
+        (status, ..) => skipped.push(("main".into(), format!("its golden check is {status}"))),
     }
     for t in tests {
         let run = format!("test \"{}\"", t.name);
@@ -224,7 +229,7 @@ pub(crate) fn measure(project: &Project, file: &str, max_steps: Option<u64>) -> 
         crate::testing::run_all(&p2, crate::PROPERTY_CASES, 0, max_steps, Some(&mut rec), &mut ffi, &root)
     });
     let g = golden::check_file(project, &src, program, false, false, max_steps);
-    Ok(measured(&tests, (g.status, g.counts.as_ref())))
+    Ok(measured(&tests, (g.status, g.counts.as_ref(), &g.cases)))
 }
 
 fn files(root: &Path, file: Option<&str>) -> Result<(Project, Vec<String>), Report> {

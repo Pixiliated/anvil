@@ -1,0 +1,75 @@
+// sample fn: a function that makes valid values of a struct or enum, which property tests (and
+// the contract lint and `cost`) call on generated arguments instead of making up fields. It is
+// also an ordinary function, the same on both backends.
+
+// A hand of cards: their ranks, 1 to 13, in order.
+struct Hand {
+    ranks: [i64],
+}
+
+// Hands that can be dealt: each number picks a rank, so every hand holds ranks 1 to 13 in order.
+sample fn dealt(picks: [i64]) -> Hand
+    ensures result.ranks.len() == picks.len()
+{
+    var ranks: [i64] = [];
+    for p in picks {
+        ranks.push((p % 13 + 13) % 13 + 1);
+    }
+    return Hand { ranks: ranks.sorted() };
+}
+
+// A suit, or none for a joker.
+enum Card {
+    Suited(rank: i64, suit: i64),
+    Joker,
+}
+
+// Cards that exist: a suit from 0 to 3 and a rank from 1 to 13, or a joker.
+sample fn drawn(n: i64) -> Card {
+    if n % 9 == 0 {
+        return Card.Joker;
+    }
+    return Card.Suited(rank: (n % 13 + 13) % 13 + 1, suit: (n % 4 + 4) % 4);
+}
+
+// The highest rank in a hand, 0 for an empty one.
+fn high(h: Hand) -> i64
+    ensures result >= 0 && result <= 13
+{
+    if h.ranks.len() == 0 {
+        return 0;
+    }
+    return h.ranks[h.ranks.len() - 1];
+}
+
+// What a card scores: its rank, and 20 for a joker.
+fn score(c: Card) -> i64
+    ensures result >= 1 && result <= 20
+{
+    match c {
+        Suited(rank: r, suit: _) => { return r; }
+        Joker => { return 20; }
+    }
+}
+
+test "every dealt hand is in order and in range" for all h: Hand {
+    for i in 0..h.ranks.len() {
+        assert(h.ranks[i] >= 1 && h.ranks[i] <= 13);
+        if i > 0 {
+            assert(h.ranks[i - 1] <= h.ranks[i]);
+        }
+    }
+}
+
+test "cards score within bounds" for all c: Card, hand: [Card] {
+    assert(score(c) <= 20);
+    for d in hand {
+        assert(score(d) >= 1);
+    }
+}
+
+fn main() uses io {
+    let h: Hand = dealt([5, -1, 27]);
+    print("hand {h.ranks.len()} cards, high {high(h)}");
+    print("scores {score(drawn(9))} {score(drawn(-3))} {score(drawn(14))}");
+}

@@ -25,6 +25,7 @@ fn first[T](xs: [T]) -> Option[T] { body }   // generic (see Generics)
 fn Body.speed(self) -> f64[m/s] { body }     // a method (see Methods and interfaces)
 interface Moving { fn speed(self) -> f64[m/s]; }
 extern "lib/fast.c" fn mix(a: i64, b: i64) -> i64;   // written in C (see C functions)
+sample fn dealt(picks: [i64]) -> Hand { body }  // makes valid values for generated inputs (see Tests)
 test "description" { body }
 allow untested "reason"       // before a fn: switches one lint off for it (see Projects)
 ```
@@ -32,7 +33,8 @@ allow untested "reason"       // before a fn: switches one lint off for it (see 
 Comments start with `//` and run to the end of the line (see Doc comments below). Identifiers are ASCII letters, digits
 and `_`, not starting with a digit. Keywords: `allow const fn import let pub var if else while for in
 match return break continue struct enum unit test requires ensures uses noalloc extern interface
-self true false result`. The names
+self true false result`. `sample` starts a sample fn only before `fn` at the top level, and is a
+name everywhere else, as `steps` and `allocs` are. The names
 `Some`, `None`, `Ok` and `Err` are reserved for the built-in enums.
 
 ## Modules
@@ -913,6 +915,34 @@ integers include 0, -1 and the extremes, floats are finite, text includes charac
 three bytes, and arrays, maps, structs and enums are built from their parts. A failing case is
 shrunk while it still fails, and reported with its smallest inputs: `for all: xs: [-1]`.
 
+A struct or enum whose fields allow values the program never makes (a board of 64 squares, a
+sorted hand) gets a **sample fn**: a function marked `sample` that makes valid values of it from
+plain arguments.
+
+```
+// Boards a game can reach: a piece put on each square the moves name, in turn.
+sample fn reached(moves: [i64]) -> Board {
+    var b: Board = start();
+    for m in moves {
+        b.squares[(m % 64 + 64) % 64] = 1 + b.side;
+        b.side = 1 - b.side;
+    }
+    return b;
+}
+```
+
+Wherever a value of that type is generated (property tests, the `contract` lint, `anvil cost`),
+its sample fn is called on generated arguments instead of its fields being made up, one of its
+sample fns at random when it has several, so every value is one the program can make. A
+failing case shrinks the arguments, so the smallest counterexample is still a valid value. A
+sample fn returns a struct or enum of the program; it is pure, not generic and not a method,
+and its parameters hold no functions and none holds the type it makes (E0417). It has no
+`requires`: it must make a value from any arguments, so it brings them into range itself
+(`(m % 64 + 64) % 64`), and the `contract` lint checks that it does, overflow included. A sample
+fn that panics while making an input fails the test or the check that needed it, saying so. It
+is an ordinary function otherwise, called like any other; a property test over its type runs it,
+which also keeps it from being `untested`.
+
 `anvil test --native` also builds the plain tests into one executable and runs each natively,
 with the leak check; a test that passes, panics or prints differently there fails as "the
 backends disagree". Property tests run in the interpreter, the reference.
@@ -1072,7 +1102,12 @@ program that reads arguments, the environment or stdin is given them by `golden/
 (the file's path from the project root, so `golden/src/main.anv.in` for `src/main.anv`; `verify` and
 `golden approve` report a file there that belongs to no program, and where it should be),
 written by hand: a line `arg: VALUE` per argument and `env: NAME=value` per variable, then
-`---`, then the stdin byte for byte. Without one, it runs with none of them. `golden check --native` also builds each program and
+`---`, then the stdin byte for byte. Without one, it runs with none of them. A program can
+have more goldens, one per **case**: `golden/<file>.<case>.in` (the case named with letters,
+digits, `_` and `-`, as in `golden/src/main.anv.no-args.in`) gives a run its input, and
+`golden/<file>.<case>.out` holds what it did, so an error path is approved beside the main one.
+`golden approve` approves every case of the file, `golden check` and `verify` check each and
+name the first that differs, and coverage counts what every case ran. `golden check --native` also builds each program and
 requires the executable to match and to free every object. Only `golden approve` writes one,
 after the output has been read. The **record** (`anvil_record.db`, not checked in) keeps
 milestones, decisions, and every problem `verify` finds, with when it was first seen and when it
@@ -1093,7 +1128,7 @@ api approve FILE` stores the current API after its changes have been read, and r
 approved file when no pub items are left.
 
 A file's **usage** is approved too, in `golden/<file>.usage`: one line per run, `main` under its
-golden's input and each test (`test "name"`, every case of a property test together), with the
+golden's input (and a line for each case, `main` and the case's name in backticks) and each test (`test "name"`, every case of a property test together), with the
 steps it takes, the bytes it allocates and the bytes it copies, as the interpreter counts them
 (see Memory and Moves). The counts are the same on every machine, so a difference is a change to
 the program or to the compiler. `anvil usage` lists each file's runs against the approved ones:
@@ -1150,7 +1185,8 @@ covered by the files that import it):
   literal's branches belong to the function it is written in, and a generic's are counted over
   all its instances. `&&`, `||` and `?` are not branches.
 - **`contract`**: a function with a contract that breaks it. Each pure function of the file
-  that has a `requires`, an `ensures`, or a `steps` or `allocs` bound (a generic's instances too) is called on 100 generated
+  that has a `requires`, an `ensures`, or a `steps` or `allocs` bound (a generic's instances too), and
+  each sample fn, is called on 100 generated
   arguments, as a property test's inputs are generated (small first, with edge values such as
   `i64::MAX`). For those its requires accept, it must return with its ensures holding; a
   panic (an ensures, a callee's requires, an index out of bounds, ...) is a finding, shrunk to

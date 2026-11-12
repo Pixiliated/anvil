@@ -108,7 +108,8 @@ arguments and stdin, files, a clock, seeded random numbers),
 The test suite runs every program through both and requires identical stdout, panic messages
 and exit codes, on a corpus, on every test (`anvil test --native`) and on random programs
 (`anvil fuzz`). Property tests (`test "name" for all xs: [i64] { ... }`) run on seeded,
-generated inputs and shrink failures. Editors get a language server (`anvil lsp`) that answers
+generated inputs and shrink failures, and a `sample fn` says how to make valid values of a type
+for them and for the contract checks. Editors get a language server (`anvil lsp`) that answers
 from the same commands. More platforms are on the [roadmap](docs/ROADMAP.md).
 
 ## Using it

@@ -1093,6 +1093,224 @@ test "ages and doubles" {
     assert!(String::from_utf8_lossy(&out.stderr).contains("fails before any change"));
 }
 
+/// A struct whose sample fn says what a valid one is: the contract lint, property tests and their
+/// shrinking all use it, so a function that needs a valid board is not reported for made-up ones.
+const BOARD: &str = r#"// Eight squares and whose turn it is.
+struct Board {
+    squares: [i64],
+    side: i64,
+}
+
+// The empty board.
+fn start() -> Board {
+    var squares: [i64] = [];
+    for _i in 0..8 {
+        squares.push(0);
+    }
+    return Board { squares: squares, side: 0 };
+}
+
+// Boards a game can reach: a piece put on each square the moves name, in turn.
+sample fn reached(moves: [i64]) -> Board {
+    var b: Board = start();
+    for m in moves {
+        b.squares[(m % 8 + 8) % 8] = 1 + b.side;
+        b.side = 1 - b.side;
+    }
+    return b;
+}
+
+// How many squares hold a piece of `side`.
+fn count(b: Board, side: i64) -> i64
+    requires side == 0 || side == 1
+    ensures result >= 0 && result <= 8
+{
+    var n: i64 = 0;
+    for i in 0..8 {
+        if b.squares[i] == side + 1 {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+test "boards have eight squares" for all b: Board {
+    assert(b.squares.len() == 8);
+    assert(count(b: b, side: 0) + count(b: b, side: 1) <= 8);
+}
+
+test "the start is empty" {
+    assert(count(b: start(), side: 1) == 0);
+}
+"#;
+
+#[test]
+fn sample_fns_make_the_values_checks_generate() {
+    let p = hello_project("samples");
+    p.write("src/board.anv", BOARD);
+    let v = p.json(&["verify"]);
+    let file = v["files"].as_array().unwrap().iter().find(|f| f["file"] == "src/board.anv").unwrap().clone();
+    let status =
+        |name: &str| file["contracts"].as_array().unwrap().iter().find(|c| c["function"] == name).unwrap().clone();
+    // Made-up boards would index past an empty `squares`: made ones never do.
+    assert_eq!(status("count")["status"], "held", "{file}");
+    assert!(status("count")["checked"].as_u64().unwrap() > 50, "{file}");
+    // The sample fn is checked too: it must make a board from any moves.
+    assert_eq!(status("reached")["status"], "held", "{file}");
+    let open = |v: &serde_json::Value, check: &str| -> Vec<String> {
+        v["open"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["check"] == check)
+            .map(|f| f["message"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(open(&v, "contract").is_empty() && open(&v, "test").is_empty(), "{v}");
+
+    // A sample fn that fails for some arguments is a finding of its own, shrunk; what it could not
+    // make fails loudly where it was needed.
+    p.write("src/board.anv", &BOARD.replace("[(m % 8 + 8) % 8]", "[abs(m) % 8]"));
+    let v = p.json(&["verify"]);
+    let contract = open(&v, "contract");
+    assert!(
+        contract
+            .iter()
+            .any(|m| m
+                .starts_with("sample fn `reached` fails for moves: [-9223372036854775808]: integer overflow in `abs`")),
+        "{v}"
+    );
+    assert!(contract.iter().any(|m| m.starts_with("`count` could not be checked: sample fn `reached` panics")), "{v}");
+    assert!(
+        open(&v, "test").iter().any(|m| m.contains("an input could not be made: sample fn `reached` panics")),
+        "{v}"
+    );
+
+    // A failing property test shrinks the moves, so its counterexample is still a board a game reaches.
+    p.write(
+        "src/board.anv",
+        &format!("{BOARD}\ntest \"one piece each\" for all b: Board {{\n    assert(count(b: b, side: 0) < 2);\n}}\n"),
+    );
+    let out = p.anvil(&["test", "src/board.anv"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let shown = text.lines().find(|l| l.trim_start().starts_with("for all: b: Board {")).expect(&text);
+    let squares = shown.split("squares: [").nth(1).unwrap().split(']').next().unwrap();
+    assert_eq!(squares.split(", ").count(), 8, "{text}");
+    assert_eq!(squares.split(", ").filter(|s| *s == "1").count(), 2, "{text}");
+    let shrunk = text.split("shrunk ").nth(1).and_then(|t| t.split(' ').next()).unwrap();
+    assert!(shrunk.parse::<u64>().unwrap() > 0, "the moves shrink: {text}");
+
+    // Sample fns that need each other's types cannot make either, and say so.
+    p.write(
+        "src/ring.anv",
+        "struct Egg {
+    n: i64,
+}
+
+struct Hen {
+    n: i64,
+}
+
+sample fn laid(h: Hen) -> Egg {
+    return Egg { n: h.n };
+}
+
+sample fn hatched(e: Egg) -> Hen {
+    return Hen { n: e.n };
+}
+
+test \"eggs\" for all e: Egg {
+    assert(e.n == e.n);
+}
+",
+    );
+    let out = String::from_utf8(p.anvil(&["test", "src/ring.anv"]).stdout).unwrap();
+    assert!(out.contains("an input could not be made: no Egg can be made: making one needs a Egg"), "{out}");
+}
+
+#[test]
+fn sample_fns_keep_their_layout_and_show_in_outlines() {
+    let p = hello_project("sample_layout");
+    let text = "// A point.\npub struct Point {\n    x: i64,\n}\n\n// Any point.\nallow untested \"made for the checks\"\npub sample fn any(x: i64) -> Point {\n    return Point { x: x };\n}\n";
+    p.write("src/point.anv", text);
+    assert!(p.anvil(&["fmt", "--check", "src/point.anv"]).status.success());
+    let outline = p.json(&["outline", "src/point.anv"]);
+    let any = outline["items"].as_array().unwrap().iter().find(|f| f["name"] == "any").unwrap().clone();
+    assert_eq!(any["sample"], true, "{outline}");
+    assert!(any["signature"].as_str().unwrap().starts_with("pub sample fn any("), "{any}");
+}
+
+#[test]
+fn goldens_have_named_cases() {
+    let p = hello_project("golden_cases");
+    p.write(
+        "src/greet.anv",
+        "fn greeting(name: str) -> str {\n    if name == \"\" {\n        return \"hello, nobody\";\n    }\n    return \"hello {name}\";\n}\n\nfn main() uses io {\n    let argv: [str] = args();\n    if argv.len() == 0 {\n        eprint(\"usage: greet NAME\");\n        exit(2);\n    }\n    print(greeting(argv[0]));\n}\n",
+    );
+    p.write("golden/src/greet.anv.in", "arg: Ada\n---\n");
+    assert!(p.anvil(&["golden", "approve", "src/hello.anv"]).status.success());
+    assert!(p.anvil(&["golden", "approve", "src/greet.anv"]).status.success());
+    assert!(p.anvil(&["usage", "approve"]).status.success());
+    // One golden leaves greeting's branch for an empty name unreached.
+    let v = p.json(&["verify"]);
+    let unreached =
+        |v: &serde_json::Value| v["open"].as_array().unwrap().iter().filter(|f| f["check"] == "unreached").count();
+    assert_eq!(unreached(&v), 1, "{v}");
+
+    // A case is named by its input; approving the file approves every case, in order of name.
+    p.write("golden/src/greet.anv.no-name.in", "---\n");
+    p.write("golden/src/greet.anv.blank.in", "arg: \n---\n");
+    let approved = p.json(&["golden", "approve", "src/greet.anv"]);
+    assert_eq!(approved["stdout"], "hello Ada\n", "{approved}");
+    assert_eq!(approved["cases"][0]["case"], "blank", "{approved}");
+    assert_eq!(approved["cases"][0]["stdout"], "hello, nobody\n", "{approved}");
+    assert_eq!(approved["cases"][1]["case"], "no-name", "{approved}");
+    assert_eq!(approved["cases"][1]["exit"], 2, "{approved}");
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("golden/src/greet.anv.no-name.out")).unwrap(),
+        "exit: 2\nstderr: usage: greet NAME\n---\n"
+    );
+    assert!(p.anvil(&["golden", "check", "--native"]).status.success());
+    assert!(p.anvil(&["usage", "approve"]).status.success());
+    assert!(std::fs::read_to_string(p.0.join("golden/src/greet.anv.usage")).unwrap().contains("main `no-name`: "));
+    let v = p.json(&["verify"]);
+    assert_eq!(unreached(&v), 0, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+
+    // A case that no longer matches is named, with its input.
+    p.write("golden/src/greet.anv.no-name.out", "exit: 2\nstderr: usage: greet WHO\n---\n");
+    let checked = p.json(&["golden", "check"]);
+    let detail = checked["results"].as_array().unwrap().iter().find(|r| r["file"] == "src/greet.anv").unwrap()
+        ["detail"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        detail.starts_with("case `no-name` (golden/src/greet.anv.no-name.in): interpreter stderr line 1"),
+        "{detail}"
+    );
+
+    // An output without its input, or a name that cannot be a case, is not read, and says so.
+    p.write("golden/src/greet.anv.no-name.out", "exit: 2\nstderr: usage: greet NAME\n---\n");
+    p.write("golden/src/greet.anv.lost.out", "exit: 0\n---\n");
+    p.write("golden/src/greet.anv.two.words.in", "---\n");
+    let v = p.json(&["verify"]);
+    let golden: Vec<&str> = v["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["check"] == "golden")
+        .map(|f| f["message"].as_str().unwrap())
+        .collect();
+    assert!(
+        golden
+            .iter()
+            .any(|m| m.contains("greet.anv.lost.out is not read: a case of src/greet.anv is named by its input")),
+        "{v}"
+    );
+    assert!(golden.iter().any(|m| m.contains("`two.words` is not a case name for src/greet.anv")), "{v}");
+}
+
 #[test]
 fn verify_checks_contracts_on_generated_arguments() {
     let p = hello_project("contracts");

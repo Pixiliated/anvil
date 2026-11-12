@@ -18,6 +18,10 @@
 //! person writes; without one it runs with neither. Runs read files under the project root and
 //! keep their writes in memory.
 //!
+//! A program can have more goldens, each a named case: `<file>.<case>.in` gives a run its input
+//! and `<file>.<case>.out` holds what it did, so an error path is approved beside the main one.
+//! The functions taking a golden's `name` take `<file>` for the first and `<file>.<case>` for a case.
+//!
 //! ```text
 //! arg: --verbose
 //! arg: two words
@@ -98,7 +102,30 @@ pub fn orphans(project: &Project) -> Vec<String> {
         if !matches!(kind, "out" | "in" | "usage" | "api") || project.files.iter().any(|f| f == base) {
             continue;
         }
+        // A case's input and output: its input names it, so an output without one is not read.
+        if let Some(file) = project.files.iter().find(|f| case_of(base, f).is_some()) {
+            let has_input = dir.join(format!("{base}.in")).is_file();
+            if kind == "in" || (kind == "out" && has_input) {
+                continue;
+            }
+            let shown = format!("{}/{rel}", project.golden_dir);
+            out.push(match kind {
+                "out" => format!(
+                    "{shown} is not read: a case of {file} is named by its input, and there is no {}/{base}.in",
+                    project.golden_dir
+                ),
+                _ => format!("{shown} is not read: a case of {file} has an input and an output only"),
+            });
+            continue;
+        }
         let shown = format!("{}/{rel}", project.golden_dir);
+        if let Some(file) = project.files.iter().find(|f| base.starts_with(&format!("{f}."))) {
+            let case = &base[file.len() + 1..];
+            out.push(format!(
+                "{shown} is not read: `{case}` is not a case name for {file}, which is letters, digits, `_` and `-`"
+            ));
+            continue;
+        }
         // The file it was meant for: `main` or `main.anv`, wherever in the project that is.
         let name = base.rsplit('/').next().unwrap_or(base);
         let name = if name.ends_with(".anv") { name.to_string() } else { format!("{name}.anv") };
@@ -113,7 +140,37 @@ pub fn orphans(project: &Project) -> Vec<String> {
     out
 }
 
-/// Where a program's input lives: `<golden dir>/<file>.in`.
+/// The case a golden name is of `file`: `error` for `src/main.anv.error`; None for the first golden
+/// or another file's. A case name is letters, digits, `_` and `-`.
+pub fn case_of<'n>(name: &'n str, file: &str) -> Option<&'n str> {
+    let case = name.strip_prefix(file)?.strip_prefix('.')?;
+    let ok = !case.is_empty() && case.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    ok.then_some(case)
+}
+
+/// The names of a file's goldens: the file itself, then a case for each `<file>.<case>.in`, in
+/// order of name.
+pub fn names(project: &Project, file: &str) -> Vec<String> {
+    let mut out = vec![file.to_string()];
+    let dir = project.root.join(&project.golden_dir);
+    let at = dir.join(file);
+    let (Some(parent), Some(base)) = (at.parent(), at.file_name()) else { return out };
+    let Ok(entries) = std::fs::read_dir(parent) else { return out };
+    let mut cases: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stem = name.strip_suffix(".in")?;
+            let case = case_of(stem, &base.to_string_lossy())?;
+            Some(format!("{file}.{case}"))
+        })
+        .collect();
+    cases.sort();
+    out.extend(cases);
+    out
+}
+
+/// Where a program's input lives: `<golden dir>/<file>.in` (`<file>.<case>.in` for a case).
 pub fn input_path(project: &Project, file: &str) -> PathBuf {
     project.root.join(&project.golden_dir).join(format!("{file}.in"))
 }
@@ -480,13 +537,16 @@ pub fn write(project: &Project, file: &str, out: &Output) -> Result<PathBuf, Str
     Ok(p)
 }
 
-/// One file's golden result: `status` is ok, no_main, missing, differs, stopped or error.
+/// One file's golden result: `status` is ok, no_main, missing, differs, stopped or error, for the
+/// first of its goldens that is not ok.
 pub struct Checked {
     pub file: String,
     pub status: &'static str,
     pub detail: Option<String>,
     /// The interpreted run of main, when there was one.
     pub counts: Option<Counts>,
+    /// The interpreted run of main for each case that matched its golden, by case name.
+    pub cases: Vec<(String, Counts)>,
 }
 
 impl Checked {
@@ -499,7 +559,8 @@ impl Checked {
     }
 }
 
-/// Checks one compiled project file against its golden.
+/// Checks one compiled project file against its goldens: the first, then each case, stopping at
+/// the first that does not match.
 pub fn check_file(
     project: &Project,
     src: &SourceFile,
@@ -509,11 +570,50 @@ pub fn check_file(
     max_steps: Option<u64>,
 ) -> Checked {
     let file = src.name.clone();
-    let done = |status, detail: Option<String>| Checked { file: file.clone(), status, detail, counts: None };
     if program.main.is_none() {
-        return done("no_main", None);
+        return Checked { file, status: "no_main", detail: None, counts: None, cases: Vec::new() };
     }
-    let want = match read(project, &file) {
+    let mut first: Option<Checked> = None;
+    for name in names(project, &file) {
+        let mut c = check_golden(project, &file, &name, program.clone(), native_too, release, max_steps);
+        let Some(case) = case_of(&name, &file) else {
+            if c.failed() {
+                return c;
+            }
+            first = Some(c);
+            continue;
+        };
+        let mut done = first.take().expect("the first golden is checked first");
+        if c.failed() {
+            let detail = c.detail.take().unwrap_or_default();
+            done.status = c.status;
+            done.detail = Some(format!("case `{case}` ({}): {detail}", rel(project, &input_path(project, &name))));
+            return done;
+        }
+        done.cases.push((case.to_string(), c.counts.expect("a matching run was counted")));
+        first = Some(done);
+    }
+    first.expect("every file has a first golden")
+}
+
+/// Checks the golden `name` of `file` (the file itself, or one of its cases).
+fn check_golden(
+    project: &Project,
+    file: &str,
+    name: &str,
+    program: Program,
+    native_too: bool,
+    release: bool,
+    max_steps: Option<u64>,
+) -> Checked {
+    let done = |status, detail: Option<String>| Checked {
+        file: file.to_string(),
+        status,
+        detail,
+        counts: None,
+        cases: Vec::new(),
+    };
+    let want = match read(project, name) {
         Ok(Some(w)) => w,
         Ok(None) => {
             return done(
@@ -523,7 +623,7 @@ pub fn check_file(
         }
         Err(e) => return done("error", Some(e)),
     };
-    let input = match read_input(project, &file) {
+    let input = match read_input(project, name) {
         Ok(i) => i,
         Err(e) => return done("error", Some(e)),
     };
@@ -533,26 +633,26 @@ pub fn check_file(
         Err(m) => return done("stopped", Some(m)),
     };
     let with = |status, detail: Option<String>| Checked { counts: Some(counts.clone()), ..done(status, detail) };
-    clear_actual(project, &file);
+    clear_actual(project, name);
     if let Some(d) = difference(&want, &got) {
-        let written = write_actual(project, &file, "", &want, &got);
+        let written = write_actual(project, name, "", &want, &got);
         return with("differs", Some(format!("interpreter {d}{written}")));
     }
     if let Some(p) = native_program {
         let backends: &[(bool, &str)] =
             if release { &[(false, "native"), (true, "release")] } else { &[(false, "native")] };
-        for (build_release, name) in backends {
+        for (build_release, backend) in backends {
             let scratch = std::env::temp_dir().join(format!("anvil_golden_{}_{}", std::process::id(), crate::unique()));
-            let result = native_as(&p, &scratch, &file, &project.root, &input, *build_release);
+            let result = native_as(&p, &scratch, name, &project.root, &input, *build_release);
             let _ = std::fs::remove_dir_all(&scratch);
             match result {
                 Ok(n) => {
                     if let Some(d) = difference(&want, &n) {
-                        let written = write_actual(project, &file, &format!(".{name}"), &want, &n);
-                        return with("differs", Some(format!("{name} {d}{written}")));
+                        let written = write_actual(project, name, &format!(".{backend}"), &want, &n);
+                        return with("differs", Some(format!("{backend} {d}{written}")));
                     }
                 }
-                Err(e) => return with("error", Some(format!("{name}: {e}"))),
+                Err(e) => return with("error", Some(format!("{backend}: {e}"))),
             }
         }
     }

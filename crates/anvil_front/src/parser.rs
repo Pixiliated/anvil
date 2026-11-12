@@ -45,6 +45,7 @@ pub fn parse(toks: Vec<Token>) -> (File, Vec<Diagnostic>) {
                         | Tok::Extern
                         | Tok::Interface
                 ) && !(p.peek() == &Tok::Fn && p.peek_at(1) != &Tok::LParen)
+                    && !p.at_sample()
                 {
                     p.bump();
                 }
@@ -122,12 +123,29 @@ impl Parser {
         }
     }
 
+    /// `sample fn`: `sample` is a name everywhere else.
+    fn at_sample(&self) -> bool {
+        matches!(self.peek(), Tok::Ident(n) if n == "sample") && self.peek_at(1) == &Tok::Fn
+    }
+
+    fn sample_fn(&mut self, allows: Vec<AllowDecl>) -> PResult<FnDecl> {
+        let start = self.bump().span;
+        let mut f = self.fn_decl(allows, false)?;
+        f.sample = Some(start);
+        f.span = start.to(f.span);
+        Ok(f)
+    }
+
     fn item(&mut self) -> PResult<Item> {
+        if self.at_sample() {
+            return self.sample_fn(Vec::new()).map(|f| Item::Fn(Box::new(f)));
+        }
         match self.peek() {
             Tok::Import => self.import_decl().map(Item::Import),
             Tok::Pub => {
                 let start = self.bump().span;
                 let mut item = match self.peek() {
+                    _ if self.at_sample() => self.sample_fn(Vec::new()).map(|f| Item::Fn(Box::new(f)))?,
                     Tok::Unit => self.unit_decl().map(Item::Unit)?,
                     Tok::Const => self.const_decl().map(Item::Const)?,
                     Tok::Struct => self.struct_decl().map(Item::Struct)?,
@@ -137,7 +155,7 @@ impl Parser {
                     Tok::Interface => self.interface_decl().map(Item::Interface)?,
                     _ => {
                         return Err(self.unexpected(
-                            "`fn`, `extern`, `struct`, `enum`, `interface`, `unit` or `const` after `pub`",
+                            "`fn`, `sample fn`, `extern`, `struct`, `enum`, `interface`, `unit` or `const` after `pub`",
                         ))
                     }
                 };
@@ -166,6 +184,7 @@ impl Parser {
                 }
                 let public = if self.peek() == &Tok::Pub { Some(self.bump().span) } else { None };
                 let mut f = match self.peek() {
+                    _ if self.at_sample() => self.sample_fn(allows)?,
                     Tok::Fn => self.fn_decl(allows, false)?,
                     Tok::Extern => self.extern_decl(allows)?,
                     _ => {
@@ -182,7 +201,7 @@ impl Parser {
             }
             Tok::Test => self.test_decl().map(Item::Test),
             _ => Err(self.unexpected(
-                "`fn`, `extern`, `struct`, `enum`, `interface`, `unit`, `test`, `allow`, `import` or `pub`",
+                "`fn`, `sample fn`, `extern`, `struct`, `enum`, `interface`, `unit`, `test`, `allow`, `import` or `pub`",
             )),
         }
     }
@@ -432,6 +451,7 @@ impl Parser {
                 body: Block { stmts: Vec::new(), span: semi },
                 span: fstart.to(semi),
                 allows: Vec::new(),
+                sample: None,
                 receiver: None,
             });
         }
@@ -618,6 +638,7 @@ impl Parser {
                 body: Block { stmts: Vec::new(), span: semi },
                 span: start.to(semi),
                 allows,
+                sample: None,
                 receiver,
             });
         }
@@ -683,6 +704,7 @@ impl Parser {
             body,
             span,
             allows,
+            sample: None,
             receiver,
         })
     }
@@ -1147,6 +1169,7 @@ impl Parser {
             span: start.to(body.span),
             body,
             allows: Vec::new(),
+            sample: None,
             receiver: None,
         })
     }

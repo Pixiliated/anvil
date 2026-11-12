@@ -4,6 +4,7 @@ description = "The project record of the Anvil language tools: milestones, decis
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "README.md"

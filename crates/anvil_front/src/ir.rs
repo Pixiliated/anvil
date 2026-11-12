@@ -186,6 +186,10 @@ pub struct Func {
     pub span: Span,
     /// `allow LINT "reason"` lines, as (lint, reason).
     pub allows: Vec<(String, String)>,
+    /// `sample fn`: it makes valid values of the struct or enum it returns, and whatever generates
+    /// values of that type (property tests, the contract lint, `cost`) calls it on generated
+    /// arguments instead of making up the fields.
+    pub sample: bool,
     /// Index into `Program::modules` of the file that declares it (`span` is in that file).
     pub module: usize,
     /// An instance of a generic function (named `max[i64]`); `span` is the generic's.

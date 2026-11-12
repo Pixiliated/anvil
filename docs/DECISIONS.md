@@ -823,3 +823,25 @@ Short records of choices that are not obvious from the code. Newest last.
 - **`compare` counts cycles on Windows.** Process time there moves in 1/64 s steps, which hid differences
   under 20% on the timed runs agents were given; the cycle count is converted at a rate measured once, by
   spinning a thread against the performance counter, and falls back to process time if it cannot be read.
+
+## M50 (v0.51)
+
+- **Valid values are made, not filtered.** The chess agent asked for an invariant or `requires valid(b)`;
+  random boards almost never pass such a check, so the contract lint would report "none of 500 generated
+  inputs". A sample fn builds the value from plain arguments, so every generated one is valid and shrinking
+  works on what built it. Generation keeps a recipe beside each value; everything without a sample fn in
+  it is generated and shrunk exactly as before, so no existing case or counterexample moved.
+- **A sample fn has no requires.** It must make a value from any arguments; refusing some would make "the
+  value could not be made" mean either a bug or bad luck. Overflow in it is a finding too, unlike in other
+  functions, where it counts as outside the contract: a sample fn has no contract to be outside of.
+- **It cannot take what it makes**, directly or inside other values, or making one would need one. Sample
+  fns that need each other's types in a ring are caught when generating, and say so.
+- **A golden case is named by its input.** The output alone would be a file nobody gave input to; so a
+  `.out` without its `.in` is reported, as a misnamed input is. The first golden stays `<file>.out`, so
+  existing projects change nothing. `mutate`, `measure`, `hot` and `compare` still use the first golden's
+  input.
+- **Map slots with key tags came out.** On a 4.2M-word count with 312k distinct words, each lookup took
+  about 225 ns, waiting on memory; a 16-byte slot holding a key tag skips reading short keys, but doubles
+  the table, and the program was no faster (1.38x Rust against 1.32x). Storing entries inside the table,
+  as Rust's map does, would save a read per lookup, but the elements' order is what iteration and both
+  backends rely on.

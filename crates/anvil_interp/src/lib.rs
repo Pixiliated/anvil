@@ -787,6 +787,8 @@ pub enum Property {
         shrinks: u64,
     },
     Stopped(String),
+    /// An input could not be made: a sample fn failed, and says how.
+    Unmade(String),
 }
 
 /// Shrinking stops after this many tries, whatever it has reached.
@@ -809,14 +811,18 @@ pub fn run_property(
     for case in 0..cases {
         // Small inputs first, larger as the cases go on.
         let size = 1 + case * 30 / cases.max(1);
-        let inputs: Vec<Value> = types.iter().map(|t| gen::generate(t, program, &mut rng, size)).collect();
+        let recipe: Vec<gen::Gen> = types.iter().map(|t| gen::generate(t, program, &mut rng, size)).collect();
+        let inputs = match realize_all(program, &recipe, max_steps, rec.as_deref_mut(), host.reborrow()) {
+            Ok(inputs) => inputs,
+            Err(m) => return Property::Unmade(m),
+        };
         let mut out = Vec::new();
         match run_test_with(program, index, &inputs, &mut out, max_steps, rec.as_deref_mut(), host.reborrow()) {
             Ok(()) => {}
             Err(TestFail::Stopped(m)) => return Property::Stopped(m),
             Err(TestFail::Panic(message, _)) => {
                 let (inputs, message, output, shrinks) =
-                    shrink_failure(program, index, &types, (inputs, message, out), max_steps, host);
+                    shrink_failure(program, index, &types, (recipe, inputs, message, out), max_steps, host);
                 return Property::Failed { case, inputs, message, output, shrinks };
             }
         }
@@ -824,12 +830,13 @@ pub fn run_property(
     Property::Passed { cases }
 }
 
-/// Greedily replaces one input at a time with a smaller one that still fails.
+/// Greedily replaces one input at a time with a smaller one that still fails. A smaller recipe
+/// whose value cannot be made is passed over.
 fn shrink_failure(
     program: &Program,
     index: usize,
     types: &[Ty],
-    (mut inputs, mut message, out): (Vec<Value>, String, Vec<u8>),
+    (mut recipe, mut inputs, mut message, out): (Vec<gen::Gen>, Vec<Value>, String, Vec<u8>),
     max_steps: Option<u64>,
     mut host: Host,
 ) -> (Vec<Value>, String, String, u64) {
@@ -837,18 +844,21 @@ fn shrink_failure(
     let mut tries = 0;
     let mut kept = 0;
     'smaller: loop {
-        for i in 0..inputs.len() {
-            for c in gen::shrink(&inputs[i], &types[i], program) {
+        for i in 0..recipe.len() {
+            for c in gen::shrink(&recipe[i], &types[i], program) {
                 if tries == MAX_SHRINKS {
                     break 'smaller;
                 }
                 tries += 1;
-                let mut trial = inputs.clone();
-                trial[i] = c;
+                let mut trial_recipe = recipe.clone();
+                trial_recipe[i] = c;
+                let Ok(trial) = realize_all(program, &trial_recipe, max_steps, None, host.reborrow()) else {
+                    continue;
+                };
                 let mut out = Vec::new();
                 let run = run_test_with(program, index, &trial, &mut out, max_steps, None, host.reborrow());
                 if let Err(TestFail::Panic(m, _)) = run {
-                    inputs = trial;
+                    (recipe, inputs) = (trial_recipe, trial);
                     message = m;
                     output = String::from_utf8_lossy(&out).into_owned();
                     kept += 1;
@@ -889,6 +899,42 @@ pub struct Usage {
     pub bytes_bound: Option<u64>,
 }
 
+/// Calls sample fn `fid` on `args` for the value it makes. It has no requires, so it must return
+/// for any arguments; a panic or running out of steps is an error naming it.
+fn make_value(
+    program: &Program,
+    fid: FuncId,
+    args: &[Value],
+    max_steps: Option<u64>,
+    rec: Option<&mut Recorder>,
+    host: Host,
+) -> Result<Value, String> {
+    let mut out = Vec::new();
+    let mut it = Interp::new(program, &mut out, max_steps, rec, host);
+    let name = &program.funcs[fid].name;
+    let made = it.call(fid, args.to_vec(), "");
+    // A panic leaves calls open in the recorder: closed here, as a test's are.
+    it.finish();
+    made.map_err(|u| match *u {
+        Unwind::Panic(m) => format!("sample fn `{name}` panics: {m}"),
+        Unwind::OutOfSteps => format!("sample fn `{name}` runs out of steps"),
+        other => unreachable!("{other:?} out of a pure function"),
+    })
+}
+
+/// The values recipes make, calling sample fns as they say (with `rec`, counted as run).
+pub fn realize_all(
+    program: &Program,
+    recipe: &[gen::Gen],
+    max_steps: Option<u64>,
+    mut rec: Option<&mut Recorder>,
+    mut host: Host,
+) -> Result<Vec<Value>, String> {
+    let mut make =
+        |f: FuncId, args: &[Value]| make_value(program, f, args, max_steps, rec.as_deref_mut(), host.reborrow());
+    recipe.iter().map(|g| gen::realize(g, &mut make)).collect()
+}
+
 /// Calls function `fid` with `args`: its requires first on their own (so a call they exclude is
 /// told apart from one that breaks the contract), then the call itself, which checks its ensures.
 /// A steps bound is evaluated from the arguments before the call, which may then take that many
@@ -914,9 +960,10 @@ fn call_bounded(
     for (p, a) in f.params.iter().zip(args) {
         frame[*p] = a.clone();
     }
+    // A sample fn has no requires to leave arguments out: it must make a value from any.
     let outcome = |r: R<Value>| match r.map_err(|u| *u) {
         Ok(_) => unreachable!("a return is measured where the call is made"),
-        Err(Unwind::Panic(m)) if is_overflow(&m) => Called::Overflowed,
+        Err(Unwind::Panic(m)) if is_overflow(&m) && !f.sample => Called::Overflowed,
         Err(Unwind::Panic(m)) => Called::Panicked(m),
         Err(Unwind::OutOfSteps) => Called::Stopped,
         Err(other) => unreachable!("{other:?} out of a pure function"),
@@ -1000,13 +1047,21 @@ pub fn measure(
     let mut rng = gen::Rng::new(gen::test_seed(&f.name, 1));
     for case in 0..cases {
         let size = case * COST_SIZE / cases.max(1);
-        let mut inputs: Vec<Value> =
+        let mut recipe: Vec<gen::Gen> =
             types.iter().map(|t| gen::generate_with(t, program, &mut rng, size, true)).collect();
+        // Arguments a sample fn fails to make are left out with the calls that fail.
+        let Ok(mut inputs) = realize_all(program, &recipe, max_steps, None, host.reborrow()) else {
+            continue;
+        };
         let mut called = call_bounded(program, fid, &inputs, max_steps, host.reborrow(), false);
         // Requires that tie sizes together rarely hold by chance.
         if matches!(called, Called::Excluded) {
-            gen::fit_lengths(&mut inputs);
-            gen::fit_numbers(&mut inputs);
+            gen::fit_lengths(&mut recipe);
+            gen::fit_numbers(&mut recipe);
+            let Ok(fitted) = realize_all(program, &recipe, max_steps, None, host.reborrow()) else {
+                continue;
+            };
+            inputs = fitted;
             called = call_bounded(program, fid, &inputs, max_steps, host.reborrow(), false);
         }
         if let Called::Returned(usage) = called {
@@ -1027,6 +1082,8 @@ pub enum Contract {
     Broken { inputs: Vec<Value>, message: String, shrinks: u64 },
     /// Arguments on which it ran out of steps.
     Stopped { inputs: Vec<Value> },
+    /// An argument could not be made: a sample fn failed, and says how.
+    Unmade { message: String },
 }
 
 /// Checks the contract of pure function `fid` on `cases` generated arguments (seeded by its name
@@ -1055,12 +1112,16 @@ pub fn check_contract(
             break;
         }
         let size = 1 + case.min(cases) * largest / cases.max(1);
-        let mut inputs: Vec<Value> =
+        let mut recipe: Vec<gen::Gen> =
             types.iter().map(|t| gen::generate_with(t, program, &mut rng, size, wide)).collect();
         if case >= cases {
-            gen::fit_lengths(&mut inputs);
-            gen::fit_numbers(&mut inputs);
+            gen::fit_lengths(&mut recipe);
+            gen::fit_numbers(&mut recipe);
         }
+        let inputs = match realize_all(program, &recipe, max_steps, None, host.reborrow()) {
+            Ok(inputs) => inputs,
+            Err(message) => return Contract::Unmade { message },
+        };
         match call_checked(program, fid, &inputs, max_steps, host.reborrow()) {
             Called::Returned(_) => checked += 1,
             Called::Excluded => excluded += 1,
@@ -1071,17 +1132,21 @@ pub fn check_contract(
                 let mut inputs = inputs;
                 let (mut tries, mut kept) = (0, 0);
                 'smaller: loop {
-                    for i in 0..inputs.len() {
-                        for c in gen::shrink(&inputs[i], &types[i], program) {
+                    for i in 0..recipe.len() {
+                        for c in gen::shrink(&recipe[i], &types[i], program) {
                             if tries == MAX_SHRINKS {
                                 break 'smaller;
                             }
                             tries += 1;
-                            let mut trial = inputs.clone();
-                            trial[i] = c;
+                            let mut trial_recipe = recipe.clone();
+                            trial_recipe[i] = c;
+                            let Ok(trial) = realize_all(program, &trial_recipe, max_steps, None, host.reborrow())
+                            else {
+                                continue;
+                            };
                             if let Called::Panicked(m) = call_checked(program, fid, &trial, max_steps, host.reborrow())
                             {
-                                (inputs, message) = (trial, m);
+                                (recipe, inputs, message) = (trial_recipe, trial, m);
                                 kept += 1;
                                 continue 'smaller;
                             }
@@ -1103,6 +1168,8 @@ pub fn generatable(ty: &Ty, program: &Program) -> bool {
             Ty::I64 | Ty::F64(_) | Ty::Bool | Ty::Str | Ty::Bytes => true,
             Ty::Array(t) => go(t, program, seen),
             Ty::Map(k, v) => go(k, program, seen) && go(v, program, seen),
+            // Its sample fns' parameters hold no functions (E0417).
+            Ty::Struct(_) | Ty::Enum(_) if !gen::samplers(ty, program).is_empty() => true,
             Ty::Struct(id) | Ty::Enum(id) => {
                 let key = format!("{ty:?}");
                 if seen.contains(&key) {

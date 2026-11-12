@@ -3,6 +3,22 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.51.0
+- `sample fn`: a function that makes valid values of a struct or enum from plain arguments. Property tests,
+  the `contract` lint and `anvil cost` call it instead of making up fields, and shrink its arguments, so a
+  function that needs a well-formed value is checked on the values the program makes. Asked for by the
+  agent that wrote a chess engine, whose `perft` was reported for boards with no squares and needed four
+  `allow contract` lines. A sample fn is checked too: it must make a value from any arguments. New error
+  E0417.
+- Several goldens per program: `golden/<file>.<case>.in` gives a run its input and `.<case>.out` holds what
+  it did. `golden approve` approves every case, `golden check` and `verify` check each, coverage counts what
+  every case ran, and usage has a line per case. Asked for by the agent that restructured `main` so its
+  error path could be covered.
+- The packages name their repository, github.com/Pixiliated/anvil.
+- Tried and left out: hash tables whose slots hold a tag of the key (a text key's first eight bytes, or
+  the whole i64), so most lookups need not read the key. A plain word count with `Map` stayed 1.32x
+  Rust's time (1.38x with the tags): its lookups wait on memory, and the tags made the table twice as big.
+
 ## 0.50.0
 - Fresh agents rewrote matrix multiplication and n-body from the specification, with the brief the Rust and
   C++ programs had; every hidden test passes. The matrix program, blocked in k and tiled two rows by four,

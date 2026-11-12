@@ -130,6 +130,7 @@ pub fn build_test_exe(program: &Program, out: &Path, work_dir: &Path) -> Result<
             name: format!("test{i}"),
             span: Default::default(),
             allows: Vec::new(),
+            sample: false,
             module: 0,
             instance: false,
             params: Vec::new(),

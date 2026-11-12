@@ -4,6 +4,7 @@ description = "The Anvil language's reference interpreter, which defines what pr
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "README.md"
@@ -12,4 +13,4 @@ readme = "README.md"
 name = "anvil_interp"
 
 [dependencies]
-anvil_front = { package = "anvil-lang-front", version = "0.50.0", path = "../anvil_front" }
+anvil_front = { package = "anvil-lang-front", version = "0.51.0", path = "../anvil_front" }

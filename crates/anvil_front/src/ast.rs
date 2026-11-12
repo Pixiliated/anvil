@@ -169,6 +169,9 @@ pub struct FnDecl {
     pub span: Span,
     /// `allow LINT "reason"` lines written before `fn`.
     pub allows: Vec<AllowDecl>,
+    /// `sample fn`: the `sample` keyword. The function makes valid values of the struct or enum it
+    /// returns, for everything that generates values of that type.
+    pub sample: Option<Span>,
     /// A method: its type. The first parameter is then `self`, of that type, and `type_params`
     /// starts with the receiver's.
     pub receiver: Option<Receiver>,

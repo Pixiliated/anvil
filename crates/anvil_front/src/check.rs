@@ -2096,6 +2096,7 @@ impl<'a> Checker<'a> {
             name: d.name.name.clone(),
             span: d.name.span,
             allows,
+            sample: false,
             module: self.module,
             instance: false,
             params,
@@ -2195,10 +2196,21 @@ impl<'a> Checker<'a> {
         self.finish_locals(&b);
         self.check_effect_usage(&b);
         let allows = self.allows(&d.allows, d.span.start);
+        // A generic's body is checked once on its own, then per instance: told once.
+        if let Some(kw) = d.sample.filter(|_| d.type_params.is_empty() || self.abstract_body) {
+            self.check_sample(
+                d,
+                kw,
+                &params.iter().map(|p| b.locals[*p].ty.clone()).collect::<Vec<_>>(),
+                &ret,
+                effects,
+            );
+        }
         Func {
             name: d.name.name.clone(),
             span: d.name.span,
             allows,
+            sample: d.sample.is_some(),
             module: self.module,
             instance: false,
             params,
@@ -2302,6 +2314,7 @@ impl<'a> Checker<'a> {
                     name: ib.name.clone(),
                     span: d.name.span,
                     allows: Vec::new(),
+                    sample: false,
                     module: self.module,
                     instance: false,
                     params: all_params,
@@ -2415,6 +2428,98 @@ impl<'a> Checker<'a> {
     /// generated).
     fn has_fn(&self, t: &Ty) -> bool {
         self.has_fn_in(t, &mut Vec::new())
+    }
+
+    /// A `sample fn` makes values to be generated: it must return a struct or enum of the program
+    /// and be callable on generated arguments, so it is pure, not generic and not a method, and its
+    /// parameters hold no functions. It cannot take what it makes, or making one would need one.
+    fn check_sample(&mut self, d: &ast::FnDecl, kw: Span, params: &[Ty], ret: &Ty, effects: Effects) {
+        let wrong = |this: &mut Self, span: Span, what: String, note: &str| {
+            this.err(Diagnostic::new("E0417", span, what).note(note, None));
+        };
+        if !d.type_params.is_empty() || d.receiver.is_some() {
+            let what = if d.receiver.is_some() { "a method" } else { "a generic function" };
+            wrong(
+                self,
+                kw,
+                format!("`{}` is {what}, and a sample fn cannot be", d.name.name),
+                "a sample fn is called on generated arguments: write it as a plain function",
+            );
+            return;
+        }
+        if let Some(first) = d.requires.first() {
+            wrong(
+                self,
+                first.span,
+                format!("sample fn `{}` has a requires", d.name.name),
+                "a sample fn makes a value from any arguments it is given: bring them into range in its body                  (`n % 8`, `abs(n)`) instead of refusing some",
+            );
+        }
+        if effects != Effects::default() {
+            wrong(
+                self,
+                d.uses_span.unwrap_or(kw),
+                format!("sample fn `{}` has effects", d.name.name),
+                "values are made the same way on every run: a sample fn is pure",
+            );
+        }
+        let made = match ret {
+            Ty::Struct(_) => true,
+            Ty::Enum(id) => {
+                let name = &self.enums[*id].name;
+                !name.starts_with("Option[") && !name.starts_with("Result[")
+            }
+            _ => false,
+        };
+        if !made {
+            let shown = self.show(ret);
+            wrong(
+                self,
+                d.ret.as_ref().map_or(d.name.span, |t| t.span),
+                format!("sample fn `{}` returns {shown}, not a struct or enum of the program", d.name.name),
+                "a sample fn makes valid values of one of the program's structs or enums",
+            );
+            return;
+        }
+        for (p, ty) in d.params.iter().zip(params) {
+            if self.has_fn(ty) {
+                let shown = self.show(ty);
+                wrong(
+                    self,
+                    p.ty.span,
+                    format!("sample fn parameter `{}` holds a function ({shown})", p.name.name),
+                    "its arguments are generated, and a function is not a generated value",
+                );
+            } else if self.reaches(ty, ret, &mut Vec::new()) {
+                let shown = self.show(ret);
+                wrong(
+                    self,
+                    p.ty.span,
+                    format!("sample fn parameter `{}` holds a {shown}, which the function makes", p.name.name),
+                    "making its argument would need the function itself: make it from plain data,                      such as the moves or numbers that lead to the value",
+                );
+            }
+        }
+    }
+
+    /// Whether a value of type `t` can hold one of type `target`.
+    fn reaches(&self, t: &Ty, target: &Ty, seen: &mut Vec<Ty>) -> bool {
+        if t == target {
+            return true;
+        }
+        match t {
+            Ty::Array(e) => self.reaches(e, target, seen),
+            Ty::Map(k, v) => self.reaches(k, target, seen) || self.reaches(v, target, seen),
+            Ty::Struct(id) if !seen.contains(t) => {
+                seen.push(t.clone());
+                self.structs[*id].fields.iter().any(|(_, f)| self.reaches(f, target, seen))
+            }
+            Ty::Enum(id) if !seen.contains(t) => {
+                seen.push(t.clone());
+                self.enums[*id].variants.iter().flat_map(|v| &v.fields).any(|(_, f)| self.reaches(f, target, seen))
+            }
+            _ => false,
+        }
     }
 
     fn has_fn_in(&self, t: &Ty, seen: &mut Vec<Ty>) -> bool {

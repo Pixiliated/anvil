@@ -1,0 +1,27 @@
+// expect: E0417
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+// A requires would refuse some generated arguments; effects would differ from run to run.
+sample fn near(x: i64, y: i64) -> Point
+    requires x >= 0
+{
+    return Point { x: x, y: y };
+}
+
+// It cannot take what it makes.
+sample fn moved(p: Point, dx: i64) -> Point {
+    return Point { x: p.x + dx, y: p.y };
+}
+
+// Read from the clock, so not the same on every run.
+sample fn now_point() -> Point uses clock {
+    return Point { x: clock_ns(), y: 0 };
+}
+
+fn main() uses io, clock {
+    let p: Point = moved(p: near(x: 1, y: 2), dx: 1);
+    print("{p.x} {now_point().y}");
+}

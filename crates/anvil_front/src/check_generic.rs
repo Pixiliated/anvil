@@ -909,6 +909,7 @@ impl<'a> Checker<'a> {
             name: d.name.name.clone(),
             span: d.name.span,
             allows: Vec::new(),
+            sample: false,
             module,
             instance: true,
             params: Vec::new(),

@@ -333,7 +333,8 @@ impl Printer<'_> {
             },
             None => String::new(),
         };
-        let head = format!("{}{external}{}", vis(f.public), self.signature(f));
+        let sample = if f.sample.is_some() { "sample " } else { "" };
+        let head = format!("{}{sample}{external}{}", vis(f.public), self.signature(f));
         if f.external.is_some() {
             self.line(&format!("{head};"));
             return;

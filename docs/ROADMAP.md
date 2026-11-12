@@ -119,8 +119,8 @@ green and the interpreter and native backend agreeing on every program in `tests
 - [x] Every crate packages for crates.io (`anvil-lang` and `anvil-lang-*`) and passes
   `cargo publish --dry-run`; a binary built from the packages alone works
 - [x] Docs site (`anvil docs`), contribution guide, changelog, CI workflow (Windows and Linux)
-- [ ] Publish: a repository URL, the commit email in the history, and the upload itself are the
-  owner's decisions; the CI workflow has not run yet
+- [x] Published at github.com/Pixiliated/anvil (v0.50); CI passes on Windows and Linux
+- [ ] The upload to crates.io, which is the owner's to make
 
 ## M19: A standard library in Anvil (v0.20)
 - [x] `std` modules written in Anvil and built into the compiler, imported as `import std.list.{map};`
@@ -419,11 +419,17 @@ What the fastest programs in other languages do with bytes, written so an agent 
   passes, and following its advice they came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x
 - [x] What they asked for: `trailing_zeros()` and `leading_zeros()`, numbers written straight onto
   growing text, a range end that may shift, and the advice in a section of its own
-- [ ] What round two asked for and did not get: describing a valid struct to the contract lint, so it
-  need not be switched off; several goldens per program; tuples
+- [x] What round two asked for and did not get: describing a valid struct to the contract lint, so it
+  need not be switched off; several goldens per program (both in v0.51); tuples stay out (DECISIONS, M38)
+
+## M50: What the agents asked for (v0.51)
+- [x] `sample fn`: valid values of a type, made by the program, for property tests, the contract lint and
+  `cost`, shrunk by their arguments; checked to make a value from any arguments
+- [x] Several goldens per program, one per case, each with its input and output
+- [x] Tried for plain programs' speed: tags in map slots, which did not help (CHANGELOG)
 
 ## M49: Proving ground, fourth round (v0.50)
 - [x] Fresh agents rewrote matrix multiplication and n-body from the specification: every hidden test
-  passes; the matrix program, blocked and tiled, runs in 0.53x Rust's time
+  passes; the matrix program, blocked and tiled, runs in 0.73x Rust's time
 - [x] `anvil compare` counts processor cycles on Windows, so runs of a tenth of a second can be told apart
 - [x] `--asm` says the code goes to stdout, which three agents took for the `--out` file

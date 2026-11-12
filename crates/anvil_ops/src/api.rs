@@ -48,8 +48,9 @@ pub(crate) fn lines(src: &SourceFile) -> Result<Vec<String>, String> {
 }
 
 /// What an API line declares, so a changed signature is told from a removed item: its keyword
-/// and name, type parameters left out (`fn Set.has`, `struct Pair`).
+/// and name, type parameters left out (`fn Set.has`, `struct Pair`); a sample fn is a fn.
 fn key(line: &str) -> String {
+    let line = line.strip_prefix("sample ").unwrap_or(line);
     let mut out = String::new();
     let mut depth = 0;
     for c in line.chars() {

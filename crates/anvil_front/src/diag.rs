@@ -350,6 +350,9 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0414" => {
             "Generated functions. A property test generates values of its inputs' types, and a function                     is not a generated value. Write a plain test that passes the functions to check."
         }
+        "E0417" => {
+            "A sample fn that cannot make values. `sample fn` marks a function that makes valid values                     of a struct or enum of the program, called on generated arguments wherever values of                     that type are generated. So it returns such a type, it is pure, it is not generic or a                     method, its parameters hold no functions, and none holds the type it makes."
+        }
         "E0601" => {
             "Module not found. `import shapes.circle.{area};` reads shapes/circle.anv, a path relative to                     the directory of the file that imports it."
         }
@@ -480,7 +483,7 @@ pub const ALL_CODES: &[&str] = &[
     "E0302", "E0303", "E0304", "E0305", "E0306", "E0307", "E0308", "E0310", "E0311", "E0320", "E0321", "E0322",
     "E0323", "E0330", "E0331", "E0332", "E0333", "E0334", "E0340", "E0341", "E0350", "E0351", "E0352", "E0360",
     "E0370", "E0380", "E0390", "E0391", "E0392", "E0393", "E0400", "E0401", "E0402", "E0403", "E0404", "E0405",
-    "E0406", "E0407", "E0408", "E0410", "E0411", "E0412", "E0413", "E0414", "E0415", "E0416", "E0500", "E0501",
-    "E0502", "E0601", "E0602", "E0603", "E0604", "E0605", "E0606", "E0607", "E0700", "E0701", "E0702", "E0703",
-    "E0704", "E0800", "E0801", "E0802", "E0803",
+    "E0406", "E0407", "E0408", "E0410", "E0411", "E0412", "E0413", "E0414", "E0415", "E0416", "E0417", "E0500",
+    "E0501", "E0502", "E0601", "E0602", "E0603", "E0604", "E0605", "E0606", "E0607", "E0700", "E0701", "E0702",
+    "E0703", "E0704", "E0800", "E0801", "E0802", "E0803",
 ];

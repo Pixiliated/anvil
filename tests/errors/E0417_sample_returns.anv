@@ -1,0 +1,9 @@
+// expect: E0417
+// Not a struct or enum: a sample fn makes values of one.
+sample fn some_count(n: i64) -> i64 {
+    return n % 8;
+}
+
+fn main() uses io {
+    print("{some_count(3)}");
+}

@@ -104,6 +104,7 @@ fn check_one(project: &Project, file: &str, native: bool, release: bool, max_ste
                 status: "error",
                 detail: r.json["error"].as_str().map(String::from),
                 counts: None,
+                cases: Vec::new(),
             }
         }
     };
@@ -114,6 +115,7 @@ fn check_one(project: &Project, file: &str, native: bool, release: bool, max_ste
             status: "error",
             detail: Some(format!("{} compile error(s), first: {}", d.len(), d[0].message)),
             counts: None,
+            cases: Vec::new(),
         },
     }
 }
@@ -159,27 +161,44 @@ pub fn golden_approve(root: &Path, file: &str, max_steps: Option<u64>) -> Report
     if program.main.is_none() {
         return Report::usage(format!("{rel} has no main, so it has no output to approve"));
     }
-    let input = try_or_usage!(golden::read_input(&project, &rel));
-    let out = match golden::interpret(program, max_steps, &project.root, &input) {
-        Ok((o, _)) => o,
-        Err(m) => return failed(json!({ "ok": false, "stopped": m }), format!("error: {m}\n")),
-    };
-    let previous = try_or_usage!(golden::read(&project, &rel));
-    let change = match &previous {
-        None => "new".to_string(),
-        Some(p) => golden::difference(p, &out).unwrap_or_else(|| "unchanged".into()),
-    };
-    let path = try_or_usage!(golden::write(&project, &rel, &out));
-    golden::clear_actual(&project, &rel);
-    let mut json = out.to_json();
+    // Every golden of the file: its first, then each case its inputs name.
+    let mut approved = Vec::new();
+    let mut text = String::new();
+    for name in golden::names(&project, &rel) {
+        let input = try_or_usage!(golden::read_input(&project, &name));
+        let out = match golden::interpret(program.clone(), max_steps, &project.root, &input) {
+            Ok((o, _)) => o,
+            Err(m) => {
+                return failed(json!({ "ok": false, "golden": name, "stopped": m }), format!("error: {name}: {m}\n"))
+            }
+        };
+        let previous = try_or_usage!(golden::read(&project, &name));
+        let change = match &previous {
+            None => "new".to_string(),
+            Some(p) => golden::difference(p, &out).unwrap_or_else(|| "unchanged".into()),
+        };
+        let path = try_or_usage!(golden::write(&project, &name, &out));
+        golden::clear_actual(&project, &name);
+        let mut json = out.to_json();
+        json["golden"] = json!(path.display().to_string());
+        json["change"] = json!(change);
+        match golden::case_of(&name, &rel) {
+            Some(case) => {
+                json["case"] = json!(case);
+                text.push_str(&format!("approved {rel}, case `{case}` ({change}):\n{}", out.to_text()));
+            }
+            None => text.push_str(&format!("approved {rel} ({change}):\n{}", out.to_text())),
+        }
+        approved.push(json);
+    }
+    let mut json = approved[0].clone();
     json["ok"] = json!(true);
-    json["golden"] = json!(path.display().to_string());
-    json["change"] = json!(change);
+    json["cases"] = json!(approved[1..]);
     // A misnamed input means this was just approved without it: say so here, not only in verify.
     let lost: Vec<String> = golden::orphans(&project).into_iter().filter(|m| m.contains(&format!("/{rel}."))).collect();
     let note: String = lost.iter().map(|m| format!("note: {m}\n")).collect();
     json["unread"] = json!(lost);
-    ok(json, format!("approved {rel} ({change}):\n{}{note}", out.to_text()))
+    ok(json, format!("{text}{note}"))
 }
 
 /// Where a function or branch is declared: its file and the offset of its name (of its block's
@@ -304,20 +323,26 @@ fn verify_file(
     if let Some(c) = &g.counts {
         mark_ran(&mut ran, &mut reached, c);
     }
+    for (_, c) in &g.cases {
+        mark_ran(&mut ran, &mut reached, c);
+    }
     // What each run takes, against its approved usage.
-    let usage =
-        match crate::usage::check(project, file, crate::usage::measured(&results, (g.status, g.counts.as_ref()))) {
-            Ok(u) => {
-                for m in u.findings() {
-                    add("usage", m, String::new());
-                }
-                u.status
+    let usage = match crate::usage::check(
+        project,
+        file,
+        crate::usage::measured(&results, (g.status, g.counts.as_ref(), &g.cases)),
+    ) {
+        Ok(u) => {
+            for m in u.findings() {
+                add("usage", m, String::new());
             }
-            Err(e) => {
-                add("usage", e, String::new());
-                "error"
-            }
-        };
+            u.status
+        }
+        Err(e) => {
+            add("usage", e, String::new());
+            "error"
+        }
+    };
     // main runs only under its golden, and a missing golden is already a finding.
     let main = g.status != "no_main";
     let key = |f: &anvil_front::ir::Func| (modules[f.module].clone(), f.span.start);
@@ -410,7 +435,13 @@ fn contract_findings(
                 })
             }
             Checked::Broken { inputs, message, shrinks } => {
-                if !allowed {
+                if !allowed && f.sample {
+                    add(
+                        "contract",
+                        format!("sample fn `{name}` fails for {inputs}: {message}; a sample fn must make a value from any arguments, so fix it, or bring its arguments into range in its body"),
+                        at.clone(),
+                    );
+                } else if !allowed {
                     add("contract", format!("`{name}` breaks its contract for {inputs}: {message}; {fix}"), at.clone());
                 }
                 json!({ "function": name, "status": "broken", "inputs": inputs, "message": message, "shrinks": shrinks })
@@ -435,6 +466,12 @@ fn contract_findings(
                     );
                 }
                 json!({ "function": name, "status": "stopped", "inputs": inputs })
+            }
+            Checked::Unmade { message } => {
+                if !allowed {
+                    add("contract", format!("`{name}` could not be checked: {message}; fix the sample fn"), at.clone());
+                }
+                json!({ "function": name, "status": "unmade", "message": message })
             }
         };
         out.push(json);
