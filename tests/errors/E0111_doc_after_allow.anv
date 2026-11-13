@@ -1,0 +1,11 @@
+// expect: E0111
+// resolve: mechanical
+allow untested "only a sketch"
+// Twice its argument.
+fn twice(n: i64) -> i64 {
+    return n * 2;
+}
+
+fn main() uses io {
+    print("{twice(2)}");
+}

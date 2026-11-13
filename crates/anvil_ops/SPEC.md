@@ -105,7 +105,9 @@ puts each `requires` and `ensures` on its own indented line and `{` on the next.
 whose body is one simple statement stays on one line (`Empty => { return 0; }`) if it fits in
 100 columns. A statement longer than 100 columns whose value is an array, a call or a struct
 literal with two or more elements puts one element per line, each ending in `,`. Literals keep
-their spelling (`1_000`, `2.5e-3`); units lose their spaces (`f64[m/s]`).
+their spelling (`1_000`, `2.5e-3`); units lose their spaces (`f64[m/s]`). The names an `import`
+lists are in byte order, capitals first (`import shapes.{Shape, area};`). E0110 shows how its
+first differing line is laid out.
 
 Comments stay where they are: on their own line before an item, statement, field, variant or
 arm, or at the end of the line one ends on (after one space). A comment anywhere else, inside
@@ -363,7 +365,9 @@ A last clause `steps EXPR` bounds the **work** of a call: an `i64` of the parame
 one statement or one loop iteration, callees included, so the bound is exact and the same on
 every machine. It is a promise checked by `verify`, not at run time: native code does not count
 steps, and both backends must agree. `steps` is a name everywhere else (`var steps: i64` is
-fine); only after a signature, as the last clause, does it start one.
+fine); only after a signature, as the last clause, does it start one. The expression may call
+pure functions (a bound that grows by a factor per level of a search is a helper that stops at
+`i64::MAX`); a bound whose own arithmetic overflows counts that call as one that overflowed.
 
 ```
 pub fn sum(xs: [i64]) -> i64
@@ -425,7 +429,7 @@ pub fn gcd(a: i64, b: i64) -> i64 {
 ```
 
 A doc line `// example: EXPR` above a function is also a **test** of the file, named
-`example of gcd on line 2`: `EXPR` must be a pure bool expression that is true. It is checked like
+`example 1 of gcd` (its place among the function's examples, so edits elsewhere keep the name): `EXPR` must be a pure bool expression that is true. It is checked like
 any code (an error in it is reported at its place in the comment), runs with the file's tests
 in both backends, and counts for coverage and mutation testing, so the examples a reader is
 shown cannot go stale.
@@ -941,7 +945,8 @@ and its parameters hold no functions and none holds the type it makes (E0417). I
 (`(m % 64 + 64) % 64`), and the `contract` lint checks that it does, overflow included. A sample
 fn that panics while making an input fails the test or the check that needed it, saying so. It
 is an ordinary function otherwise, called like any other; a property test over its type runs it,
-which also keeps it from being `untested`.
+which also keeps it from being `untested`. `mutate` leaves it alone: a mutant there only makes
+other valid values, which no test can tell from the right ones.
 
 `anvil test --native` also builds the plain tests into one executable and runs each natively,
 with the leak check; a test that passes, panics or prints differently there fails as "the
@@ -1112,6 +1117,8 @@ requires the executable to match and to free every object. Only `golden approve`
 after the output has been read. The **record** (`anvil_record.db`, not checked in) keeps
 milestones, decisions, and every problem `verify` finds, with when it was first seen and when it
 was resolved; a problem that comes back opens a new entry, so regressions keep their history.
+A golden or case with no approved output yet is run anyway, and what it prints now is written to
+`out/golden/<file>.out` (`<file>.<case>.out`) to read before approving it.
 When a program no longer matches its golden, `golden check` writes what it printed to
 `out/golden/<file>.out` and a line diff to `out/golden/<file>.diff` (`.native.out` and
 `.native.diff` for the executable).
@@ -1226,8 +1233,8 @@ function literal's belong to the function around it), in source order:
 | `!`, `-`, `~` | left off |
 | a call statement | left out |
 
-Each mutant is put in canonical layout, then the tests and golden of FILE and of every project
-file whose program includes it are run in the interpreter; each run may take ten times the
+Each mutant is put in canonical layout, then the tests and goldens (every case too) of FILE and
+of every project file whose program includes it are run in the interpreter; each run may take ten times the
 steps the unchanged one took (or `--max-steps`), so a mutant that loops is noticed too. The
 unchanged files must pass first. A mutant is **killed** when a test fails, a golden differs,
 a run runs out of steps or an importer no longer compiles (the JSON's `by` says which),

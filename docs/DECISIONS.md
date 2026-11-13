@@ -845,3 +845,17 @@ Short records of choices that are not obvious from the code. Newest last.
   the table, and the program was no faster (1.38x Rust against 1.32x). Storing entries inside the table,
   as Rust's map does, would save a read per lookup, but the elements' order is what iteration and both
   backends rely on.
+
+## M51 (v0.52)
+
+- **The briefs did not name the new parts.** Agents were given tasks where a sample fn and golden
+  cases would help, and found both in the specification; the chess maintainer was told only what
+  the maintainer wanted, not how.
+- **A call is skipped from measuring once a smaller bound ran out.** Skipping every call whose bound
+  is past the limit left only shallow searches, and the growth fit then blamed a field that happened
+  to vary (`b.castle`); bounds are loose, so most deep calls finish. Skipping from the smallest bound
+  that did run out keeps those and drops the ones that would spend the whole limit.
+- **Examples are named by their place, not their line.** A line number changes with every edit above
+  it, and with it the approved usage of an unchanged test.
+- **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
+  and mutation runs already take a minute on small files; left until it can be made cheap.

@@ -573,10 +573,30 @@ pub fn check_file(
     if program.main.is_none() {
         return Checked { file, status: "no_main", detail: None, counts: None, cases: Vec::new() };
     }
+    let all = names(project, &file);
+    // Every case without an approved output is named at once, not one per run of verify.
+    let unapproved: Vec<&str> =
+        all.iter().filter(|n| !path(project, n).is_file()).filter_map(|n| case_of(n, &file)).collect();
     let mut first: Option<Checked> = None;
-    for name in names(project, &file) {
-        let mut c = check_golden(project, &file, &name, program.clone(), native_too, release, max_steps);
-        let Some(case) = case_of(&name, &file) else {
+    for name in &all {
+        if first.is_some() && !unapproved.is_empty() {
+            let mut done = first.take().expect("checked just above");
+            let shown: Vec<String> = unapproved.iter().map(|c| format!("`{c}`")).collect();
+            for case in &unapproved {
+                let _ = preview(project, &format!("{file}.{case}"), program.clone(), max_steps);
+            }
+            done.status = "missing";
+            done.detail = Some(format!(
+                "{} case(s) have no approved output: {}; what each prints now is in out/golden/{file}.<case>.out;                  check it, then `anvil golden approve {file}`",
+                unapproved.len(),
+                shown.join(", ")
+            ));
+            done.cases.clear();
+            return done;
+        }
+        let name = name.as_str();
+        let mut c = check_golden(project, &file, name, program.clone(), native_too, release, max_steps);
+        let Some(case) = case_of(name, &file) else {
             if c.failed() {
                 return c;
             }
@@ -587,13 +607,33 @@ pub fn check_file(
         if c.failed() {
             let detail = c.detail.take().unwrap_or_default();
             done.status = c.status;
-            done.detail = Some(format!("case `{case}` ({}): {detail}", rel(project, &input_path(project, &name))));
+            done.detail = Some(format!("case `{case}` ({}): {detail}", rel(project, &input_path(project, name))));
             return done;
         }
         done.cases.push((case.to_string(), c.counts.expect("a matching run was counted")));
         first = Some(done);
     }
     first.expect("every file has a first golden")
+}
+
+/// Runs a golden that has no approved output yet and writes what it prints to out/golden, so it
+/// can be read before it is approved; says where, or why it could not.
+fn preview(project: &Project, name: &str, program: Program, max_steps: Option<u64>) -> String {
+    let input = match read_input(project, name) {
+        Ok(i) => i,
+        Err(e) => return format!(" ({e})"),
+    };
+    let got = match interpret(program, max_steps, &project.root, &input) {
+        Ok((o, _)) => o,
+        Err(m) => return format!(" (running it now stops: {m})"),
+    };
+    let out = out_dir(project).join(format!("{name}.out"));
+    let written =
+        out.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&out, got.to_text()));
+    match written {
+        Ok(()) => format!("; what it prints now is in {}", rel(project, &out)),
+        Err(e) => format!(" (could not write {}: {e})", out.display()),
+    }
 }
 
 /// Checks the golden `name` of `file` (the file itself, or one of its cases).
@@ -616,10 +656,11 @@ fn check_golden(
     let want = match read(project, name) {
         Ok(Some(w)) => w,
         Ok(None) => {
+            let now = preview(project, name, program, max_steps);
             return done(
                 "missing",
-                Some(format!("no approved output; run it, check what it prints, then `anvil golden approve {file}`")),
-            )
+                Some(format!("no approved output{now}; check what it prints, then `anvil golden approve {file}`")),
+            );
         }
         Err(e) => return done("error", Some(e)),
     };

@@ -422,6 +422,14 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] What round two asked for and did not get: describing a valid struct to the contract lint, so it
   need not be switched off; several goldens per program (both in v0.51); tuples stay out (DECISIONS, M38)
 
+## M51: Proving ground, fifth round (v0.52)
+- [x] Fresh agents built a sudoku solver and a bank ledger, and maintained round two's chess program,
+  from the specification alone: all found `sample fn` and golden cases unprompted; every hidden test passes
+- [x] What they found: `mutate` runs every golden case and leaves sample fns alone; the growth check
+  skips what cannot finish; missing cases are named together and previewed; examples keep their names
+- [ ] A mutant that only makes code slower survives; counting a usage regression as a kill (asked for by
+  the sudoku agent) is left for a later version
+
 ## M50: What the agents asked for (v0.51)
 - [x] `sample fn`: valid values of a type, made by the program, for property tests, the contract lint and
   `cost`, shrunk by their arguments; checked to make a value from any arguments

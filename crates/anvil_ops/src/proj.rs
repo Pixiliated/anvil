@@ -461,7 +461,7 @@ fn contract_findings(
                 if !allowed {
                     add(
                         "contract",
-                        format!("`{name}` runs past {limit} steps for {inputs}; bound its inputs with a requires, or write `allow contract \"why\"` before it"),
+                        format!("`{name}` runs past {limit} steps for {inputs}; bound its inputs with a requires, or give it a `steps` bound (arguments whose bound is more than a check may run are left out), or write `allow contract \"why\"` before it"),
                         at.clone(),
                     );
                 }

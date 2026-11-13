@@ -3,6 +3,28 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.52.0
+- Fresh agents tried v0.51 on three tasks from the specification alone, without being told about
+  its new parts: a sudoku solver, a bank ledger, and the chess program of round two, whose four
+  `allow contract` lines the maintainer was asked to remove. All three found `sample fn` and golden
+  cases on their own; every hidden test passes (13 of 13 and 15 of 15), the chess program's
+  contracts are now checked on real positions, and its 22 error paths have goldens.
+- `mutate` runs every golden case, not only the first: all three agents found it reporting `main`'s
+  error paths as unrun. The ledger's `main` went from 5 of 10 mutants killed to 10 of 10.
+- `mutate` leaves sample fns alone (a mutant there only makes other valid inputs), and `--only` says
+  a name has nothing to mutate and goes on with the rest.
+- The growth check of a function with a `steps` bound no longer runs arguments bound past one that
+  already ran out of steps: `verify` on the chess program took 258 s with v0.51 and 83 s now.
+- `verify` names every golden case that has no approved output, and runs each so what it prints
+  now is in `out/golden` to read before approving.
+- Example tests are named by their place among a function's examples (`example 1 of gcd`), not by
+  line, so an edit elsewhere in the file no longer renames them and their approved usage.
+- E0110 says how the first differing line is laid out, that imported names are in byte order, and
+  when the difference is CRLF line endings. A doc comment between `allow` lines and `fn` has its
+  own E0111, whose mechanical fix moves it above them.
+- The runs-past-the-limit finding names a `steps` bound as a way out; the specification says a
+  `steps` clause may call pure functions and what an overflow in it means.
+
 ## 0.51.0
 - `sample fn`: a function that makes valid values of a struct or enum from plain arguments. Property tests,
   the `contract` lint and `anvil cost` call it instead of making up fields, and shrink its arguments, so a

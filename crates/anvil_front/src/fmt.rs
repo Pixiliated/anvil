@@ -46,11 +46,24 @@ pub fn check_layout(src: &SourceFile, file: &File) -> Option<Diagnostic> {
     let end = src.text[offset..].find('\n').map_or(src.text.len(), |n| offset + n);
     let span = Span::new(offset, end.max(offset));
     let whole = Span::new(0, src.text.len());
-    Some(
-        Diagnostic::new("E0110", span, format!("not in canonical layout; the first difference is on line {line}"))
-            .note("the rest of the file checks: this is reported last", None)
-            .fix1(FixKind::Mechanical, "format the file (anvil fmt)", whole, formatted),
-    )
+    // What the line is laid out as, so the rule shows without reading the whole formatted file.
+    let wanted = formatted[formatted.len().min(offset)..].lines().next().unwrap_or("").trim_end().to_string();
+    let mut d =
+        Diagnostic::new("E0110", span, format!("not in canonical layout; the first difference is on line {line}"));
+    if src.text[offset..].split_inclusive('\n').next().is_some_and(|l| l.ends_with("\r\n")) {
+        d = d.note("its lines end in CRLF; Anvil files end each line in LF alone", None);
+    } else if !wanted.trim().is_empty() {
+        d = d.note(format!("laid out, line {line} reads: {}", wanted.trim_start()), None);
+    }
+    if wanted.trim_start().starts_with("import ") {
+        d = d.note("imported names are listed in byte order: capitals before lowercase", None);
+    }
+    Some(d.note("the rest of the file checks: this is reported last", None).fix1(
+        FixKind::Mechanical,
+        "format the file (anvil fmt)",
+        whole,
+        formatted,
+    ))
 }
 
 pub fn format_file(src: &SourceFile, file: &File) -> Result<String, Diagnostic> {
@@ -65,6 +78,9 @@ pub fn format_file(src: &SourceFile, file: &File) -> Result<String, Diagnostic> 
     p.items(&file.items);
     if let Some(i) = p.used.borrow().iter().position(|u| !u) {
         let span = p.comments[i];
+        if let Some(d) = doc_after_allows(src, file, span) {
+            return Err(d);
+        }
         return Err(Diagnostic::new(
             "E0111",
             span,
@@ -73,6 +89,36 @@ pub fn format_file(src: &SourceFile, file: &File) -> Result<String, Diagnostic> 
         .note("put it on its own line before the statement, or at the end of the line the statement ends on", None));
     }
     Ok(p.out)
+}
+
+/// A comment between a function's `allow` lines and the function: its doc, which goes above them.
+/// The fix moves every comment line there above the first `allow`.
+fn doc_after_allows(src: &SourceFile, file: &File, comment: Span) -> Option<Diagnostic> {
+    let f = file.items.iter().find_map(|item| match item {
+        Item::Fn(f) => {
+            f.allows.last().filter(|a| a.span.end <= comment.start && comment.end <= f.span.start).map(|_| f)
+        }
+        _ => None,
+    })?;
+    let first = f.allows.first()?.span;
+    let region = Span::new(first.start, f.span.start);
+    let text = &src.text[region.start..region.end];
+    let (docs, rest): (Vec<&str>, Vec<&str>) =
+        text.split_inclusive('\n').partition(|l| l.trim_start().starts_with("//"));
+    Some(
+        Diagnostic::new(
+            "E0111",
+            comment,
+            "a doc comment goes above the function's `allow` lines, not between them and `fn`",
+        )
+        .note("the doc of a function is the comment lines right above it and its `allow` lines", None)
+        .fix1(
+            FixKind::Mechanical,
+            "move the comment above the `allow` lines",
+            region,
+            format!("{}{}", docs.concat(), rest.concat()),
+        ),
+    )
 }
 
 struct Printer<'a> {

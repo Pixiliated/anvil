@@ -4,7 +4,8 @@
 //! statement; the others go as they did. A mutant nothing notices "survives": a test is missing,
 //! or asserts too little. Some survivors change nothing a
 //! program can see (`a < b` for `a <= b` in a min); `allow mutants "why"` before the function or
-//! one statement says so, and is reported as stale when nothing in it survives.
+//! one statement says so, and is reported as stale when nothing in it survives. A sample fn
+//! is not mutated, and every golden of a program (its cases too) runs against each mutant.
 
 use crate::golden::{self, Input, Output};
 use crate::project::Project;
@@ -269,7 +270,9 @@ fn mutants(src: &SourceFile, file: &ast::File, only: Option<&[String]>) -> Found
             }
         }
         let Item::Fn(d) = item else { continue };
-        if d.external.is_some() {
+        // A sample fn makes test inputs: a mutant there makes other valid inputs, which no test
+        // can tell from the real ones.
+        if d.external.is_some() || d.sample.is_some() {
             continue;
         }
         let name = match &d.receiver {
@@ -289,9 +292,11 @@ fn mutants(src: &SourceFile, file: &ast::File, only: Option<&[String]>) -> Found
     Found { list: sites.out, allowed, excused: sites.excused }
 }
 
-/// One run of a program, as it went unchanged: a test, or its golden (`test` is None).
+/// One run of a program, as it went unchanged: a test, or one of its goldens (an index into
+/// `Target::goldens`).
 struct Run {
     test: Option<usize>,
+    golden: Option<usize>,
     steps: u64,
     /// The lines of statements it ran (`file:line`). A run that does not run the mutated statement
     /// goes exactly as it did, so it cannot notice the mutant.
@@ -309,12 +314,22 @@ impl Run {
     }
 }
 
-/// A program run for the mutants: its golden if it has a main and one, and its runs, cheapest
-/// first.
+/// A program run for the mutants: its approved goldens if it has a main (the first, then each
+/// case, by name), and its runs, cheapest first.
 struct Target {
     file: String,
-    golden: Option<(Output, Input)>,
+    goldens: Vec<(String, Output, Input)>,
     runs: Vec<Run>,
+}
+
+impl Target {
+    /// How a golden is named in a verdict: `the golden of FILE`, with its case if it is one.
+    fn golden_name(&self, at: usize) -> String {
+        match golden::case_of(&self.goldens[at].0, &self.file) {
+            Some(case) => format!("the golden of {}, case `{case}`", self.file),
+            None => format!("the golden of {}", self.file),
+        }
+    }
 }
 
 /// What the runs of a program that can see the mutant say: None if they all pass, else what
@@ -344,12 +359,14 @@ fn judge(
             return Ok(Some(format!("test \"{name}\" in {}{how}", target.file)));
         }
     }
-    if let (Some((want, input)), Some(run)) = (&target.golden, seeing.iter().find(|r| r.test.is_none())) {
-        match golden::interpret(program, Some(run.budget(max_steps)), &project.root, input) {
-            Err(_) => return Ok(Some(format!("the golden of {} (it ran out of steps)", target.file))),
+    for run in &seeing {
+        let Some(at) = run.golden else { continue };
+        let (_, want, input) = &target.goldens[at];
+        match golden::interpret(program.clone(), Some(run.budget(max_steps)), &project.root, input) {
+            Err(_) => return Ok(Some(format!("{} (it ran out of steps)", target.golden_name(at)))),
             Ok((got, _)) => {
                 if golden::difference(want, &got).is_some() {
-                    return Ok(Some(format!("the golden of {}", target.file)));
+                    return Ok(Some(target.golden_name(at)));
                 }
             }
         }
@@ -377,10 +394,15 @@ fn compile(files: Files, file: &str) -> Result<Program, String> {
 /// The baseline of one program: its tests and golden must pass unchanged, and say what each run
 /// takes and reaches.
 fn baseline(project: &Project, file: &str, program: Program) -> Result<Target, String> {
-    let golden = match (program.main, golden::read(project, file)?) {
-        (Some(_), Some(want)) => Some((want, golden::read_input(project, file)?)),
-        _ => None,
-    };
+    let mut goldens = Vec::new();
+    if program.main.is_some() {
+        for name in golden::names(project, file) {
+            if let Some(want) = golden::read(project, &name)? {
+                let input = golden::read_input(project, &name)?;
+                goldens.push((name, want, input));
+            }
+        }
+    }
     let mut ffi = crate::c_functions(&program)?;
     let root = project.root.clone();
     let p = program.clone();
@@ -389,7 +411,7 @@ fn baseline(project: &Project, file: &str, program: Program) -> Result<Target, S
         for t in 0..p.tests.len() {
             let mut rec = anvil_interp::Recorder::new(&p);
             let r = crate::testing::run_one(&p, t, crate::PROPERTY_CASES, 0, None, Some(&mut rec), &mut ffi, &root);
-            let run = Run { test: Some(t), steps: rec.totals[0], lines: golden::lines_run(&p, &rec) };
+            let run = Run { test: Some(t), golden: None, steps: rec.totals[0], lines: golden::lines_run(&p, &rec) };
             out.push((r.failure.map(|_| r.name), run));
         }
         out
@@ -401,15 +423,16 @@ fn baseline(project: &Project, file: &str, program: Program) -> Result<Target, S
         }
         runs.push(run);
     }
-    if let Some((want, input)) = &golden {
-        let (got, counts, lines) = golden::interpret_reaching(program, None, &project.root, input)?;
+    for (at, (name, want, input)) in goldens.iter().enumerate() {
+        let (got, counts, lines) = golden::interpret_reaching(program.clone(), None, &project.root, input)?;
         if golden::difference(want, &got).is_some() {
-            return Err(format!("{file} does not match its golden before any change; fix it first"));
+            let which = golden::case_of(name, file).map(|c| format!(", case `{c}`,")).unwrap_or_default();
+            return Err(format!("{file}{which} does not match its golden before any change; fix it first"));
         }
-        runs.push(Run { test: None, steps: counts.steps, lines });
+        runs.push(Run { test: None, golden: Some(at), steps: counts.steps, lines });
     }
     runs.sort_by_key(|r| r.steps);
-    Ok(Target { file: file.to_string(), golden, runs })
+    Ok(Target { file: file.to_string(), goldens, runs })
 }
 
 /// What became of one mutant.
@@ -493,11 +516,26 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
     };
     let only: Option<Vec<String>> = only.map(|o| o.split(',').map(|s| s.trim().to_string()).collect());
     let Found { list, allowed, excused } = mutants(&src, &ast, only.as_deref());
+    // A name the file does not declare is a mistake; one with nothing to change is said and passed.
+    let mut nothing = Vec::new();
     if let Some(names) = &only {
         let known: Vec<String> = mutants(&src, &ast, None).list.into_iter().map(|m| m.function).collect();
-        if let Some(missing) = names.iter().find(|n| !known.contains(n)) {
-            return Report::usage(format!("{file} has no function `{missing}` with anything to mutate"));
+        let declared: Vec<String> = ast
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Fn(d) => Some(match &d.receiver {
+                    Some(r) => format!("{}.{}", r.ty.name, d.name.name),
+                    None => d.name.name.clone(),
+                }),
+                Item::Const(c) => Some(c.name.name.clone()),
+                _ => None,
+            })
+            .collect();
+        if let Some(missing) = names.iter().find(|n| !declared.contains(n)) {
+            return Report::usage(format!("{file} declares no function or constant `{missing}`"));
         }
+        nothing = names.iter().filter(|n| !known.contains(n)).cloned().collect();
     }
     // The file itself, then every project file whose program includes it.
     let mut targets = Vec::new();
@@ -620,6 +658,12 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         text.push_str(&format!("{file}:{l}:{c} stale: every mutant of this statement is killed, so its `allow mutants` is stale: remove it\n"));
         stale.push(json!({ "function": "", "at": format!("{l}:{c}") }));
     }
+    for n in &nothing {
+        text.push_str(&format!(
+            "{file}: `{n}` has nothing to mutate (a sample fn, or no operator, literal or call)
+"
+        ));
+    }
     let valid = killed + survived + allowed_to_survive;
     let score = if valid == 0 { 100 } else { killed * 100 / valid };
     text.push_str(&format!(
@@ -632,6 +676,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
     let json = json!({
         "ok": passed, "file": file, "mutants": results, "killed": killed, "survived": survived,
         "allowed": allowed_to_survive, "invalid": invalid, "score": score, "against": names, "stale_allows": stale,
+        "nothing_to_mutate": nothing,
     });
     let exit = if passed { EXIT_OK } else { EXIT_FAILED };
     Report { json, stdout: text, stderr: String::new(), exit, failed: !passed }

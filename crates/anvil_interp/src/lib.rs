@@ -940,11 +940,13 @@ pub fn realize_all(
 /// A steps bound is evaluated from the arguments before the call, which may then take that many
 /// steps and no more.
 pub fn call_checked(program: &Program, fid: FuncId, args: &[Value], max_steps: Option<u64>, host: Host) -> Called {
-    call_bounded(program, fid, args, max_steps, host, true)
+    call_bounded(program, fid, args, max_steps, host, true, None, &mut None)
 }
 
 /// `call_checked`, or with `enforce` false, the bounds computed and reported but not held to:
-/// what the function uses, bound or not, for `measure`.
+/// what the function uses, bound or not, for `measure`. `bound_of` is set to its steps bound for
+/// these arguments, when it has one, and a call bound at `skip_from` or more is not run (Beyond).
+#[allow(clippy::too_many_arguments)]
 fn call_bounded(
     program: &Program,
     fid: FuncId,
@@ -952,6 +954,8 @@ fn call_bounded(
     max_steps: Option<u64>,
     host: Host,
     enforce: bool,
+    skip_from: Option<u64>,
+    bound_of: &mut Option<u64>,
 ) -> Called {
     let mut out = Vec::new();
     let mut it = Interp::new(program, &mut out, max_steps, None, host);
@@ -988,6 +992,10 @@ fn call_bounded(
             Ok(v) => alloc_bound = Some((v.as_i64().max(0) as u64, c)),
             Err(e) => return outcome(Err(e)),
         }
+    }
+    *bound_of = bound.map(|(b, _)| b);
+    if bound.zip(skip_from).is_some_and(|((b, _), from)| b >= from) {
+        return Called::Beyond;
     }
     if let Some((b, _)) = bound.filter(|_| enforce) {
         if it.steps_left.is_some_and(|left| b >= left) {
@@ -1045,6 +1053,9 @@ pub fn measure(
     let f = &program.funcs[fid];
     let types: Vec<Ty> = f.params.iter().map(|p| f.locals[*p].ty.clone()).collect();
     let mut rng = gen::Rng::new(gen::test_seed(&f.name, 1));
+    // The smallest steps bound of a call that ran out of steps: a call bound as high or higher is
+    // not run, since it would most likely spend the whole limit and be left out anyway.
+    let mut too_long: Option<u64> = None;
     for case in 0..cases {
         let size = case * COST_SIZE / cases.max(1);
         let mut recipe: Vec<gen::Gen> =
@@ -1053,7 +1064,8 @@ pub fn measure(
         let Ok(mut inputs) = realize_all(program, &recipe, max_steps, None, host.reborrow()) else {
             continue;
         };
-        let mut called = call_bounded(program, fid, &inputs, max_steps, host.reborrow(), false);
+        let mut bound = None;
+        let mut called = call_bounded(program, fid, &inputs, max_steps, host.reborrow(), false, too_long, &mut bound);
         // Requires that tie sizes together rarely hold by chance.
         if matches!(called, Called::Excluded) {
             gen::fit_lengths(&mut recipe);
@@ -1062,7 +1074,12 @@ pub fn measure(
                 continue;
             };
             inputs = fitted;
-            called = call_bounded(program, fid, &inputs, max_steps, host.reborrow(), false);
+            called = call_bounded(program, fid, &inputs, max_steps, host.reborrow(), false, too_long, &mut bound);
+        }
+        if matches!(called, Called::Stopped) {
+            if let Some(b) = bound {
+                too_long = Some(too_long.map_or(b, |t| t.min(b)));
+            }
         }
         if let Called::Returned(usage) = called {
             sample(&inputs, usage);

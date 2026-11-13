@@ -55,8 +55,12 @@ pub fn examples(src: &SourceFile, file: &ast::File) -> (Vec<TestDecl>, Vec<Diagn
             Some(r) => format!("{}.{}", r.ty.name, d.name.name),
             None => d.name.name.clone(),
         };
+        // Named by their place among the function's examples, not by line, so an edit elsewhere in
+        // the file leaves their names (and their approved usage) as they were.
+        let mut nth = 0;
         for (at, line) in lines_above(&src.text, d.name.span.start) {
             let Some(rest) = line.strip_prefix(EXAMPLE) else { continue };
+            nth += 1;
             let expr_text = rest.trim();
             let start = at + EXAMPLE.len() + (rest.len() - rest.trim_start().len());
             let span = Span::new(start, start + expr_text.len());
@@ -72,7 +76,6 @@ pub fn examples(src: &SourceFile, file: &ast::File) -> (Vec<TestDecl>, Vec<Diagn
                         continue;
                     }
                 };
-            let (line_no, _) = src.line_col(span.start);
             let call = Expr {
                 kind: ExprKind::Call {
                     callee: Ident { name: "assert".into(), span },
@@ -81,7 +84,7 @@ pub fn examples(src: &SourceFile, file: &ast::File) -> (Vec<TestDecl>, Vec<Diagn
                 span,
             };
             tests.push(TestDecl {
-                name: format!("example of {name} on line {line_no}"),
+                name: format!("example {nth} of {name}"),
                 name_span: span,
                 inputs: Vec::new(),
                 uses: Vec::new(),

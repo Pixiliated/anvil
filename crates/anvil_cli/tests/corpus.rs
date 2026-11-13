@@ -1257,9 +1257,17 @@ fn goldens_have_named_cases() {
         |v: &serde_json::Value| v["open"].as_array().unwrap().iter().filter(|f| f["check"] == "unreached").count();
     assert_eq!(unreached(&v), 1, "{v}");
 
-    // A case is named by its input; approving the file approves every case, in order of name.
+    // A case is named by its input. Before it is approved, verify names every such case at once and
+    // writes what each prints now, to read first; approving the file approves every case.
     p.write("golden/src/greet.anv.no-name.in", "---\n");
     p.write("golden/src/greet.anv.blank.in", "arg: \n---\n");
+    let v = p.json(&["verify"]);
+    let missing = v["open"].as_array().unwrap().iter().find(|f| f["check"] == "golden").unwrap()["message"].clone();
+    assert!(missing.as_str().unwrap().contains("2 case(s) have no approved output: `blank`, `no-name`"), "{v}");
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("out/golden/src/greet.anv.no-name.out")).unwrap(),
+        "exit: 2\nstderr: usage: greet NAME\n---\n"
+    );
     let approved = p.json(&["golden", "approve", "src/greet.anv"]);
     assert_eq!(approved["stdout"], "hello Ada\n", "{approved}");
     assert_eq!(approved["cases"][0]["case"], "blank", "{approved}");
@@ -1440,7 +1448,7 @@ test "twice" {
     // The examples are tests: twice's holds, half's does not (7 / 2 is 3).
     let t = p.json(&["test", "src/maths.anv"]);
     let names: Vec<&str> = t["tests"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["twice", "example of twice on line 2", "example of half on line 13"], "{t}");
+    assert_eq!(names, ["twice", "example 1 of twice", "example 1 of half"], "{t}");
     let failing: Vec<&str> = t["tests"]
         .as_array()
         .unwrap()
@@ -1448,7 +1456,7 @@ test "twice" {
         .filter(|r| r["ok"] == false)
         .map(|r| r["name"].as_str().unwrap())
         .collect();
-    assert_eq!(failing, ["example of half on line 13"], "{t}");
+    assert_eq!(failing, ["example 1 of half"], "{t}");
 
     // verify: the failing example, Pair without a doc, half's stale allow.
     assert!(p.anvil(&["api", "approve", "src/maths.anv"]).status.success());
@@ -2662,6 +2670,88 @@ test "both" {
     let about: Vec<&serde_json::Value> =
         v["open"].as_array().unwrap().iter().filter(|f| f["check"] == "contract" || f["check"] == "allow").collect();
     assert!(about.is_empty(), "{v}");
+}
+
+#[test]
+fn mutate_runs_every_golden_case_and_leaves_sample_fns_alone() {
+    let p = hello_project("mutate_cases");
+    p.write(
+        "src/greet.anv",
+        r#"struct Name {
+    text: str,
+}
+
+// Names made for the property test.
+sample fn named(n: i64) -> Name {
+    return Name { text: "n{n % 100}" };
+}
+
+fn main() uses io {
+    let argv: [str] = args();
+    if argv.len() == 0 {
+        eprint("usage: greet NAME");
+        exit(2);
+    }
+    print("hello {argv[0]}");
+}
+
+test "names are not empty" for all n: Name {
+    assert(n.text.len() > 1);
+}
+"#,
+    );
+    p.write(
+        "golden/src/greet.anv.in",
+        "arg: Ada
+---
+",
+    );
+    p.write(
+        "golden/src/greet.anv.no-args.in",
+        "---
+",
+    );
+    assert!(p.anvil(&["golden", "approve", "src/greet.anv"]).status.success());
+    let v = json_of(&p.anvil(&["mutate", "src/greet.anv", "--json"]));
+    let mutants = v["mutants"].as_array().unwrap();
+    // The usage error runs only under the case, which notices its exit code changing.
+    let exit = mutants.iter().find(|m| m["from"] == "2" && m["to"] == "3").expect("the exit code is mutated");
+    assert_eq!(exit["by"], "the golden of src/greet.anv, case `no-args`", "{v}");
+    // Nothing in the sample fn is mutated: other names would be just as valid.
+    assert!(mutants.iter().all(|m| m["function"] == "main"), "{v}");
+    assert_eq!(v["survived"], 0, "{v}");
+    // Asked for by name, it is said to have nothing to mutate, and the rest still run.
+    let v = json_of(&p.anvil(&["mutate", "src/greet.anv", "--only", "named,main", "--json"]));
+    assert_eq!(v["nothing_to_mutate"], serde_json::json!(["named"]), "{v}");
+    assert!(!v["mutants"].as_array().unwrap().is_empty(), "{v}");
+}
+
+#[test]
+fn layout_errors_say_how_the_line_is_laid_out() {
+    let p = hello_project("layout_notes");
+    p.write(
+        "src/lib.anv",
+        "// One.\npub fn one() -> i64 {\n    return 1;\n}\n\n// A pair.\npub struct Pair {\n    a: i64,\n}\n",
+    );
+    p.write(
+        "src/app.anv",
+        "import lib.{one, Pair};\n\nfn main() uses io {\n    let p: Pair = Pair { a: one() };\n    print(\"{p.a}\");\n}\n",
+    );
+    let notes = |file: &str| -> Vec<String> {
+        let v = p.json(&["check", file]);
+        v["diagnostics"][0]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["message"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let n = notes("src/app.anv");
+    assert!(n.contains(&"laid out, line 1 reads: import lib.{Pair, one};".to_string()), "{n:?}");
+    assert!(n.iter().any(|m| m.starts_with("imported names are listed in byte order")), "{n:?}");
+    p.write("src/hello.anv", "fn main() uses io {\r\n    print(\"hello\");\r\n}\r\n");
+    let n = notes("src/hello.anv");
+    assert!(n.iter().any(|m| m.starts_with("its lines end in CRLF")), "{n:?}");
 }
 
 #[test]
