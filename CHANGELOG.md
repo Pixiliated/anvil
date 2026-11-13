@@ -3,6 +3,28 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.53.0
+- What round five asked for and v0.52 left. `mutate` kills a mutant that only makes code slower or
+  hungrier: when every run passes, a run that takes more than its approved usage (and than it took
+  unchanged) is what `verify` would report. Only a mutant nothing else noticed is counted again (3
+  of the sudoku solver's 249), so a run takes about as long as before. Two of the solver's
+  mutants that no answer can show are now killed this way, and a file with no approved usage
+  says why such a mutant survives.
+- `mutate` leaves test helpers alone: in a file with a `main` or `pub` items, functions that are not
+  `pub`, `main` or a method, that nothing the program runs uses, and that a test or sample fn does
+  (an oracle, an assert helper). They are listed, and the ledger's two `allow mutants` lines for
+  them are no longer needed.
+- `saturating_add`, `saturating_sub`, `saturating_mul` and `saturating_pow` on `i64` stop at the end
+  they pass, so an exponential `steps` bound is one expression; on all three backends, and fuzzed.
+- `api` tells a change to what a function promises (`ensures`, `steps`, `allocs`, `noalloc`) from one
+  that breaks its users: adding a `steps` bound no longer says it breaks the files that call it.
+- `verify` reports a file's usage regressions as one finding, with how many runs and the biggest
+  change; `anvil usage FILE` lists each.
+- `cost` says how much of the calls' spread its fitted size explains, and names the most measured
+  as the bound that holds when it explains little: the chess agent's `legal_moves` was fitted to a
+  move counter that has nothing to do with its work.
+- The specification says how bit idioms like `x & (x - 1)` make mutants no test can kill.
+
 ## 0.52.0
 - Fresh agents tried v0.51 on three tasks from the specification alone, without being told about
   its new parts: a sudoku solver, a bank ledger, and the chess program of round two, whose four

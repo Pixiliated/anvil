@@ -211,6 +211,7 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_bytes_to_array", &[I, I], &[I]),
     ("anvil_bytes_slice", &[I, I, I, I], &[I]),
     ("anvil_check_shift", &[I, I], &[I]),
+    ("anvil_saturating_pow", &[I, I, I], &[I]),
     ("anvil_str_replace", &[I, I, I, I], &[I]),
     ("anvil_str_case", &[I, I], &[I]),
     ("anvil_str_chars", &[I, I], &[I]),
@@ -3238,6 +3239,35 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.release_one(s);
                 return out;
             }
+            Builtin::SaturatingAdd | Builtin::SaturatingSub | Builtin::SaturatingMul => {
+                let a = self.expr(&bargs[0])[0];
+                let c = self.expr(&bargs[1])[0];
+                let (sum, of) = match bi {
+                    Builtin::SaturatingAdd => self.b.ins().sadd_overflow(a, c),
+                    Builtin::SaturatingSub => self.b.ins().ssub_overflow(a, c),
+                    _ => self.b.ins().smul_overflow(a, c),
+                };
+                // Past which end: a sum goes the way of `c`, a difference the other way, and a
+                // product is negative when the signs differ.
+                let negative = match bi {
+                    Builtin::SaturatingAdd => self.b.ins().icmp_imm_s(IntCC::SignedLessThan, c, 0),
+                    Builtin::SaturatingSub => self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, c, 0),
+                    _ => {
+                        let signs = self.b.ins().bxor(a, c);
+                        self.b.ins().icmp_imm_s(IntCC::SignedLessThan, signs, 0)
+                    }
+                };
+                let min = self.b.ins().iconst(types::I64, i64::MIN);
+                let max = self.b.ins().iconst(types::I64, i64::MAX);
+                let end = self.b.ins().select(negative, min, max);
+                return vec![self.b.ins().select(of, end, sum)];
+            }
+            Builtin::SaturatingPow { site } => {
+                let a = self.expr(&bargs[0])[0];
+                let n = self.expr(&bargs[1])[0];
+                let s = self.str_obj(site);
+                return vec![self.call_rt("anvil_saturating_pow", &[a, n, s]).unwrap()];
+            }
             Builtin::WrappingAdd | Builtin::WrappingSub | Builtin::WrappingMul => {
                 let a = self.expr(&bargs[0])[0];
                 let c = self.expr(&bargs[1])[0];
@@ -3488,6 +3518,10 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::WrappingAdd
             | Builtin::WrappingSub
             | Builtin::WrappingMul
+            | Builtin::SaturatingAdd
+            | Builtin::SaturatingSub
+            | Builtin::SaturatingMul
+            | Builtin::SaturatingPow { .. }
             | Builtin::BitLen
             | Builtin::LeadingZeros
             | Builtin::TrailingZeros

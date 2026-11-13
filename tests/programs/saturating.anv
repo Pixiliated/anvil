@@ -1,0 +1,45 @@
+// Saturating arithmetic: stops at the ends of i64 instead of panicking, so a `steps` bound that
+// grows too fast for i64 can be written as one expression.
+const PLY: i64 = 250;
+const MAX: i64 = 9223372036854775807;
+const MIN: i64 = -9223372036854775807 - 1;
+
+// The most steps a search of `depth` plies may take: 1000 for a leaf, then 250 times more for
+// each ply, the largest i64 once that no longer fits.
+fn tree_steps(depth: i64) -> i64
+    requires depth >= 0
+{
+    return 1000.saturating_mul(PLY.saturating_pow(depth));
+}
+
+fn main() uses io {
+    let big: [i64] = [0, 1, -1, 7, -7, MAX, MIN, MAX - 1, MIN + 1];
+    for a in big {
+        for b in big {
+            print("{a} {b}: {a.saturating_add(b)} {a.saturating_sub(b)} {a.saturating_mul(b)}");
+        }
+    }
+    let bases: [i64] = [0, 1, -1, 2, -2, 3, -3, 10, MAX, MIN];
+    let exps: [i64] = [0, 1, 2, 3, 62, 63, 64, 65, 4000000000, 4000000001, MAX];
+    for x in bases {
+        var line: str = "{x}:";
+        for n in exps {
+            line = line + " {x.saturating_pow(n)}";
+        }
+        print(line);
+    }
+    for d in 0..9 {
+        print("tree_steps({d}) = {tree_steps(d)}");
+    }
+}
+
+test "saturating arithmetic stops at the ends" {
+    assert(MAX.saturating_add(1) == MAX);
+    assert(MIN.saturating_sub(1) == MIN);
+    assert(MIN.saturating_mul(-1) == MAX);
+    assert((-2).saturating_pow(63) == MIN);
+    assert((-2).saturating_pow(65) == MIN);
+    assert(2.saturating_pow(63) == MAX);
+    assert(7.saturating_pow(0) == 1);
+    assert(tree_steps(7) == MAX);
+}

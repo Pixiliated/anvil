@@ -2206,6 +2206,21 @@ impl<'p, 'h> Interp<'p, 'h> {
                     _ => a.wrapping_mul(c),
                 })
             }
+            Builtin::SaturatingAdd | Builtin::SaturatingSub | Builtin::SaturatingMul => {
+                let (a, c) = (x.as_i64(), self.int(&args[1], frame)?);
+                Value::I64(match b {
+                    Builtin::SaturatingAdd => a.saturating_add(c),
+                    Builtin::SaturatingSub => a.saturating_sub(c),
+                    _ => a.saturating_mul(c),
+                })
+            }
+            Builtin::SaturatingPow { site } => {
+                let (a, n) = (x.as_i64(), self.int(&args[1], frame)?);
+                if n < 0 {
+                    return panic(anvil_front::ir::pow_message(n, site));
+                }
+                Value::I64(anvil_front::ir::saturating_pow(a, n))
+            }
             Builtin::BitLen => Value::I64(64 - (x.as_i64() as u64).leading_zeros() as i64),
             Builtin::LeadingZeros => Value::I64((x.as_i64() as u64).leading_zeros() as i64),
             Builtin::TrailingZeros => Value::I64((x.as_i64() as u64).trailing_zeros() as i64),

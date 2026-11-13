@@ -1027,7 +1027,7 @@ fn mutate_reports_what_no_test_notices() {
 }
 
 allow mutants "nothing survives here"
-fn double(n: i64) -> i64 {
+pub fn double(n: i64) -> i64 {
     return n * 2;
 }
 
@@ -2724,6 +2724,202 @@ test "names are not empty" for all n: Name {
     let v = json_of(&p.anvil(&["mutate", "src/greet.anv", "--only", "named,main", "--json"]));
     assert_eq!(v["nothing_to_mutate"], serde_json::json!(["named"]), "{v}");
     assert!(!v["mutants"].as_array().unwrap().is_empty(), "{v}");
+}
+
+#[test]
+fn mutate_kills_by_usage_and_leaves_test_helpers_alone() {
+    let p = hello_project("mutate_usage");
+    p.write(
+        "src/tri.anv",
+        r#"// The n-th triangular number, 0 for none.
+pub fn tri(n: i64) -> i64 {
+    if n <= 0 {
+        return 0;
+    }
+    var t: i64 = 0;
+    for i in 1..n + 1 {
+        t = t + i;
+    }
+    return t;
+}
+
+// Checks tri against the formula.
+fn check_tri(n: i64) {
+    assert(tri(n) == n * (n + 1) / 2);
+}
+
+test "tri" {
+    assert(tri(0) == 0);
+    assert(tri(1) == 1);
+    check_tri(4);
+    check_tri(10);
+}
+"#,
+    );
+    // `n <= 0` to `n < 0` gives the same answers, the long way round for 0.
+    let slower = |v: &serde_json::Value| -> serde_json::Value {
+        v["mutants"].as_array().unwrap().iter().find(|m| m["from"] == "<=").expect("`<=` is mutated").clone()
+    };
+    let out = p.anvil(&["mutate", "src/tri.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("has no approved usage, so a mutant that only makes it slower survives"), "{text}");
+    let v = json_of(&p.anvil(&["mutate", "src/tri.anv", "--json"]));
+    assert_eq!(slower(&v)["status"], "survived", "{v}");
+    // The helper only tests use is left alone, and said to be.
+    assert_eq!(v["test_helpers"], serde_json::json!(["check_tri"]), "{v}");
+    assert!(v["mutants"].as_array().unwrap().iter().all(|m| m["function"] == "tri"), "{v}");
+    // With its usage approved, the slower mutant is what verify would report: killed.
+    assert!(p.anvil(&["usage", "approve", "src/tri.anv"]).status.success());
+    let v = json_of(&p.anvil(&["mutate", "src/tri.anv", "--json"]));
+    let m = slower(&v);
+    assert_eq!(m["status"], "killed", "{v}");
+    assert_eq!(m["by_usage"], true, "{v}");
+    let by = m["by"].as_str().unwrap();
+    assert!(by.starts_with("the approved usage of test \"tri\" in src/tri.anv ("), "{by}");
+    assert!(by.contains(" steps, approved "), "{by}");
+    assert_eq!(v["killed_by_usage"], 1, "{v}");
+    // A mutant a test fails is still killed by the test.
+    let wrong = v["mutants"].as_array().unwrap().iter().find(|m| m["from"] == "+" && m["to"] == "-").unwrap();
+    assert_eq!(wrong["by_usage"], false, "{v}");
+    assert_eq!(v["survived"], 0, "{v}");
+    // Asked for by name, a helper is not "nothing to mutate", and not an unknown name.
+    let v = json_of(&p.anvil(&["mutate", "src/tri.anv", "--only", "check_tri", "--json"]));
+    assert_eq!(v["nothing_to_mutate"], serde_json::json!([]), "{v}");
+    assert_eq!(v["test_helpers"], serde_json::json!(["check_tri"]), "{v}");
+    // Growth that was there before the mutant is not its doing: with every approved number below
+    // what the unchanged runs take, a mutant that takes no more still survives.
+    let mut text = std::fs::read_to_string(p.0.join("src/tri.anv")).unwrap();
+    text.push_str(
+        "\n// The larger of the two.\npub fn larger(a: i64, b: i64) -> i64 {\n    if a >= b {\n        return a;\n    }\n    \
+         return b;\n}\n\ntest \"larger\" {\n    assert(larger(a: 1, b: 2) == 2);\n    assert(larger(a: 3, b: 1) == 3);\n}\n",
+    );
+    p.write("src/tri.anv", &text);
+    assert!(p.anvil(&["usage", "approve", "src/tri.anv"]).status.success());
+    let usage = p.0.join("golden/src/tri.anv.usage");
+    let low: String = std::fs::read_to_string(&usage)
+        .unwrap()
+        .lines()
+        .map(|l| format!("{}: 1 steps, 0 bytes, 0 copied\n", l.rsplit_once(": ").unwrap().0))
+        .collect();
+    std::fs::write(&usage, low).unwrap();
+    let v = json_of(&p.anvil(&["mutate", "src/tri.anv", "--only", "larger", "--json"]));
+    let same = v["mutants"].as_array().unwrap().iter().find(|m| m["from"] == ">=").expect("`>=` is mutated");
+    assert_eq!(same["status"], "survived", "{v}");
+}
+
+#[test]
+fn api_changes_to_promises_do_not_break_users() {
+    let p = hello_project("api_promises");
+    let lib = "// Halves an even count.\npub fn half(n: i64) -> i64\n    requires n >= 0\n{\n    return n / 2;\n}\n\
+               \ntest \"half\" {\n    assert(half(4) == 2);\n}\n";
+    p.write("src/lib.anv", lib);
+    p.write("src/app.anv", "import lib.{half};\n\nfn main() uses io {\n    print(\"{half(8)}\");\n}\n");
+    assert!(p.anvil(&["api", "approve", "src/lib.anv"]).status.success());
+    // A steps bound and an ensures: promises verify holds it to; callers write nothing for them.
+    p.write(
+        "src/lib.anv",
+        &lib.replace("    requires n >= 0\n", "    requires n >= 0\n    ensures result >= 0\n    steps 10\n"),
+    );
+    let v = json_of(&p.anvil(&["api", "src/lib.anv", "--json"]));
+    let changes = &v["files"][0]["changes"];
+    assert_eq!(changes[0]["kind"], "promised", "{v}");
+    let found = json_of(&p.anvil(&["verify", "--json"]));
+    let api: Vec<&str> = found["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["check"] == "api" && f["file"] == "src/lib.anv")
+        .map(|f| f["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(api.len(), 1, "{api:?}");
+    assert!(api[0].contains("changed what `half` promises") && api[0].contains("need no change"), "{api:?}");
+    // A requires changes what callers may pass: that breaks them.
+    p.write("src/lib.anv", &lib.replace("requires n >= 0", "requires n >= 2"));
+    let v = json_of(&p.anvil(&["api", "src/lib.anv", "--json"]));
+    assert_eq!(v["files"][0]["changes"][0]["kind"], "changed", "{v}");
+}
+
+#[test]
+fn usage_regressions_of_a_file_are_one_finding() {
+    let p = hello_project("usage_grouped");
+    let maths = "fn twice(n: i64) -> i64 {\n    return n * 2;\n}\n\ntest \"twice\" {\n    assert(twice(2) == 4);\n}\n\
+                 \ntest \"twice more\" {\n    assert(twice(twice(1)) == 4);\n}\n";
+    p.write("src/maths.anv", maths);
+    assert!(p.anvil(&["usage", "approve", "src/maths.anv"]).status.success());
+    p.write(
+        "src/maths.anv",
+        &maths.replace(
+            "return n * 2;",
+            "var r: i64 = 0;\n    for _i in 0..2 {\n        r = r + n;\n    }\n    return r;",
+        ),
+    );
+    let v = json_of(&p.anvil(&["verify", "--json"]));
+    let found: Vec<&str> = v["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["check"] == "usage" && f["file"] == "src/maths.anv")
+        .map(|f| f["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0]
+            .starts_with("usage of 2 run(s) differs from the approved (2 change(s)), the most test \"twice more\": "),
+        "{found:?}"
+    );
+    assert!(found[0].contains("each is in `anvil usage src/maths.anv`"), "{found:?}");
+    // `anvil usage` still lists each.
+    let text = String::from_utf8_lossy(&p.anvil(&["usage", "src/maths.anv"]).stdout).to_string();
+    assert!(text.contains("test \"twice\": ") && text.contains("test \"twice more\": "), "{text}");
+}
+
+#[test]
+fn cost_says_when_the_size_explains_little() {
+    let p = hello_project("cost_explains");
+    p.write(
+        "src/walk.anv",
+        r#"// Steps of the Collatz walk from n down to 1: they follow n's value, not its size.
+pub fn collatz(n: i64) -> i64
+    requires n >= 1 && n <= 400
+{
+    var k: i64 = 0;
+    var x: i64 = n;
+    while x != 1 {
+        if x % 2 == 0 {
+            x = x / 2;
+        } else {
+            x = 3 * x + 1;
+        }
+        k = k + 1;
+    }
+    return k;
+}
+
+// The sum of xs: its steps follow its length.
+pub fn total(xs: [i64]) -> i64 {
+    var t: i64 = 0;
+    for x in xs {
+        t = t.wrapping_add(x);
+    }
+    return t;
+}
+"#,
+    );
+    let v = p.json(&["cost", "src/walk.anv"]);
+    let of = |name: &str| {
+        v["functions"].as_array().unwrap().iter().find(|f| f["function"] == name).unwrap()["steps"].clone()
+    };
+    let walk = of("collatz");
+    assert_ne!(walk["growth"], "constant", "{v}");
+    assert!(walk["explains_percent"].as_u64().unwrap() < 50, "{v}");
+    let sum = of("total");
+    assert_eq!(sum["growth"], "linear", "{v}");
+    assert!(sum["explains_percent"].as_u64().unwrap() >= 90, "{v}");
+    let text = String::from_utf8_lossy(&p.anvil(&["cost", "src/walk.anv"]).stdout).to_string();
+    let most = walk["most"].as_u64().unwrap();
+    assert!(text.contains("but n explains little of it"), "{text}");
+    assert!(text.contains(&format!("`steps {most}` holds for every call measured")), "{text}");
+    assert_eq!(text.matches("explains little").count(), 1, "{text}");
 }
 
 #[test]

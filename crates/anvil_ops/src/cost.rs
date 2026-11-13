@@ -213,6 +213,37 @@ fn model(sizes: &[Vec<(String, i64)>], values: &[u64]) -> Model {
     models.into_iter().find(fits).expect("the tightest model fits")
 }
 
+/// Below this, a size explains too little of what was measured to be what it grows with.
+const EXPLAINS_LITTLE: u64 = 50;
+
+/// How much of what a constant bound leaves unused (the gap between each call and the most) a
+/// fit in a size takes up, over every call, in percent: near 100 when the size explains the
+/// differences, near 0 when it fits no better than the most does. (A fit is chosen by its slack at
+/// the most of each size, where a size with few values, like the bits of a small number, always
+/// looks tight.) None for a constant fit, or when every call took the same.
+fn explained(fitted: &Model, sizes: &[Vec<(String, i64)>], values: &[u64]) -> Option<u64> {
+    let most = values.iter().copied().max()?;
+    let constant: u64 = values.iter().map(|s| most - s).fold(0, u64::saturating_add);
+    if fitted.form == "constant" || constant == 0 {
+        return None;
+    }
+    let k = sizes.first()?.iter().position(|(t, _)| *t == fitted.term || fitted.term == format!("abs({t})"))?;
+    let shape = |x: u64| match fitted.form {
+        "logarithmic" => bits(x),
+        "linear" => x,
+        _ if fitted.triangular => x.saturating_mul(x.saturating_add(1)) / 2,
+        _ => x.saturating_mul(x),
+    };
+    let slack: u64 = sizes
+        .iter()
+        .zip(values)
+        .map(|(sz, s)| {
+            fitted.a.saturating_mul(shape(sz[k].1.unsigned_abs())).saturating_add(fitted.b).saturating_sub(*s)
+        })
+        .fold(0, u64::saturating_add);
+    Some(100 - (slack.min(constant) as u128 * 100 / constant as u128) as u64)
+}
+
 /// How loose a fit is: its slack as a share of all that was measured, in percent.
 fn slack_percent(fitted: &Model, values: &[u64]) -> u64 {
     let total: u64 = values.iter().fold(0, |a, s| a.saturating_add(*s));
@@ -308,6 +339,14 @@ fn resource(
     let slack_pct = slack_percent(&fitted, &r.values);
     let suggested = fitted.clause(r.clause);
     text.push_str(&format!("  {}: {}, {lo}..{hi}; suggested `{suggested}`\n", r.unit, fitted.growth()));
+    let explains = explained(&fitted, &m.sizes, &r.values);
+    if let Some(pct) = explains.filter(|p| *p < EXPLAINS_LITTLE) {
+        text.push_str(&format!(
+            "    but {} explains little of it: over every call the fit is only {pct}% tighter than the most; it may \
+             depend on more than one size, or on values rather than sizes, and `{} {hi}` holds for every call measured\n",
+            fitted.term, r.clause
+        ));
+    }
     if slack_pct > 50 {
         text.push_str(if fitted.form == "quadratic" {
             "    the closest fit is loose: it may grow faster than quadratic\n"
@@ -354,6 +393,7 @@ fn resource(
         "growth": fitted.form,
         "size": if fitted.form == "constant" { Json::Null } else { json!(fitted.term) },
         "suggested": suggested, "slack_percent": slack_pct, "loose": slack_pct > 50, "least": lo, "most": hi,
+        "explains_percent": explains,
         "bound": r.bound_text, "bound_used_percent": used, "bound_holds": r.bound_text.as_ref().map(|_| holds),
         "costliest_used_percent": costliest.map(|(s, b)| share(s, b)),
         "outgrows_bound": mine.is_some(),

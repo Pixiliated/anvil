@@ -166,9 +166,22 @@ impl Gen {
                     }
                 }
                 11 => {
-                    let m = *self.pick(&["xor", "wrapping_add", "wrapping_sub", "wrapping_mul"]);
+                    let m = *self.pick(&[
+                        "xor",
+                        "wrapping_add",
+                        "wrapping_sub",
+                        "wrapping_mul",
+                        "saturating_add",
+                        "saturating_sub",
+                        "saturating_mul",
+                        "saturating_pow",
+                    ]);
                     match self.rng.below(4) {
                         0 => format!("(~{})", self.atom(T::I, d)),
+                        // Mostly an exponent that works; sometimes any value, which may panic.
+                        _ if m == "saturating_pow" && self.rng.below(4) != 0 => {
+                            format!("{}.{m}({})", self.atom(T::I, d), self.rng.below(70))
+                        }
                         _ => format!("{}.{m}({})", self.atom(T::I, d), self.expr(T::I, d)),
                     }
                 }
@@ -761,6 +774,14 @@ mod tests {
             })
             .count();
         assert!(n >= 10, "only {n} of 50 fuzz programs use bit operations");
+    }
+
+    #[test]
+    fn some_programs_saturate() {
+        let progs: Vec<String> = (1..=50).map(super::program_for).collect();
+        let n = progs.iter().filter(|p| p.contains(".saturating_")).count();
+        let pow = progs.iter().filter(|p| p.contains(".saturating_pow(")).count();
+        assert!(n >= 5 && pow >= 1, "only {n} of 50 fuzz programs saturate, {pow} with a power");
     }
 
     #[test]

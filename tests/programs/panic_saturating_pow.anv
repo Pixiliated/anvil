@@ -1,0 +1,8 @@
+// A negative exponent panics: an integer power has no value for it.
+fn main() uses io {
+    var n: i64 = 2;
+    while n > -2 {
+        print(3.saturating_pow(n));
+        n = n - 1;
+    }
+}

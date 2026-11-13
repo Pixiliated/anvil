@@ -2127,6 +2127,31 @@ int64_t anvil_check_shift(int64_t n, const AnvStr *site) {
     return n;
 }
 
+/* base to the power of n, stopping at INT64_MIN or INT64_MAX; a negative n panics with the text of
+   ir::pow_message. Mirrors ir::saturating_pow. */
+int64_t anvil_saturating_pow(int64_t base, int64_t n, const AnvStr *site) {
+    if (n < 0) {
+        char buf[512];
+        int len = snprintf(buf, sizeof buf, "saturating_pow by %lld at %.*s; exponents take 0 or more", (long long)n,
+                           (int)site->len, site->bytes);
+        if (len >= (int)sizeof buf) len = (int)sizeof buf - 1;
+        panic_bytes(buf, len);
+    }
+    if (base == 0 || base == 1) return n == 0 ? 1 : base;
+    if (base == -1) return n % 2 == 0 ? 1 : -1;
+    /* |base| >= 2, so the magnitude passes the end within 64 rounds and the loop is short. The
+       negative end is one further than the positive: (-2) to the 63 is exactly INT64_MIN. */
+    int negative = base < 0 && n % 2 == 1;
+    uint64_t mag = base < 0 ? (uint64_t)0 - (uint64_t)base : (uint64_t)base;
+    uint64_t limit = negative ? (uint64_t)1 << 63 : ((uint64_t)1 << 63) - 1;
+    uint64_t acc = 1;
+    for (int64_t k = 0; k < n; k++) {
+        if (acc > limit / mag) return negative ? INT64_MIN : INT64_MAX;
+        acc *= mag;
+    }
+    return negative ? (int64_t)((uint64_t)0 - acc) : (int64_t)acc;
+}
+
 /* Whether the directory a path goes in exists (a path without one goes in the working directory). */
 static int parent_exists(const char *path, int64_t len) {
     int64_t cut = -1;

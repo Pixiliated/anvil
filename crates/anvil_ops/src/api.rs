@@ -65,7 +65,8 @@ fn key(line: &str) -> String {
     out.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
 }
 
-/// One difference from the approved API; removed and changed items break their users.
+/// One difference from the approved API: `added`, `removed`, `changed`, or `promised` (a function
+/// whose only change is in what it promises). Removed and changed items break their users.
 pub(crate) struct Change {
     pub kind: &'static str,
     pub text: String,
@@ -73,8 +74,21 @@ pub(crate) struct Change {
 
 impl Change {
     pub fn breaking(&self) -> bool {
-        self.kind != "added"
+        matches!(self.kind, "removed" | "changed")
     }
+}
+
+/// What a caller of a function must write or may assume to call it: its name, type parameters,
+/// parameters, result, effects and requires. Its `ensures`, `steps`, `allocs` and `noalloc` are
+/// promises checked by verify, which no caller writes anything for; None for any other line.
+fn call_shape(line: &str) -> Option<String> {
+    let src = SourceFile::new("api".to_string(), format!("pub {line} {{}}"));
+    let ast = anvil_front::parse(&src).ok()?;
+    let [Item::Fn(f)] = ast.items.as_slice() else { return None };
+    let head = src.text[..f.uses_insert.start].trim_end();
+    let uses: Vec<&str> = f.uses.iter().map(|u| u.name.as_str()).collect();
+    let requires: Vec<&str> = f.requires.iter().map(|r| src.slice(r.span)).collect();
+    Some(format!("{head} uses {} requires {}", uses.join(","), requires.join(" && ")))
 }
 
 pub(crate) fn changes(approved: &[String], now: &[String]) -> Vec<Change> {
@@ -82,6 +96,10 @@ pub(crate) fn changes(approved: &[String], now: &[String]) -> Vec<Change> {
     for a in approved {
         match now.iter().find(|n| key(n) == key(a)) {
             None => out.push(Change { kind: "removed", text: format!("removed `{a}`") }),
+            Some(n) if n != a && call_shape(a).is_some() && call_shape(a) == call_shape(n) => out.push(Change {
+                kind: "promised",
+                text: format!("changed what `{}` promises: `{a}` to `{n}`", key(a).trim_start_matches("fn ")),
+            }),
             Some(n) if n != a => out.push(Change { kind: "changed", text: format!("changed `{a}` to `{n}`") }),
             Some(_) => {}
         }
@@ -167,7 +185,12 @@ pub fn api(root: &Path, file: Option<&str>) -> Report {
             text.push_str(&format!("    {l}\n"));
         }
         for ch in &c.changes {
-            text.push_str(&format!("  {}{}\n", ch.text, if ch.breaking() { " (breaks its users)" } else { "" }));
+            let note = match ch.kind {
+                "promised" => " (its users need no change)",
+                _ if ch.breaking() => " (breaks its users)",
+                _ => "",
+            };
+            text.push_str(&format!("  {}{note}\n", ch.text));
         }
         if c.status == "missing" {
             text.push_str(&format!("  no approved API; check it, then `anvil api approve {}`\n", c.file));

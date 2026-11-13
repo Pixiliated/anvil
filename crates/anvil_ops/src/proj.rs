@@ -626,6 +626,7 @@ fn api_findings(project: &Project, coverage: &[Coverage], files: &mut [Value], s
                     .collect();
                 for ch in &c.changes {
                     let effect = match (ch.breaking(), users.is_empty()) {
+                        _ if ch.kind == "promised" => "; the files that use it need no change".into(),
                         (false, _) => String::new(),
                         (true, true) => "; it breaks the files that use it (none in this project)".into(),
                         (true, false) => format!("; it breaks the files that use it: {}", users.join(", ")),

@@ -1,0 +1,2 @@
+main: 473 steps, 9405 bytes, 0 copied
+test "saturating arithmetic stops at the ends": 9 steps, 0 bytes, 0 copied

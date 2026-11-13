@@ -859,3 +859,23 @@ Short records of choices that are not obvious from the code. Newest last.
   it, and with it the approved usage of an unchanged test.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
+
+## M52 (v0.53)
+
+- **Usage kills only when every run passes, and only more than both.** A mutant counts as killed by
+  usage when a run takes more than its approved usage and more than it took unchanged: growth that
+  was already there is not the mutant's doing. Counting needs the recorder, so runs are counted again
+  only for a mutant nothing else noticed, which keeps a mutation run about as long as it was.
+- **A test helper is found by the words of the file, not by its calls.** A function is test code when
+  nothing the program runs names it and a test or sample fn does. Reading names from text over-counts
+  (a local of the same name, a comment), which can only keep a function mutated, never hide one.
+  Only a file with a `main` or `pub` items has helpers: in one without, every function is called only
+  by tests, and is the code under test.
+- **Promises are not breaking changes.** `ensures`, `steps`, `allocs` and `noalloc` are checked by
+  verify and written by no caller, so a change only to them is reported as such. A changed `requires`
+  still breaks: a stronger one rejects calls that worked, and a weaker one cannot be told from it by
+  reading.
+- **`cost` keeps its fit and adds how much it explains.** The fit is chosen at the most of each size,
+  where a size with few values, like the bits of a small field, always looks tight; changing the choice
+  would move every suggestion and the growth check. Scoring the chosen fit over every call shows when
+  it explains little, which is what the chess agent needed.

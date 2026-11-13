@@ -5,7 +5,9 @@
 //! or asserts too little. Some survivors change nothing a
 //! program can see (`a < b` for `a <= b` in a min); `allow mutants "why"` before the function or
 //! one statement says so, and is reported as stale when nothing in it survives. A sample fn
-//! is not mutated, and every golden of a program (its cases too) runs against each mutant.
+//! is not mutated, nor a function only tests use, and every golden of a program (its cases too)
+//! runs against each mutant. A mutant every run passes is killed when a run now takes more than
+//! its approved usage, as `verify` would report: one that only makes code slower is noticed too.
 
 use crate::golden::{self, Input, Output};
 use crate::project::Project;
@@ -254,13 +256,93 @@ struct Found {
     allowed: Vec<(String, usize)>,
     /// The statements that do.
     excused: Vec<(usize, usize)>,
+    /// The functions left alone because only tests use them (of those in `only`).
+    helpers: Vec<String>,
 }
 
-/// The mutants of the file's functions and constants (of those in `only`).
+/// The words of a piece of source: every name it could use, and more (locals, fields, words in
+/// strings and comments), so a function it might call is never missed.
+fn words(text: &str) -> HashSet<&str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect()
+}
+
+/// The functions of a file that only its tests use: neither `pub`, nor `main`, nor a method, nor
+/// used by anything the program runs (a constant, or a function those use), but used by a test or
+/// a sample fn. They are test code living in the program file (an oracle, an assert helper, what a
+/// sample fn builds with): a mutant there changes what a test checks with, not what the program
+/// does. A function nothing uses is not one; its mutants say that nothing runs it.
+///
+/// Only a file with a `main` or `pub` items says what its program is: in one without, what the
+/// tests call is the code under test, and nothing is a helper.
+fn test_helpers(src: &SourceFile, file: &ast::File) -> Vec<String> {
+    let surface = file.items.iter().any(|i| match i {
+        Item::Fn(d) => d.public || d.name.name == "main",
+        Item::Const(c) => c.public,
+        Item::Struct(s) => s.public,
+        Item::Enum(e) => e.public,
+        _ => false,
+    });
+    if !surface {
+        return Vec::new();
+    }
+    // Each item: its name if a function that is not a root, and the words of its text.
+    let mut program: Vec<(Option<&str>, HashSet<&str>)> = Vec::new();
+    let mut tests: Vec<HashSet<&str>> = Vec::new();
+    for item in &file.items {
+        match item {
+            Item::Fn(d) if d.sample.is_some() => tests.push(words(src.slice(d.span))),
+            Item::Fn(d) => {
+                let root = d.public || d.receiver.is_some() || d.external.is_some() || d.name.name == "main";
+                program.push(((!root).then_some(d.name.name.as_str()), words(src.slice(d.span))));
+            }
+            Item::Const(c) => program.push((None, words(src.slice(c.span)))),
+            Item::Test(t) => tests.push(words(src.slice(t.span))),
+            _ => {}
+        }
+    }
+    // What the program runs: the roots, and every function their text names, until nothing is added.
+    let mut runs: Vec<bool> = program.iter().map(|(name, _)| name.is_none()).collect();
+    loop {
+        let named: Vec<usize> = (0..program.len())
+            .filter(|&k| !runs[k])
+            .filter(|&k| {
+                let name = program[k].0.unwrap();
+                (0..program.len()).any(|j| runs[j] && program[j].1.contains(name))
+            })
+            .collect();
+        if named.is_empty() {
+            break;
+        }
+        named.into_iter().for_each(|k| runs[k] = true);
+    }
+    // Of the rest, those a test or sample fn uses, and what those use in turn.
+    let mut helpers: Vec<&str> = Vec::new();
+    loop {
+        let before = helpers.len();
+        for k in (0..program.len()).filter(|&k| !runs[k]) {
+            let name = program[k].0.unwrap();
+            let used = tests.iter().any(|w| w.contains(name))
+                || (0..program.len())
+                    .any(|j| j != k && helpers.contains(&program[j].0.unwrap_or("")) && program[j].1.contains(name));
+            if used && !helpers.contains(&name) {
+                helpers.push(name);
+            }
+        }
+        if helpers.len() == before {
+            break;
+        }
+    }
+    helpers.into_iter().map(String::from).collect()
+}
+
+/// The mutants of the file's functions and constants (of those in `only`), and the functions left
+/// alone as test helpers.
 fn mutants(src: &SourceFile, file: &ast::File, only: Option<&[String]>) -> Found {
     let mut sites =
         Sites { src, text: &src.text, function: String::new(), line: EVERYWHERE, out: Vec::new(), excused: Vec::new() };
     let mut allowed = Vec::new();
+    let helpers = test_helpers(src, file);
+    let mut left_alone = Vec::new();
     for item in &file.items {
         if let Item::Const(c) = item {
             if only.is_none_or(|o| o.contains(&c.name.name)) {
@@ -282,6 +364,10 @@ fn mutants(src: &SourceFile, file: &ast::File, only: Option<&[String]>) -> Found
         if only.is_some_and(|o| !o.contains(&name)) {
             continue;
         }
+        if d.receiver.is_none() && helpers.contains(&name) {
+            left_alone.push(name);
+            continue;
+        }
         if d.allows.iter().any(|a| a.lint.name == "mutants") {
             allowed.push((name.clone(), d.name.span.start));
         }
@@ -289,7 +375,7 @@ fn mutants(src: &SourceFile, file: &ast::File, only: Option<&[String]>) -> Found
         sites.block(&d.body);
     }
     sites.out.sort_by_key(|m| (m.start, m.end));
-    Found { list: sites.out, allowed, excused: sites.excused }
+    Found { list: sites.out, allowed, excused: sites.excused, helpers: left_alone }
 }
 
 /// One run of a program, as it went unchanged: a test, or one of its goldens (an index into
@@ -297,7 +383,12 @@ fn mutants(src: &SourceFile, file: &ast::File, only: Option<&[String]>) -> Found
 struct Run {
     test: Option<usize>,
     golden: Option<usize>,
-    steps: u64,
+    /// As its approved usage names it: `test "name"`, `main` or ``main `case` ``.
+    name: String,
+    /// What it took unchanged: steps, bytes allocated and bytes copied.
+    counts: [u64; 3],
+    /// What its approved usage allows, if the file has one that names it.
+    approved: Option<[u64; 3]>,
     /// The lines of statements it ran (`file:line`). A run that does not run the mutated statement
     /// goes exactly as it did, so it cannot notice the mutant.
     lines: HashSet<String>,
@@ -310,7 +401,16 @@ impl Run {
 
     /// What a mutant may take here: ten times as many steps, so one that loops is noticed.
     fn budget(&self, max_steps: Option<u64>) -> u64 {
-        max_steps.unwrap_or(self.steps.saturating_mul(10).saturating_add(10_000))
+        max_steps.unwrap_or(self.counts[0].saturating_mul(10).saturating_add(10_000))
+    }
+
+    /// What `verify` would report of a run that passes but took `now`: more than its approved
+    /// usage, and more than it took unchanged (growth the mutant did not cause is not its doing).
+    fn grew(&self, now: [u64; 3]) -> Option<String> {
+        let allowed = self.approved?;
+        (0..3)
+            .find(|&k| now[k] > allowed[k] && now[k] > self.counts[k])
+            .map(|k| format!("{} {}, approved {}", now[k], crate::usage::UNITS[k], allowed[k]))
     }
 }
 
@@ -332,20 +432,23 @@ impl Target {
     }
 }
 
-/// What the runs of a program that can see the mutant say: None if they all pass, else what
-/// noticed. Stops at the first that notices.
+/// What the golden runs that passed took, by their index in `Target::runs`, or what noticed.
+type Judged = Result<Vec<(usize, [u64; 3])>, String>;
+
+/// What the runs of a program that can see the mutant say: `Err` with what noticed (the first
+/// that does), or `Ok` with what each golden run that passed took, for `over_usage`.
 fn judge(
     project: &Project,
     target: &Target,
-    program: Program,
+    program: &Program,
     file: &str,
     line: usize,
     max_steps: Option<u64>,
-) -> Result<Option<String>, String> {
+) -> Result<Judged, String> {
     let seeing: Vec<&Run> = target.runs.iter().filter(|r| r.sees(file, line)).collect();
     let tests: Vec<(usize, u64)> = seeing.iter().filter_map(|r| r.test.map(|t| (t, r.budget(max_steps)))).collect();
     if !tests.is_empty() {
-        let mut ffi = crate::c_functions(&program)?;
+        let mut ffi = crate::c_functions(program)?;
         let root = project.root.clone();
         let p = program.clone();
         let noticed = anvil_interp::run_on_big_stack(move || {
@@ -356,22 +459,79 @@ fn judge(
         });
         if let Some((name, stopped)) = noticed {
             let how = if stopped { " (it ran out of steps)" } else { "" };
-            return Ok(Some(format!("test \"{name}\" in {}{how}", target.file)));
+            return Ok(Err(format!("test \"{name}\" in {}{how}", target.file)));
         }
     }
-    for run in &seeing {
+    // A golden run is counted as it runs, so what it took is kept.
+    let mut took = Vec::new();
+    for (k, run) in target.runs.iter().enumerate().filter(|(_, r)| r.sees(file, line)) {
         let Some(at) = run.golden else { continue };
         let (_, want, input) = &target.goldens[at];
         match golden::interpret(program.clone(), Some(run.budget(max_steps)), &project.root, input) {
-            Err(_) => return Ok(Some(format!("{} (it ran out of steps)", target.golden_name(at)))),
-            Ok((got, _)) => {
+            Err(_) => return Ok(Err(format!("{} (it ran out of steps)", target.golden_name(at)))),
+            Ok((got, c)) => {
                 if golden::difference(want, &got).is_some() {
-                    return Ok(Some(target.golden_name(at)));
+                    return Ok(Err(target.golden_name(at)));
                 }
+                took.push((k, [c.steps, c.bytes, c.copied]));
             }
         }
     }
-    Ok(None)
+    Ok(Ok(took))
+}
+
+/// For a mutant every run passes: the first run that now takes more than its approved usage,
+/// which verify would report, so a mutant that only makes code slower or hungrier is noticed.
+/// Only such a would-be survivor's tests are run again to be counted, so counting costs little.
+fn over_usage(
+    project: &Project,
+    target: &Target,
+    program: Program,
+    file: &str,
+    line: usize,
+    golden_took: Vec<(usize, [u64; 3])>,
+    max_steps: Option<u64>,
+) -> Result<Option<String>, String> {
+    let said = |k: usize, what: String| {
+        Some(format!("the approved usage of {} in {} ({what})", target.runs[k].name, target.file))
+    };
+    for (k, now) in golden_took {
+        if let Some(what) = target.runs[k].grew(now) {
+            return Ok(said(k, what));
+        }
+    }
+    let counted: Vec<(usize, usize, u64)> = target
+        .runs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.approved.is_some() && r.sees(file, line))
+        .filter_map(|(k, r)| r.test.map(|t| (k, t, r.budget(max_steps))))
+        .collect();
+    if counted.is_empty() {
+        return Ok(None);
+    }
+    let mut ffi = crate::c_functions(&program)?;
+    let root = project.root.clone();
+    let took: Vec<(usize, [u64; 3])> = anvil_interp::run_on_big_stack(move || {
+        counted
+            .into_iter()
+            .map(|(k, t, steps)| {
+                let mut rec = anvil_interp::Recorder::new(&program);
+                let r = crate::testing::run_one(
+                    &program,
+                    t,
+                    crate::PROPERTY_CASES,
+                    0,
+                    Some(steps),
+                    Some(&mut rec),
+                    &mut ffi,
+                    &root,
+                );
+                (k, r.usage)
+            })
+            .collect()
+    });
+    Ok(took.into_iter().find_map(|(k, now)| target.runs[k].grew(now).and_then(|what| said(k, what))))
 }
 
 /// `compile`, with the lines of statements kept, to see which each run runs.
@@ -411,7 +571,14 @@ fn baseline(project: &Project, file: &str, program: Program) -> Result<Target, S
         for t in 0..p.tests.len() {
             let mut rec = anvil_interp::Recorder::new(&p);
             let r = crate::testing::run_one(&p, t, crate::PROPERTY_CASES, 0, None, Some(&mut rec), &mut ffi, &root);
-            let run = Run { test: Some(t), golden: None, steps: rec.totals[0], lines: golden::lines_run(&p, &rec) };
+            let run = Run {
+                test: Some(t),
+                golden: None,
+                name: format!("test \"{}\"", r.name),
+                counts: r.usage,
+                approved: None,
+                lines: golden::lines_run(&p, &rec),
+            };
             out.push((r.failure.map(|_| r.name), run));
         }
         out
@@ -429,9 +596,20 @@ fn baseline(project: &Project, file: &str, program: Program) -> Result<Target, S
             let which = golden::case_of(name, file).map(|c| format!(", case `{c}`,")).unwrap_or_default();
             return Err(format!("{file}{which} does not match its golden before any change; fix it first"));
         }
-        runs.push(Run { test: None, golden: Some(at), steps: counts.steps, lines });
+        let run_name = match golden::case_of(name, file) {
+            Some(case) => format!("main `{case}`"),
+            None => "main".to_string(),
+        };
+        let counts = [counts.steps, counts.bytes, counts.copied];
+        runs.push(Run { test: None, golden: Some(at), name: run_name, counts, approved: None, lines });
     }
-    runs.sort_by_key(|r| r.steps);
+    // What verify would hold each run to.
+    if let Some(approved) = crate::usage::approved(project, file)? {
+        for run in &mut runs {
+            run.approved = approved.iter().find(|u| u.run == run.name).map(|u| u.counts);
+        }
+    }
+    runs.sort_by_key(|r| r.counts[0]);
     Ok(Target { file: file.to_string(), goldens, runs })
 }
 
@@ -440,6 +618,8 @@ fn baseline(project: &Project, file: &str, program: Program) -> Result<Target, S
 struct Verdict {
     status: &'static str,
     by: Option<String>,
+    /// Killed only because a run took more than its approved usage.
+    by_usage: bool,
     /// Whether any run runs the statement it is in.
     reached: bool,
 }
@@ -464,6 +644,7 @@ fn try_mutant(
     let reached = targets.iter().any(|t| t.runs.iter().any(|r| r.sees(file, m.line)));
     let open: HashMap<String, String> = [(file.to_string(), changed)].into();
     let files = Files { root: &project.root, open: Some(&open) };
+    let mut passed = Vec::new();
     for t in targets {
         // Whether the file still compiles is always asked; another program only if it can tell.
         if t.file != file && !t.runs.iter().any(|r| r.sees(file, m.line)) {
@@ -471,21 +652,29 @@ fn try_mutant(
         }
         let program = match compile(files, &t.file) {
             Ok(p) => p,
-            Err(_) if t.file == file => return Ok(Verdict { status: "invalid", by: None, reached }),
+            Err(_) if t.file == file => return Ok(Verdict { status: "invalid", by: None, by_usage: false, reached }),
             // It compiles alone but breaks an importer: that importer noticed.
             Err(e) => {
                 return Ok(Verdict {
                     status: "killed",
                     by: Some(format!("{} no longer compiles ({e})", t.file)),
+                    by_usage: false,
                     reached,
                 })
             }
         };
-        if let Some(what) = judge(project, t, program, file, m.line, max_steps)? {
-            return Ok(Verdict { status: "killed", by: Some(what), reached });
+        match judge(project, t, &program, file, m.line, max_steps)? {
+            Err(by) => return Ok(Verdict { status: "killed", by: Some(by), by_usage: false, reached }),
+            Ok(took) => passed.push((t, program, took)),
         }
     }
-    Ok(Verdict { status: "survived", by: None, reached })
+    // Nothing failed anywhere; only then is what the runs took asked.
+    for (t, program, took) in passed {
+        if let Some(by) = over_usage(project, t, program, file, m.line, took, max_steps)? {
+            return Ok(Verdict { status: "killed", by: Some(by), by_usage: true, reached });
+        }
+    }
+    Ok(Verdict { status: "survived", by: None, by_usage: false, reached })
 }
 
 /// Workers for the mutants: `ANVIL_THREADS` or the machine's cores, at most 8 (each may hold what
@@ -515,7 +704,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         Err(d) => return crate::diagnostics(std::slice::from_ref(&src), &d),
     };
     let only: Option<Vec<String>> = only.map(|o| o.split(',').map(|s| s.trim().to_string()).collect());
-    let Found { list, allowed, excused } = mutants(&src, &ast, only.as_deref());
+    let Found { list, allowed, excused, helpers } = mutants(&src, &ast, only.as_deref());
     // A name the file does not declare is a mistake; one with nothing to change is said and passed.
     let mut nothing = Vec::new();
     if let Some(names) = &only {
@@ -535,7 +724,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         if let Some(missing) = names.iter().find(|n| !declared.contains(n)) {
             return Report::usage(format!("{file} declares no function or constant `{missing}`"));
         }
-        nothing = names.iter().filter(|n| !known.contains(n)).cloned().collect();
+        nothing = names.iter().filter(|n| !known.contains(n) && !helpers.contains(n)).cloned().collect();
     }
     // The file itself, then every project file whose program includes it.
     let mut targets = Vec::new();
@@ -596,7 +785,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
     let verdicts = finished.into_inner().expect("a mutant's worker crashed").0;
     let mut results = Vec::new();
     let mut text = String::new();
-    let (mut killed, mut survived, mut invalid, mut allowed_to_survive) = (0, 0, 0, 0);
+    let (mut killed, mut survived, mut invalid, mut allowed_to_survive, mut by_usage) = (0, 0, 0, 0, 0);
     let mut survivors_in: HashMap<&str, usize> = HashMap::new();
     let mut useful = vec![false; excused.len()];
     for (m, v) in list.iter().zip(verdicts) {
@@ -623,7 +812,10 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
             }
         }
         match status {
-            "killed" => killed += 1,
+            "killed" => {
+                killed += 1;
+                by_usage += usize::from(v.by_usage);
+            }
             "invalid" => invalid += 1,
             "allowed" => allowed_to_survive += 1,
             _ => {
@@ -639,6 +831,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         result["reached"] = json!(v.reached);
         if let Some(b) = v.by {
             result["by"] = json!(b);
+            result["by_usage"] = json!(v.by_usage);
         }
         results.push(result);
     }
@@ -659,16 +852,25 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         stale.push(json!({ "function": "", "at": format!("{l}:{c}") }));
     }
     for n in &nothing {
+        text.push_str(&format!("{file}: `{n}` has nothing to mutate (a sample fn, or no operator, literal or call)\n"));
+    }
+    if !helpers.is_empty() {
+        let shown: Vec<String> = helpers.iter().map(|h| format!("`{h}`")).collect();
+        text.push_str(&format!("{file}: left alone, as only tests use them: {}\n", shown.join(", ")));
+    }
+    // A mutant that only makes code slower is noticed by the approved usage; without one it is not.
+    let measured = targets.iter().any(|t| t.file == file && t.runs.iter().any(|r| r.approved.is_some()));
+    if survived > 0 && !measured {
         text.push_str(&format!(
-            "{file}: `{n}` has nothing to mutate (a sample fn, or no operator, literal or call)
-"
+            "{file}: has no approved usage, so a mutant that only makes it slower survives; `anvil usage approve {file}`\n"
         ));
     }
     let valid = killed + survived + allowed_to_survive;
     let score = if valid == 0 { 100 } else { killed * 100 / valid };
+    let usage_note = if by_usage > 0 { format!(" ({by_usage} by usage)") } else { String::new() };
     text.push_str(&format!(
-        "{file}: {} mutant(s): {killed} killed, {survived} survived, {allowed_to_survive} allowed to survive, {invalid} did not \
-         compile; {score}% killed (run against {})\n",
+        "{file}: {} mutant(s): {killed} killed{usage_note}, {survived} survived, {allowed_to_survive} allowed to survive, \
+         {invalid} did not compile; {score}% killed (run against {})\n",
         list.len(),
         names.join(", ")
     ));
@@ -676,7 +878,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
     let json = json!({
         "ok": passed, "file": file, "mutants": results, "killed": killed, "survived": survived,
         "allowed": allowed_to_survive, "invalid": invalid, "score": score, "against": names, "stale_allows": stale,
-        "nothing_to_mutate": nothing,
+        "nothing_to_mutate": nothing, "killed_by_usage": by_usage, "test_helpers": helpers,
     });
     let exit = if passed { EXIT_OK } else { EXIT_FAILED };
     Report { json, stdout: text, stderr: String::new(), exit, failed: !passed }

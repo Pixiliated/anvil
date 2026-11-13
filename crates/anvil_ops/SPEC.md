@@ -411,7 +411,10 @@ best. Calls that `requires` excludes are tried again with arrays of one length a
 (`--only 'push[i64, str]'`). Bounds are reported, not held to, while measuring, so a bound that does
 not hold is shown with how far it is exceeded. It prints the growth, the most steps at each size, and the tightest
 `steps` clause that holds for every call measured, ready to paste; a loose fit says the steps
-depend on more than one size or grow faster than quadratic. For a function with a bound, it
+depend on more than one size or grow faster than quadratic. A fit is chosen by the most at each
+size, so it also says how much of the calls' spread its size explains (`explains_percent`: how
+much tighter than the most it is over every call); below half, the size is likely not what the
+steps grow with, and the most measured is named as the bound that holds. For a function with a bound, it
 says how much of the bound the costliest call used, and whether the steps outgrow it. Its `requires` say which inputs the
 function takes, so a requires is the fix when the function is right but its inputs are not
 all good ones.
@@ -790,6 +793,11 @@ Rust.
   units, and `x ^ 2` would be read both ways.
 - **Wrapping arithmetic**, for hashes and generators: `a.wrapping_add(b)`, `a.wrapping_sub(b)`
   and `a.wrapping_mul(b)` wrap around at the ends of i64 instead of panicking.
+- **Saturating arithmetic**, for bounds: `a.saturating_add(b)`, `a.saturating_sub(b)`,
+  `a.saturating_mul(b)` and `a.saturating_pow(n)` stop at the end of i64 they pass instead of
+  panicking, so a `steps` bound that grows too fast for i64 is one expression:
+  `steps 1000.saturating_mul(250.saturating_pow(depth))`. `saturating_pow` with `n` below 0 panics;
+  `x.saturating_pow(0)` is 1.
 - `a.leading_zeros()` and `a.trailing_zeros()` count the zero bits above the highest set bit and below
   the lowest, `a` taken as unsigned: 64 for 0. Each is one machine instruction.
 - `a.bit_len()` is the number of bits it takes to write `a` taken as unsigned: 0 for 0, 8 for 255,
@@ -1128,7 +1136,9 @@ item, sorted, with what other files must write to use it (a function's signature
 parameter names, since calls name their arguments, and its contract; a struct's fields; an
 enum's variants; an interface's methods; a unit). Docs are not part of it. `anvil api` prints
 each file's API and how it differs from the approved one: an item **added**, **removed** or
-**changed**; removed and changed items break the files that use them. `verify` reports every
+**changed**; removed and changed items break the files that use them. A function whose only
+change is in what it promises (`ensures`, `steps`, `allocs`, `noalloc`) is **promised** instead:
+verify holds it to the promise, and no caller writes anything for it, so its users need no change. `verify` reports every
 difference, naming the project files whose programs include the file when the change breaks
 them (they need not compile any more), and a file with pub items but no approved API. `anvil
 api approve FILE` stores the current API after its changes have been read, and removes the
@@ -1140,7 +1150,7 @@ steps it takes, the bytes it allocates and the bytes it copies, as the interpret
 (see Memory and Moves). The counts are the same on every machine, so a difference is a change to
 the program or to the compiler. `anvil usage` lists each file's runs against the approved ones:
 **more** of anything, a run not approved yet, or an approved run that no longer runs fails, and
-`verify` reports each; **less** is listed but passes, to be approved so the gain is kept. A
+`verify` reports it (several of one file as one finding, with how many and the biggest change); **less** is listed but passes, to be approved so the gain is kept. A
 failing test, or a main whose golden does not match, is not measured (it is a finding of its
 own). `anvil usage approve FILE` stores the current numbers after the changes have been read;
 without a file it does so for every file whose usage changed, skipping those that cannot be
@@ -1237,14 +1247,25 @@ Each mutant is put in canonical layout, then the tests and goldens (every case t
 of every project file whose program includes it are run in the interpreter; each run may take ten times the
 steps the unchanged one took (or `--max-steps`), so a mutant that loops is noticed too. The
 unchanged files must pass first. A mutant is **killed** when a test fails, a golden differs,
-a run runs out of steps or an importer no longer compiles (the JSON's `by` says which),
+a run runs out of steps or an importer no longer compiles (the JSON's `by` says which), or,
+when every run passes, a run takes more than its approved usage (and than it took unchanged):
+what `verify` would report, so a mutant that only makes code slower is killed too (`by_usage`;
+a file with no approved usage says so when something survives),
 **invalid** when FILE no longer compiles, and otherwise it **survives**: a test is missing or
 asserts too little. Any survivor fails the command. Only the runs that run the mutated statement run
 again, as the others cannot notice; a survivor says whether any did (`reached` in the JSON), since
 a statement nothing runs needs a test, and one that runs needs a test that looks.
 
+A sample fn is not mutated, nor a **test helper**: in a file with a `main` or `pub` items, a
+function that is not `pub`, `main` or a method, that nothing the program runs uses, and that a
+test or sample fn uses (an oracle, an assert helper); a mutant there changes what a test checks with, not what the program does. They
+are listed (`test_helpers`). A function nothing uses at all is mutated, and its survivors say
+that nothing runs it.
+
 Some survivors change nothing a program can see, like `<` for `<=` in a `min`, where both pick
-the same value when the two are equal. `allow mutants "reason"` before the function, or before one
+the same value when the two are equal. Bit idioms make them too: in `x & (x - 1)` (drop the
+lowest set bit), `x - 2` drops the same bit when bit 0 is never set; `x - (x & -x)` says the same
+with nothing to spare. `allow mutants "reason"` before the function, or before one
 statement in it, excuses the survivors there (reported as `allowed`), and is stale, which also fails,
 when none of those mutants survive. Mutation testing is not part of `verify`: it runs every test once per mutant.
 The standard library's modules, which ship in the binary, are measured by their own tests.

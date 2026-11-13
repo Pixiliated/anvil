@@ -1,0 +1,6 @@
+exit: 101
+panic: saturating_pow by -1 at tests/programs/panic_saturating_pow.anv:5:15; exponents take 0 or more
+---
+9
+3
+1

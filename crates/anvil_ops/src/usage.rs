@@ -20,7 +20,7 @@ pub(crate) struct Usage {
 }
 
 /// What `Usage::counts` holds, in order.
-const UNITS: [&str; 3] = ["steps", "bytes", "copied"];
+pub(crate) const UNITS: [&str; 3] = ["steps", "bytes", "copied"];
 
 impl Usage {
     fn line(&self) -> String {
@@ -80,6 +80,11 @@ pub(crate) struct Change {
     /// `more`, `less`, `new` or `gone`.
     pub kind: &'static str,
     pub text: String,
+    /// The run it is of.
+    pub run: String,
+    /// For `more`, how much it grew, in millionths of what was approved, so the biggest change
+    /// of many can be named; 0 otherwise.
+    pub grew: u64,
 }
 
 impl Change {
@@ -93,7 +98,12 @@ fn changes(approved: &[Usage], now: &Measured) -> Vec<Change> {
     let mut out = Vec::new();
     for u in &now.runs {
         let Some(a) = approved.iter().find(|a| a.run == u.run) else {
-            out.push(Change { kind: "new", text: format!("{} is not approved yet", u.line()) });
+            out.push(Change {
+                kind: "new",
+                text: format!("{} is not approved yet", u.line()),
+                run: u.run.clone(),
+                grew: 0,
+            });
             continue;
         };
         for ((old, new), unit) in a.counts.iter().zip(&u.counts).zip(UNITS) {
@@ -102,14 +112,29 @@ fn changes(approved: &[Usage], now: &Measured) -> Vec<Change> {
             }
             let (kind, sign, d) = if new > old { ("more", '+', new - old) } else { ("less", '-', old - new) };
             let pct = if *old == 0 { String::new() } else { format!(", {sign}{:.1}%", d as f64 * 100.0 / *old as f64) };
-            out.push(Change { kind, text: format!("{}: {old} -> {new} {unit} ({sign}{d}{pct})", u.run) });
+            let grew = if kind == "more" {
+                (d as u128 * 1_000_000 / (*old).max(1) as u128).min(u64::MAX as u128) as u64
+            } else {
+                0
+            };
+            out.push(Change {
+                kind,
+                text: format!("{}: {old} -> {new} {unit} ({sign}{d}{pct})", u.run),
+                run: u.run.clone(),
+                grew,
+            });
         }
     }
     for a in approved {
         let measured = now.runs.iter().any(|u| u.run == a.run);
         let skipped = now.skipped.iter().any(|(r, _)| *r == a.run);
         if !measured && !skipped {
-            out.push(Change { kind: "gone", text: format!("{}: approved, but it no longer runs", a.run) });
+            out.push(Change {
+                kind: "gone",
+                text: format!("{}: approved, but it no longer runs", a.run),
+                run: a.run.clone(),
+                grew: 0,
+            });
         }
     }
     out
@@ -119,7 +144,7 @@ pub(crate) fn path(project: &Project, file: &str) -> PathBuf {
     project.root.join(&project.golden_dir).join(format!("{file}.usage"))
 }
 
-fn approved(project: &Project, file: &str) -> Result<Option<Vec<Usage>>, String> {
+pub(crate) fn approved(project: &Project, file: &str) -> Result<Option<Vec<Usage>>, String> {
     let p = path(project, file);
     let text = match std::fs::read_to_string(&p) {
         Ok(t) => t,
@@ -196,12 +221,28 @@ impl Checked {
             "missing" => vec![format!(
                 "{f} has no approved usage; check it with `anvil usage {f}`, then `anvil usage approve {f}`"
             )],
-            "differs" => self
-                .changes
-                .iter()
-                .filter(|c| c.regression())
-                .map(|c| format!("usage {}; if that is meant, `anvil usage approve {f}`", c.text))
-                .collect(),
+            // One edit often moves many runs a little: one finding says how many, and the biggest
+            // change, so the list stays short; `anvil usage FILE` shows each.
+            "differs" => {
+                let regressions: Vec<&Change> = self.changes.iter().filter(|c| c.regression()).collect();
+                match regressions.as_slice() {
+                    [c] => vec![format!("usage {}; if that is meant, `anvil usage approve {f}`", c.text)],
+                    many => {
+                        let most = many.iter().max_by_key(|c| c.grew).expect("more than one");
+                        let runs = {
+                            let mut r: Vec<&str> = many.iter().map(|c| c.run.as_str()).collect();
+                            r.dedup();
+                            r.len()
+                        };
+                        vec![format!(
+                            "usage of {runs} run(s) differs from the approved ({} change(s)), the most {}; each is \
+                             in `anvil usage {f}`; if that is meant, `anvil usage approve {f}`",
+                            many.len(),
+                            most.text
+                        )]
+                    }
+                }
+            }
             _ => Vec::new(),
         }
     }

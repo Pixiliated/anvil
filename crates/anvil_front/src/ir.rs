@@ -489,6 +489,16 @@ pub enum Builtin {
     WrappingAdd,
     WrappingSub,
     WrappingMul,
+    /// i64 arithmetic that stops at i64::MIN or i64::MAX instead of panicking, for bounds; args:
+    /// the receiver and the other.
+    SaturatingAdd,
+    SaturatingSub,
+    SaturatingMul,
+    /// The receiver to the power of the other, stopping at the ends of i64; a negative exponent
+    /// panics naming `site` (`pow_message`).
+    SaturatingPow {
+        site: String,
+    },
     /// `bytes_of([i64])`; panics naming `site` on a value outside 0..=255 (`byte_message`).
     BytesOf {
         site: String,
@@ -964,6 +974,35 @@ pub fn fixed_text(v: f64, n: usize) -> String {
 /// Mirrors anvil_check_shift in the C runtime.
 pub fn shift_message(n: i64, site: &str) -> String {
     format!("shift by {n} at {site}; shifts take 0..=63")
+}
+
+/// Mirrors anvil_saturating_pow in the C runtime.
+pub fn pow_message(n: i64, site: &str) -> String {
+    format!("saturating_pow by {n} at {site}; exponents take 0 or more")
+}
+
+/// `base` to the power of `n` (0 or more), stopping at i64::MIN or i64::MAX; mirrors
+/// anvil_saturating_pow in the C runtime.
+pub fn saturating_pow(base: i64, n: i64) -> i64 {
+    match u32::try_from(n) {
+        Ok(n) => base.saturating_pow(n),
+        // More than u32::MAX: 0, 1 and -1 stay where they are; anything else is past the ends.
+        Err(_) if base == 0 || base == 1 => base,
+        Err(_) if base == -1 => {
+            if n % 2 == 0 {
+                1
+            } else {
+                -1
+            }
+        }
+        Err(_) => {
+            if base < 0 && n % 2 == 1 {
+                i64::MIN
+            } else {
+                i64::MAX
+            }
+        }
+    }
 }
 
 /// Mirrors anvil_bytes_of in the C runtime.
