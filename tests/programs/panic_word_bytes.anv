@@ -1,0 +1,9 @@
+// More bytes than the words hold panics, naming both.
+fn main() uses io {
+    let words: [i64] = [1, 2];
+    var n: i64 = 15;
+    while n < 18 {
+        print(words.word_bytes(n).len());
+        n = n + 1;
+    }
+}

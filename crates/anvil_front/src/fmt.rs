@@ -54,9 +54,10 @@ pub fn check_layout(src: &SourceFile, file: &File) -> Option<Diagnostic> {
         d = d.note("its lines end in CRLF; Anvil files end each line in LF alone", None);
     } else if !wanted.trim().is_empty() {
         d = d.note(format!("laid out, line {line} reads: {}", wanted.trim_start()), None);
-    }
-    if wanted.trim_start().starts_with("import ") {
-        d = d.note("imported names are listed in byte order: capitals before lowercase", None);
+        // Only when the line itself differs: a CRLF line is reported as that alone.
+        if wanted.trim_start().starts_with("import ") {
+            d = d.note("imported names are listed in byte order: capitals before lowercase", None);
+        }
     }
     Some(d.note("the rest of the file checks: this is reported last", None).fix1(
         FixKind::Mechanical,
@@ -265,6 +266,10 @@ impl Printer<'_> {
                 self.line(&line);
             }
             Item::Const(c) => {
+                for a in &c.allows {
+                    let line = format!("allow {} {}", a.lint.name, self.slice(a.reason_span));
+                    self.line(&line);
+                }
                 let line = format!(
                     "{}const {}: {} = {};",
                     vis(c.public),
@@ -468,7 +473,22 @@ impl Printer<'_> {
         if let StmtKind::Let { mutable, name, ty, init, otherwise: Some(other), .. } = &s.kind {
             let kw = if *mutable { "var" } else { "let" };
             let why = other.binding.as_ref().map_or(String::new(), |w| format!(" {}", w.name));
-            let head = format!("{kw} {}: {} = {} else{why}", name.name, self.ty(ty), self.expr(init));
+            let lead = format!("{kw} {}: {} = ", name.name, self.ty(ty));
+            let value = self.expr(init);
+            let head = format!("{lead}{value} else{why}");
+            // Over WIDTH, a list value takes one element per line, as in any other statement.
+            if self.depth * INDENT.len() + head.len() + 2 > WIDTH && !value.contains('\n') {
+                if let Some((open, items, close)) = self.list_parts(init) {
+                    self.line(&format!("{lead}{open}"));
+                    self.depth += 1;
+                    for i in items {
+                        self.line(&format!("{i},"));
+                    }
+                    self.depth -= 1;
+                    self.block(&format!("{close} else{why}"), &other.body, ";");
+                    return;
+                }
+            }
             self.block(&head, &other.body, ";");
             return;
         }
@@ -555,7 +575,14 @@ impl Printer<'_> {
             ExprKind::Try(inner) => (&**inner, "?;"),
             _ => (value, ";"),
         };
-        let (open, items, close) = match &value.kind {
+        let (open, items, close) = self.list_parts(value)?;
+        Some((format!("{prefix}{open}"), items, format!("{close}{tail}")))
+    }
+
+    /// A value that is a list of two or more (array, call arguments, map entries, struct fields):
+    /// what opens it, its elements and what closes it; None for any other value.
+    fn list_parts(&self, value: &Expr) -> Option<(String, Vec<String>, &'static str)> {
+        Some(match &value.kind {
             ExprKind::Array(items) if items.len() > 1 => {
                 ("[".to_string(), items.iter().map(|i| self.expr(i)).collect(), "]")
             }
@@ -571,8 +598,7 @@ impl Printer<'_> {
                 (format!("{} {{", name.name), fs, "}")
             }
             _ => return None,
-        };
-        Some((format!("{prefix}{open}"), items, format!("{close}{tail}")))
+        })
     }
 
     /// `if c { } else if c { } else { }`, starting with `prefix` (`} else ` for later links).
@@ -835,7 +861,10 @@ impl Entry for Item {
         match self {
             Item::Import(i) => i.span,
             Item::Unit(u) => u.span,
-            Item::Const(c) => c.span,
+            Item::Const(c) => match c.allows.first() {
+                Some(a) => a.span.to(c.span),
+                None => c.span,
+            },
             Item::Struct(s) => s.span,
             Item::Enum(e) => e.span,
             Item::Fn(f) => match f.allows.first() {

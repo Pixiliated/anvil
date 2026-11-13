@@ -77,6 +77,8 @@ pub struct ConstDecl {
     pub ty: TypeExpr,
     pub value: Expr,
     pub span: Span,
+    /// `allow mutants "why"` lines written before it (the only allow a constant takes).
+    pub allows: Vec<AllowDecl>,
 }
 
 /// `unit km = 1000 * m;` or `unit m;`

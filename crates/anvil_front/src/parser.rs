@@ -183,14 +183,31 @@ impl Parser {
                     allows.push(self.allow_decl()?);
                 }
                 let public = if self.peek() == &Tok::Pub { Some(self.bump().span) } else { None };
+                if self.peek() == &Tok::Const {
+                    // `mutate` changes a constant's value: an allow can excuse that, nothing else.
+                    if let Some(a) = allows.iter().find(|a| a.lint.name != "mutants") {
+                        return Err(Diagnostic::new(
+                            "E0100",
+                            a.lint.span,
+                            format!("only `allow mutants` can go before a `const`, not `allow {}`", a.lint.name),
+                        ));
+                    }
+                    let mut c = self.const_decl()?;
+                    c.allows = allows;
+                    if let Some(p) = public {
+                        c.public = true;
+                        c.span = p.to(c.span);
+                    }
+                    return Ok(Item::Const(c));
+                }
                 let mut f = match self.peek() {
                     _ if self.at_sample() => self.sample_fn(allows)?,
                     Tok::Fn => self.fn_decl(allows, false)?,
                     Tok::Extern => self.extern_decl(allows)?,
                     _ => {
-                        return Err(
-                            self.unexpected("`fn` or another `allow` (an allow applies to the function after it)")
-                        )
+                        return Err(self.unexpected(
+                            "`fn`, `const` or another `allow` (an allow applies to the function or constant after it)",
+                        ))
                     }
                 };
                 if let Some(p) = public {
@@ -244,7 +261,7 @@ impl Parser {
         self.expect(Tok::Assign)?;
         let value = self.expr()?;
         let end = self.expect(Tok::Semi)?;
-        Ok(ConstDecl { public: false, name, ty, value, span: start.to(end) })
+        Ok(ConstDecl { public: false, name, ty, value, span: start.to(end), allows: Vec::new() })
     }
 
     fn unit_decl(&mut self) -> PResult<UnitDecl> {
@@ -855,6 +872,11 @@ impl Parser {
                 let e = self.expr()?;
                 if self.eat(&Tok::Assign) {
                     let value = self.expr()?;
+                    if self.peek() == &Tok::Else {
+                        // `x = f() else { ... };`: only a declaration takes an `else`.
+                        return Err(Diagnostic::new("E0100", self.span(), "only `let` and `var` take an `else`")
+                            .note("bind a new name: let v: T = f() else { ... }; then assign it", None));
+                    }
                     self.expect(Tok::Semi)?;
                     StmtKind::Assign { target: e, value }
                 } else {

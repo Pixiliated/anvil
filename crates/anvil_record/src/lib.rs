@@ -185,18 +185,35 @@ impl Record {
 
     /// Stores what one verify run saw: new problems open, problems no longer seen resolve, and
     /// one that comes back after being resolved opens a new row (a regression keeps its history).
+    /// A finding is the same one when its message is; or, when a file has one finding of a check
+    /// before and after, whatever its message says now (usage and api findings carry numbers
+    /// that move while the problem stays the same), and the row takes the new message.
     pub fn sync(&mut self, seen: &[Seen], now: &str) -> R<SyncReport> {
         let mut report = SyncReport::default();
         let tx = sql(self.conn.transaction())?;
         let mut touched = Vec::new();
         for s in seen {
-            let open: Option<i64> = sql(tx
+            let mut open: Option<i64> = sql(tx
                 .query_row(
                     r#"SELECT id FROM findings WHERE file = ?1 AND "check" = ?2 AND message = ?3 AND resolved_at IS NULL"#,
                     params![s.file, s.check, s.message],
                     |r| r.get(0),
                 )
                 .optional())?;
+            let alone = seen.iter().filter(|o| o.file == s.file && o.check == s.check).count() == 1;
+            if open.is_none() && alone {
+                let rows: Vec<i64> = {
+                    let mut st = sql(tx.prepare(
+                        r#"SELECT id FROM findings WHERE file = ?1 AND "check" = ?2 AND resolved_at IS NULL"#,
+                    ))?;
+                    let rows = sql(st.query_map(params![s.file, s.check], |r| r.get(0)))?;
+                    sql(rows.collect::<rusqlite::Result<Vec<i64>>>())?
+                };
+                if let [id] = rows[..] {
+                    sql(tx.execute("UPDATE findings SET message = ?2 WHERE id = ?1", params![id, s.message]))?;
+                    open = Some(id);
+                }
+            }
             let id = match open {
                 Some(id) => {
                     sql(
@@ -419,6 +436,25 @@ mod tests {
         assert!(r.query(Some("decisions"), true).is_err());
         assert!(r.query(Some("notes"), false).unwrap_err().contains("milestones, decisions"));
         assert!(r.set_status("M9", "done", "t").unwrap_err().contains("import the roadmap"));
+        drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_files_one_finding_of_a_check_stays_one_finding_as_its_numbers_move() {
+        let dir = std::env::temp_dir().join(format!("anvil_record_moves_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join(FILE));
+        let mut r = Record::open(&dir).unwrap();
+        let usage = |f: &str, m: &str| Seen { file: f.into(), check: "usage".into(), message: m.into(), at: "".into() };
+        r.sync(&[usage("a.anv", "16 runs differ"), usage("b.anv", "1 run differs")], "t1").unwrap();
+        let s = r.sync(&[usage("a.anv", "17 runs differ"), usage("b.anv", "1 run differs")], "t2").unwrap();
+        assert_eq!((s.opened.len(), s.resolved.len(), s.still_open), (0, 0, 2), "the same finding, now saying 17");
+        let open = r.findings(true).unwrap();
+        assert_eq!(open.len(), 2);
+        assert!(open.iter().any(|f| f["message"] == "17 runs differ" && f["first_seen"] == "t1"));
+        let s = r.sync(&[usage("b.anv", "1 run differs")], "t3").unwrap();
+        assert_eq!((s.opened.len(), s.resolved.len()), (0, 1), "approving it resolves it");
         drop(r);
         let _ = std::fs::remove_dir_all(&dir);
     }

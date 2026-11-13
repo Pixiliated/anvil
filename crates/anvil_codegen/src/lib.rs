@@ -206,6 +206,7 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_fn_new", &[I, I], &[I]),
     ("anvil_read_bytes", &[I], &[I]),
     ("anvil_bytes_of", &[I, I], &[I]),
+    ("anvil_word_bytes", &[I, I, I], &[I]),
     ("anvil_bytes_to_str", &[I], &[I]),
     ("anvil_bytes_hex", &[I], &[I]),
     ("anvil_bytes_to_array", &[I, I], &[I]),
@@ -3386,6 +3387,14 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.release_one(xs);
                 return vec![out];
             }
+            Builtin::ArrWordBytes { site } => {
+                let ws = self.expr(&bargs[0])[0];
+                let n = self.expr(&bargs[1])[0];
+                let s = self.str_obj(site);
+                let out = self.call_rt("anvil_word_bytes", &[ws, n, s]).unwrap();
+                self.release_one(ws);
+                return vec![out];
+            }
             // A str object is valid bytes as it is.
             Builtin::StrToBytes => return self.expr(&bargs[0]),
             Builtin::StrReplace { message } => {
@@ -3529,6 +3538,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::StrFindFrom { .. }
             | Builtin::BytesWordAt { .. }
             | Builtin::BytesOf { .. }
+            | Builtin::ArrWordBytes { .. }
             | Builtin::ReadBytes
             | Builtin::WriteBytes
             | Builtin::StrToBytes

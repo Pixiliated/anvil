@@ -295,6 +295,21 @@ fn errors_have_expected_codes_and_fixes_resolve() {
 }
 
 #[test]
+fn explanations_have_no_runs_of_spaces() {
+    // A line continuation lost in an edit leaves the next line's indent inside the text.
+    let out = anvil(&["explain", "--json"]);
+    let all: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let spaced: Vec<&str> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["explanation"].as_str().unwrap().contains("   "))
+        .map(|e| e["code"].as_str().unwrap())
+        .collect();
+    assert!(spaced.is_empty(), "explanations with a run of spaces: {spaced:?}");
+}
+
+#[test]
 fn every_error_code_has_a_test() {
     let out = anvil(&["explain", "--json"]);
     let all: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -3743,4 +3758,135 @@ fn files_of_any_size_read_back_whole() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout), interp, "{run:?}");
     assert!(run.status.success(), "{run:?}");
+}
+
+#[test]
+fn golden_check_shows_every_case_before_the_first_is_approved() {
+    let p = hello_project("golden_cases_first");
+    p.write("golden/src/hello.anv.in", "---\n");
+    p.write("golden/src/hello.anv.loud.in", "arg: x\n---\n");
+    p.write("golden/src/hello.anv.quiet.in", "---\n");
+    let out = p.anvil(&["golden", "check", "src/hello.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("nor have its 2 case(s) `loud`, `quiet`"), "{text}");
+    for case in ["", ".loud", ".quiet"] {
+        let shown = p.0.join(format!("out/golden/src/hello.anv{case}.out"));
+        assert!(std::fs::read_to_string(&shown).unwrap().contains("hello"), "{case} was not run");
+    }
+}
+
+#[test]
+fn every_brace_error_in_a_file_is_reported_at_once_and_fixed_at_once() {
+    let p = hello_project("braces");
+    p.write(
+        "src/braces.anv",
+        "fn main() uses io {\n    print(\"}\");\n    print(\"{}\");\n    print(\"a { b\");\n    print(\"{1 + 1}\");\n}\n",
+    );
+    let v = p.json(&["check", "src/braces.anv"]);
+    let codes: Vec<&str> = v["diagnostics"].as_array().unwrap().iter().map(|d| d["code"].as_str().unwrap()).collect();
+    assert_eq!(codes, ["E0004", "E0004", "E0004"], "{v}");
+    assert!(p.anvil(&["fix", "src/braces.anv"]).status.success());
+    let fixed = std::fs::read_to_string(p.0.join("src/braces.anv")).unwrap();
+    assert!(fixed.contains("print(\"}}\");\n    print(\"{{}}\");\n    print(\"a {{ b\");"), "{fixed}");
+    let run = p.anvil(&["run", "src/braces.anv"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "}\n{}\na { b\n2\n");
+}
+
+#[test]
+fn a_constant_can_allow_its_mutants_and_takes_no_other_allow() {
+    let p = hello_project("const_allow");
+    p.write(
+        "src/tags.anv",
+        r#"allow mutants "tags are only compared with each other"
+const RED: i64 = 1;
+
+const BLUE: i64 = 2;
+
+pub fn is_red(t: i64) -> bool {
+    return t == RED;
+}
+
+test "red" {
+    assert(is_red(RED));
+    assert(!is_red(BLUE));
+}
+"#,
+    );
+    assert!(p.anvil(&["fmt", "--check"]).status.success());
+    let v = p.json(&["mutate", "src/tags.anv"]);
+    // BLUE's mutant survives (nothing excuses it); RED's is killed, so its allow is stale.
+    assert_eq!(v["survived"], 1, "{v}");
+    let text = String::from_utf8_lossy(&p.anvil(&["mutate", "src/tags.anv"]).stdout).to_string();
+    assert!(text.contains("src/tags.anv:2:7 stale: every mutant of `RED` is killed"), "{text}");
+    p.write("src/bad.anv", "allow untested \"no\"\nconst A: i64 = 1;\n\npub fn a() -> i64 {\n    return A;\n}\n");
+    let v = p.json(&["check", "src/bad.anv"]);
+    assert!(v["diagnostics"][0]["message"].as_str().unwrap().contains("only `allow mutants` can go before a `const`"));
+}
+
+#[test]
+fn interpreted_appends_take_linear_time() {
+    // 16 MB in 1 KB appends: a copy per append would move 128 GB and take minutes.
+    let p = hello_project("appends");
+    p.write(
+        "src/build.anv",
+        "fn main() uses io {\n    var line: str = \"\";\n    for _i in 0..1000 {\n        line = line + \"x\";\n    }\n    var out: str = \"\";\n    var b: bytes = \"\".to_bytes();\n    for _i in 0..16000 {\n        out = out + line;\n        b = b + line.to_bytes();\n    }\n    print(out.len() + b.len());\n}\n",
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .args(["run", "src/build.anv"])
+        .current_dir(&p.0)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed().as_secs() >= 20 {
+            let _ = child.kill();
+            panic!("appending 32 MB took more than 20 s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let run = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "32000000\n");
+}
+
+#[test]
+fn compare_says_when_the_runs_it_timed_failed() {
+    let p = hello_project("compare_fails");
+    p.write("src/a.anv", "fn main() -> i64 uses io {\n    eprint(\"nothing to read\");\n    return 3;\n}\n");
+    p.write("src/b.anv", "fn main() -> i64 uses io {\n    eprint(\"nothing to read\");\n    return 3;\n}\n");
+    let out = p.anvil(&["compare", "src/a.anv", "src/b.anv", "--rounds", "3"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("src/a.anv exited 3: nothing to read"), "{text}");
+    assert!(text.contains("src/b.anv exited 3: nothing to read"), "{text}");
+}
+
+#[test]
+fn small_messages_from_round_six() {
+    let p = hello_project("round_six");
+    // `+` on arrays names the ways to join them.
+    p.write("src/join.anv", "pub fn both(a: [i64], b: [i64]) -> [i64] {\n    return a + b;\n}\n");
+    let v = p.json(&["check", "src/join.anv"]);
+    assert!(v.to_string().contains("concat(a: xs, b: ys)"), "{v}");
+    // `else` on an assignment says to bind a name, not to add a `;`.
+    p.write("src/assign.anv", "pub fn f(o: Option[i64]) -> i64 {\n    var x: i64 = 0;\n    x = o else {\n        return 0;\n    };\n    return x;\n}\n");
+    let v = p.json(&["check", "src/assign.anv"]);
+    assert!(v["diagnostics"][0]["message"].as_str().unwrap().contains("only `let` and `var` take an `else`"), "{v}");
+    // An unused loop counter is renamed by `fix`; a popped value may be dropped.
+    p.write(
+        "src/count.anv",
+        "pub fn f() -> i64 {\n    var n: i64 = 0;\n    var xs: [i64] = [1, 2];\n    for i in 0..3 {\n        n = n + 1;\n    }\n    xs.pop();\n    return n + xs.len();\n}\n",
+    );
+    assert!(p.anvil(&["fix", "src/count.anv"]).status.success());
+    let fixed = std::fs::read_to_string(p.0.join("src/count.anv")).unwrap();
+    assert!(fixed.contains("for _i in 0..3"), "{fixed}");
+    assert!(p.anvil(&["check", "src/count.anv"]).status.success());
+    // A CRLF file is told so, without notes about the line it happens to be on.
+    p.write(
+        "src/crlf.anv",
+        "import std.math.{min};\r\n\r\npub fn f() -> i64 {\r\n    return min(a: 1, b: 2);\r\n}\r\n",
+    );
+    let v = p.json(&["check", "src/crlf.anv"]);
+    let all = v.to_string();
+    assert!(all.contains("CRLF") && !all.contains("byte order"), "{all}");
 }

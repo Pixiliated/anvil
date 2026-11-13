@@ -1793,6 +1793,21 @@ AnvStr *anvil_bytes_of(const AnvArr *xs, const AnvStr *site) {
     return s;
 }
 
+/* ws.word_bytes(n): the first n bytes of the words, each little-endian (as every target is, so the
+   words' storage is those bytes in order). Same text as ir::word_bytes_message. */
+AnvStr *anvil_word_bytes(const AnvArr *ws, int64_t n, const AnvStr *site) {
+    if (n < 0 || n > ws->len * 8) {
+        char buf[512];
+        int len = snprintf(buf, sizeof buf, "word_bytes of %lld bytes out of bounds for %lld words at %.*s",
+                           (long long)n, (long long)ws->len, (int)site->len, site->bytes);
+        if (len >= (int)sizeof buf) len = (int)sizeof buf - 1;
+        panic_bytes(buf, len);
+    }
+    AnvStr *s = str_new(n);
+    if (n > 0) memcpy(s->bytes, ws->data, (size_t)n);
+    return s;
+}
+
 /* The same object when it is UTF-8 (a str and bytes share their layout), else NULL. */
 AnvStr *anvil_bytes_to_str(AnvStr *b) {
     if (!utf8_valid((const unsigned char *)b->bytes, b->len)) return NULL;

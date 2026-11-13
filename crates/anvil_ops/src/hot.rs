@@ -290,7 +290,7 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
                 n["function"].as_str().unwrap_or("")
             ));
         }
-        text.push_str("  An array made in the function, or returned new by a call, has one owner from the start;\n  a parameter or a copy of one does not until its first write, so copy it before the loop.\n");
+        text.push_str("  An array made in the function, or returned new by a call, has one owner from the start;\n  a parameter or a copy of one does not until its first write, so write one element of it\n  before the loop (a write copies it only when it is shared).\n");
     }
     Report::ok(v, text)
 }

@@ -346,6 +346,9 @@ fn mutants(src: &SourceFile, file: &ast::File, only: Option<&[String]>) -> Found
     for item in &file.items {
         if let Item::Const(c) = item {
             if only.is_none_or(|o| o.contains(&c.name.name)) {
+                if c.allows.iter().any(|a| a.lint.name == "mutants") {
+                    allowed.push((c.name.name.clone(), c.name.span.start));
+                }
                 sites.function = c.name.name.clone();
                 sites.line = EVERYWHERE;
                 sites.expr(&c.value);

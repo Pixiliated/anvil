@@ -82,3 +82,18 @@ fn comments_keep_their_places() {
         "// file header\n\nunit m;\nunit s;\n\n// speed\nstruct Body {\n    // how fast\n    v: f64[m/s], // per second\n}\n\nfn f(b: Body) -> f64[m/s] {\n    // first\n    let v: f64[m/s] = b.v; // read\n\n    return v;\n    // after the last statement\n} // end of f\n\n// trailing\n"
     );
 }
+
+#[test]
+fn a_long_let_else_puts_its_list_one_element_per_line() {
+    let long = "fn main() -> i64 {\n    let chosen_value: i64 = pick(first_argument: 1, second_argument: 2, third_argument: 3, fourth: 4) else {\n        return 1;\n    };\n    return chosen_value;\n}\n";
+    let out = anvil_front::fmt::format(&SourceFile::new("t.anv", long.to_string())).unwrap();
+    assert_eq!(
+        out,
+        "fn main() -> i64 {\n    let chosen_value: i64 = pick(\n        first_argument: 1,\n        second_argument: 2,\n        third_argument: 3,\n        fourth: 4,\n    ) else {\n        return 1;\n    };\n    return chosen_value;\n}\n"
+    );
+    let again = anvil_front::fmt::format(&SourceFile::new("t.anv", out.clone())).unwrap();
+    assert_eq!(again, out);
+    let short =
+        "fn main() -> i64 {\n    let v: i64 = pick(a: 1, b: 2) else {\n        return 1;\n    };\n    return v;\n}\n";
+    assert_eq!(anvil_front::fmt::format(&SourceFile::new("t.anv", short.to_string())).unwrap(), short);
+}

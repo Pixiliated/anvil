@@ -102,6 +102,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("str", "chars", "chars() -> [str]"),
     ("array", "reversed", "reversed() -> [T]"),
     ("array", "sorted", "sorted() -> [T]"),
+    ("array", "word_bytes", "word_bytes(n: i64) -> bytes"),
     ("array", "parallel_map", "parallel_map(f: fn(T) -> U) -> [U]"),
     ("strings", "join", "join(sep: str) -> str"),
     ("f64", "fixed", "fixed(digits: i64) -> str"),
@@ -686,7 +687,10 @@ impl<'a> Checker<'a> {
                 ast::Item::Import(i) => import_decls.push(i),
                 ast::Item::Interface(i) => interface_decls.push(i),
                 ast::Item::Unit(u) => unit_decls.push(u),
-                ast::Item::Const(c) => const_decls.push(c),
+                ast::Item::Const(c) => {
+                    self.allows(&c.allows, c.span.start);
+                    const_decls.push(c);
+                }
                 ast::Item::Struct(s) if !s.type_params.is_empty() => generic_decls.push(GenericKind::Struct(s)),
                 ast::Item::Enum(e) if !e.type_params.is_empty() => generic_decls.push(GenericKind::Enum(e)),
                 ast::Item::Fn(f) if f.external.is_some() && !f.type_params.is_empty() => {
@@ -1924,12 +1928,10 @@ impl<'a> Checker<'a> {
                 } else if let Some((span, text)) = &m.rename_fix {
                     d = d.fix1(FixKind::ChangesMeaning, "ignore the field with `_`", *span, text.clone());
                 } else {
-                    d = d.fix1(
-                        FixKind::ChangesMeaning,
-                        format!("rename to `_{name}` if unused on purpose"),
-                        m.span,
-                        format!("_{name}"),
-                    );
+                    // A loop that only counts is common and clear: renaming its counter changes
+                    // nothing. An unused `let` may be a value someone forgot to use.
+                    let kind = if m.is_loop_var { FixKind::Mechanical } else { FixKind::ChangesMeaning };
+                    d = d.fix1(kind, format!("rename to `_{name}` if unused on purpose"), m.span, format!("_{name}"));
                 }
                 self.err(d);
             } else if m.mutable && !m.assigned && !m.is_loop_var {
@@ -2456,7 +2458,7 @@ impl<'a> Checker<'a> {
                 self,
                 first.span,
                 format!("sample fn `{}` has a requires", d.name.name),
-                "a sample fn makes a value from any arguments it is given: bring them into range in its body                  (`n % 8`, `abs(n)`) instead of refusing some",
+                "a sample fn makes a value from any arguments it is given: bring them into range in its body (`n % 8`, `abs(n)`) instead of refusing some",
             );
         }
         if effects != Effects::default() {
@@ -2500,7 +2502,7 @@ impl<'a> Checker<'a> {
                     self,
                     p.ty.span,
                     format!("sample fn parameter `{}` holds a {shown}, which the function makes", p.name.name),
-                    "making its argument would need the function itself: make it from plain data,                      such as the moves or numbers that lead to the value",
+                    "making its argument would need the function itself: make it from plain data, such as the moves or numbers that lead to the value",
                 );
             }
         }
@@ -2655,7 +2657,9 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 let x = self.expr(b, e);
-                if x.ty != Ty::Void && x.ty != Ty::Error {
+                // `xs.pop();` drops the last element, as a stack is used; its value is released.
+                let drops_last = matches!(x.kind, ExprKind::Pop { .. });
+                if x.ty != Ty::Void && x.ty != Ty::Error && !drops_last {
                     let ty = self.show(&x.ty);
                     self.err(
                         Diagnostic::new("E0392", e.span, format!("the {ty} returned by this call is dropped")).fix1(
@@ -3947,6 +3951,11 @@ impl<'a> Checker<'a> {
             d = d.note("% is only defined for i64", None);
         } else if lt == Ty::Str || rt == Ty::Str {
             d = d.note("build text with interpolation: \"{a} and {b}\"", None);
+        } else if op == BinOp::Add && lt == rt && matches!(lt, Ty::Array(_)) {
+            d = d.note(
+                "join arrays with `concat(a: xs, b: ys)` from std.list, or push onto a `var`; bytes join with `+`",
+                None,
+            );
         } else if lt == rt && matches!(lt, Ty::Array(_) | Ty::Struct(_) | Ty::Enum(_) | Ty::Map(..)) {
             d = d.note("only i64, f64 and str are ordered; == and != compare any two values of one type", None);
         }
@@ -4910,7 +4919,7 @@ impl<'a> Checker<'a> {
             "push" | "remove" | "has" | "get" | "contains" | "find" | "starts_with" | "ends_with" | "split" | "xor"
             | "unsigned_shr" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
             | "saturating_sub" | "saturating_mul" | "saturating_pow" | "join" | "fixed" | "parallel_map"
-            | "word_at" => Some(1),
+            | "word_at" | "word_bytes" => Some(1),
             "replace" | "find_from" => Some(2),
             _ => None,
         };
@@ -5029,6 +5038,7 @@ impl<'a> Checker<'a> {
             ("hex", Ty::Bytes) => (Builtin::BytesHex, Ty::Str),
             ("to_array", Ty::Bytes) => (Builtin::BytesToArray, Ty::Array(Box::new(Ty::I64))),
             ("word_at", Ty::Bytes) => (Builtin::BytesWordAt { site }, Ty::I64),
+            ("word_bytes", Ty::Array(e)) if *e == Ty::I64 => (Builtin::ArrWordBytes { site }, Ty::Bytes),
             ("contains", Ty::Str) => (Builtin::StrContains, Ty::Bool),
             ("starts_with", Ty::Str) => (Builtin::StrStartsWith, Ty::Bool),
             ("ends_with", Ty::Str) => (Builtin::StrEndsWith, Ty::Bool),
@@ -5049,7 +5059,7 @@ impl<'a> Checker<'a> {
                 let have = match x.ty {
                     Ty::Array(_) => {
                         "arrays have len, push, pop, reversed and parallel_map; sorted on [i64], [f64] and [str]; \
-                         join on [str]"
+                         join on [str]; word_bytes on [i64]"
                     }
                     Ty::F64(_) => "f64 has fixed",
                     Ty::Str => {
@@ -5089,11 +5099,13 @@ impl<'a> Checker<'a> {
                 | Builtin::FloatFixed { .. }
                 | Builtin::ArrSorted { .. }
                 | Builtin::ArrReversed
+                | Builtin::ArrWordBytes { .. }
         ) {
             self.note_alloc(b, e.span, &format!("`{m}`"));
         }
         let arg_ty = match &x.ty {
             Ty::Map(k, _) => (**k).clone(),
+            Ty::Array(_) if matches!(builtin, Builtin::ArrWordBytes { .. }) => Ty::I64,
             Ty::I64 | Ty::F64(_) | Ty::Bytes => Ty::I64,
             _ => Ty::Str,
         };

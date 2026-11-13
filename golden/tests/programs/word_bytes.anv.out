@@ -1,0 +1,8 @@
+exit: 0
+---
+true
+words go out eight bytes at a time
+5 words, 34 bytes
+0807060504030201ffffff
+0
+2

@@ -425,7 +425,7 @@ fn shrink_value(v: &Value, ty: &Ty, program: &Program) -> Vec<Value> {
         (Value::Bool(true), _) => out.push(Value::Bool(false)),
         (Value::Str(s), _) if !s.is_empty() => {
             let chars: Vec<char> = s.chars().collect();
-            out.push(Value::Str("".into()));
+            out.push(Value::Str(String::new().into()));
             if chars.len() > 1 {
                 out.push(Value::Str(chars[..chars.len() / 2].iter().collect::<String>().into()));
                 out.push(Value::Str(chars[1..].iter().collect::<String>().into()));
@@ -438,11 +438,11 @@ fn shrink_value(v: &Value, ty: &Ty, program: &Program) -> Vec<Value> {
             }
         }
         (Value::Bytes(b), _) if !b.is_empty() => {
-            out.push(Value::Bytes(Rc::from(&[][..])));
+            out.push(Value::Bytes(Rc::new(Vec::new())));
             if b.len() > 1 {
-                out.push(Value::Bytes(b[..b.len() / 2].into()));
-                out.push(Value::Bytes(b[1..].into()));
-                out.push(Value::Bytes(b[..b.len() - 1].into()));
+                out.push(Value::Bytes(b[..b.len() / 2].to_vec().into()));
+                out.push(Value::Bytes(b[1..].to_vec().into()));
+                out.push(Value::Bytes(b[..b.len() - 1].to_vec().into()));
             }
             if b.iter().any(|x| *x != 0) {
                 out.push(Value::Bytes(vec![0u8; b.len()].into()));

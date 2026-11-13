@@ -68,10 +68,10 @@ pub fn compile_lines(src: &SourceFile, load: Load) -> (Vec<SourceFile>, Result<i
     }
 }
 
-/// Parses `src`; the syntax tree, or the syntax errors (a lexical error stops at once; the
-/// parser reports the first error of each item).
+/// Parses `src`; the syntax tree, or the syntax errors (lexing stops at the first error other than
+/// a brace in a string; the parser reports the first error of each item).
 pub fn parse(src: &SourceFile) -> Result<ast::File, Vec<Diagnostic>> {
-    let toks = lexer::lex(&src.text).map_err(|d| vec![d])?;
+    let toks = lexer::lex_all(&src.text)?;
     match parser::parse(toks) {
         (file, errors) if errors.is_empty() => Ok(file),
         (_, errors) => Err(errors),

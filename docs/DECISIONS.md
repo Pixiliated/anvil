@@ -860,6 +860,25 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M53 (v0.54)
+
+- **Text values are growable strings.** The interpreter held text as `Rc<str>`, which cannot grow, so
+  every append copied while the recorder counted the runtime's in-place append. They are `Rc<String>`
+  and `Rc<Vec<u8>>` now, and an append takes the text's buffer when nothing else holds it; the counts
+  did not change, and every approved usage holds.
+- **`word_bytes`, not a bytes builder.** Bytes stay immutable. Building output in an `[i64]` already
+  works with in-place writes and one owner; what cost was eight bytes stored per output byte and the
+  per-element check in `bytes_of`. Words packed by the program and copied out in one call fix both,
+  and mirror `word_at`. It helped the decoder (1.2x to 1.4x) and not the encoder, whose output was
+  already a small share of its time.
+- **One finding per file and check keeps its row.** Usage and api findings are one per file and say
+  numbers that move with every edit; matching them by message made a run that changed nothing look
+  like one problem fixed and another found. When a file has one finding of a check before and after,
+  it is the same finding. Checks that report several per file still match by message.
+- **Brace errors are collected by blanking.** The lexer stops at its first error; for a brace in a
+  string, the error's span is replaced by spaces and lexing starts again, so spans stay right and every
+  such error is reported. Any other lexical error still stops it.
+
 ## M52 (v0.53)
 
 - **Usage kills only when every run passes, and only more than both.** A mutant counts as killed by

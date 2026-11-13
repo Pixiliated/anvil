@@ -422,6 +422,16 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] What round two asked for and did not get: describing a valid struct to the contract lint, so it
   need not be switched off; several goldens per program (both in v0.51); tuples stay out (DECISIONS, M38)
 
+## M53: Proving ground, sixth round (v0.54)
+- [x] Fresh agents built a Huffman compressor and a JSON checker, and maintained round five's ledger,
+  from the specification alone: every hidden test passes; the compressor runs in 0.88x Rust's time
+- [x] What they found: interpreted appends were quadratic; `golden check` skipped cases before the
+  first approval; brace errors came one per run; binary output went a byte per element (`word_bytes`)
+- [x] Smaller: `pop` as a statement, `allow mutants` on constants, `let ... else` layout, failing runs
+  in `compare`, one record finding per file's usage, explanations without runs of spaces
+- [ ] Left for next: goldens that show the files a program writes; `usage` naming the lines whose
+  steps changed; a long signature's layout
+
 ## M52: What round five asked for (v0.53)
 - [x] `mutate` kills a mutant whose runs pass but take more than their approved usage, counting only
   would-be survivors again; and leaves test helpers alone

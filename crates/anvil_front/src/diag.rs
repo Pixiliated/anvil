@@ -179,7 +179,8 @@ pub fn explain(code: &str) -> Option<&'static str> {
         }
         "E0004" => {
             "Bad interpolation in a string. \"x = {x}\" inserts the text of x; the part in braces is one \
-                    expression on the same line, with no braces inside. Write {{ and }} for literal braces."
+                    expression on the same line, with no braces inside. Write {{ and }} for literal braces, or use a \
+                    raw string (`{\"a\": 1}` between backticks), which has no interpolation."
         }
         "E0110" => {
             "Not in canonical layout. Anvil has one layout for every program, so a file that \
@@ -222,7 +223,9 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0304" => {
             "Argument names. Calls to a function with two or more parameters name every argument, \
                     in parameter order: area(width: 2.0, height: 3.0). Calls with one parameter do not name it. \
-                    Named arguments make swapped arguments impossible. A function value's parameters                     have no names (its type is fn(i64, i64) -> i64), so a call through one passes its                     arguments in order, unnamed."
+                    Named arguments make swapped arguments impossible. A function value's parameters \
+                    have no names (its type is fn(i64, i64) -> i64), so a call through one passes its \
+                    arguments in order, unnamed."
         }
         "E0305" => "Struct literal fields. A struct literal lists every field exactly once, in declaration order.",
         "E0306" => "Unknown field.",
@@ -293,7 +296,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
                     something cannot be dropped silently. Bind it: let _unused: T = f(...);"
         }
         "E0393" => {
-            "`^` in an expression. In units `^` is a power (m/s^2), and in many languages it is                     exclusive or, so `x ^ 2` would be read both ways. Anvil writes exclusive or as                     a.xor(b), and a square as x * x."
+            "`^` in an expression. In units `^` is a power (m/s^2), and in many languages it is exclusive or, so `x ^ 2` would be read both ways. Anvil writes exclusive or as a.xor(b), and a square as x * x."
         }
         "E0400" => {
             "Match is not exhaustive. A match lists one arm per variant; there is no catch-all arm, so \
@@ -328,16 +331,16 @@ pub fn explain(code: &str) -> Option<&'static str> {
         }
         "E0408" => "Map key type. Map keys are i64 or str, which have one order every program agrees on, so iteration order is fixed.",
         "E0410" => {
-            "Assigning a captured variable. A function literal gets a copy of every value it reads from                     the function around it, made when the literal is evaluated, so assigning one would change                     only the copy. Return the new value from the literal instead, or pass it in and out."
+            "Assigning a captured variable. A function literal gets a copy of every value it reads from the function around it, made when the literal is evaluated, so assigning one would change only the copy. Return the new value from the literal instead, or pass it in and out."
         }
         "E0411" => {
-            "Comparing functions. Two functions that compute the same thing are not equal values, so                     == and != are not defined on functions or on values that hold them. Compare what the                     functions return."
+            "Comparing functions. Two functions that compute the same thing are not equal values, so == and != are not defined on functions or on values that hold them. Compare what the functions return."
         }
         "E0412" => {
-            "Not a value. A declared function is a value (`apply(f: double, x: 1)`), but a generic                     function has one copy per type and a built-in none at all. Pass a function literal that                     calls it: fn(xs: [i64]) -> i64 { return first(xs); }."
+            "Not a value. A declared function is a value (`apply(f: double, x: 1)`), but a generic function has one copy per type and a built-in none at all. Pass a function literal that calls it: fn(xs: [i64]) -> i64 { return first(xs); }."
         }
         "E0413" => {
-            "Calling something that is not a function. Only a local holding a function value can be                     called by its name; this local holds another type."
+            "Calling something that is not a function. Only a local holding a function value can be called by its name; this local holds another type."
         }
         "E0416" => {
             "Parallel work that has effects. parallel_map runs the function on several threads at \
@@ -345,40 +348,40 @@ pub fn explain(code: &str) -> Option<&'static str> {
                     loop's every time. Print, read or write after parallel_map returns."
         }
         "E0415" => {
-            "A method on a type this module does not declare. Methods are declared next to their                     type, in the module that declares the struct or enum, so a value's methods are                     found by its type wherever it goes. Built-in types and imported types take no new                     methods: write a function instead."
+            "A method on a type this module does not declare. Methods are declared next to their type, in the module that declares the struct or enum, so a value's methods are found by its type wherever it goes. Built-in types and imported types take no new methods: write a function instead."
         }
         "E0414" => {
-            "Generated functions. A property test generates values of its inputs' types, and a function                     is not a generated value. Write a plain test that passes the functions to check."
+            "Generated functions. A property test generates values of its inputs' types, and a function is not a generated value. Write a plain test that passes the functions to check."
         }
         "E0417" => {
-            "A sample fn that cannot make values. `sample fn` marks a function that makes valid values                     of a struct or enum of the program, called on generated arguments wherever values of                     that type are generated. So it returns such a type, it is pure, it is not generic or a                     method, its parameters hold no functions, and none holds the type it makes."
+            "A sample fn that cannot make values. `sample fn` marks a function that makes valid values of a struct or enum of the program, called on generated arguments wherever values of that type are generated. So it returns such a type, it is pure, it is not generic or a method, its parameters hold no functions, and none holds the type it makes."
         }
         "E0601" => {
-            "Module not found. `import shapes.circle.{area};` reads shapes/circle.anv, a path relative to                     the directory of the file that imports it."
+            "Module not found. `import shapes.circle.{area};` reads shapes/circle.anv, a path relative to the directory of the file that imports it."
         }
         "E0602" => "The module has no item of that name. Check the spelling, or that the item is declared there.",
         "E0603" => {
-            "Private item. Only items declared pub can be imported: write `pub fn`, `pub struct`,                     `pub enum` or `pub unit` in the module. A pub struct shows all its fields, a pub enum its variants."
+            "Private item. Only items declared pub can be imported: write `pub fn`, `pub struct`, `pub enum` or `pub unit` in the module. A pub struct shows all its fields, a pub enum its variants."
         }
         "E0604" => "Unused import. Every imported name is used in the file; remove the ones that are not (mechanical).",
         "E0605" => {
-            "Import cycle. Modules form a tree: if a imports b, b cannot import a, directly or through                     others. Move what both need into a third module that imports neither."
+            "Import cycle. Modules form a tree: if a imports b, b cannot import a, directly or through others. Move what both need into a third module that imports neither."
         }
         "E0606" => {
-            "main in an imported module. Only the program's root file defines main; a module that is                     imported is a library. Run a module's tests with `anvil test module.anv`."
+            "main in an imported module. Only the program's root file defines main; a module that is imported is a library. Run a module's tests with `anvil test module.anv`."
         }
         "E0607" => {
-            "Private type in a pub item. A pub function, struct or enum cannot use a type its module                     keeps private, since importers could not name it. Make the type pub, or the item private."
+            "Private type in a pub item. A pub function, struct or enum cannot use a type its module keeps private, since importers could not name it. Make the type pub, or the item private."
         }
         "E0700" => {
-            "Type parameter not inferable. Calls and literals never write type arguments; they are read                     from what is passed, so every parameter of a generic function appears in a parameter's                     type, and every parameter of a generic struct or enum in a field's."
+            "Type parameter not inferable. Calls and literals never write type arguments; they are read from what is passed, so every parameter of a generic function appears in a parameter's type, and every parameter of a generic struct or enum in a field's."
         }
         "E0701" => {
-            "Constraint not met. The generic declares what its type parameter must allow (`T: ordered`),                     and the type used here does not. ordered: i64, f64, str. text: i64, f64, bool, str. key: i64, str."
+            "Constraint not met. The generic declares what its type parameter must allow (`T: ordered`), and the type used here does not. ordered: i64, f64, str. text: i64, f64, bool, str. key: i64, str."
         }
         "E0702" => "Unknown constraint. The constraints are ordered (<, <=, >, >=), text (print, interpolation) and key (map keys).",
         "E0703" => {
-            "Operation needs a constraint. A type parameter allows only ==, !=, copying and passing,                     unless declared otherwise: `T: ordered` for <, `T: text` to print it, `T: key` for map keys.                     The fix adds the constraint, which callers must then meet."
+            "Operation needs a constraint. A type parameter allows only ==, !=, copying and passing, unless declared otherwise: `T: ordered` for <, `T: text` to print it, `T: key` for map keys. The fix adds the constraint, which callers must then meet."
         }
         "E0704" => {
             "Endless instantiation. A generic that calls itself with a type built from its own \

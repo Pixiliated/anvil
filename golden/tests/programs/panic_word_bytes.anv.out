@@ -1,0 +1,5 @@
+exit: 101
+panic: word_bytes of 17 bytes out of bounds for 2 words at tests/programs/panic_word_bytes.anv:6:15
+---
+15
+16

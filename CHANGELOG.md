@@ -3,6 +3,33 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.54.0
+- Fresh agents tried v0.53 on three tasks from the specification alone: a Huffman compressor timed
+  against Rust and C++, a strict JSON checker and query tool, and new operations for round five's
+  bank ledger, given to a maintainer who had not written it. Every hidden test passes (22 of 22, 50
+  of 50, 31 of 31), and `verify` ends clean on all three. The compressor runs in 0.88x Rust's time
+  and 0.61x C++'s over compressing and decompressing text and a binary (its decoder is faster than
+  Rust's straightforward one, its encoder 1.06x to 1.11x slower); with `word_bytes`, 0.82x and 0.57x.
+- The interpreter appended to text by copying it: `s = s + x` took quadratic time while the counts
+  said linear, so building 4 MB took 26 s and the JSON agent had to print line by line. Text and
+  bytes now grow in place when nothing else holds them; 32 MB takes 0.05 s.
+- `ws.word_bytes(n)` on `[i64]`: the first `n` bytes of the words, each little-endian, the reverse
+  of `word_at`. Binary output no longer needs one `[i64]` element per byte; the compressor's decoder
+  ran 1.2x to 1.4x as fast with it.
+- `golden check` runs every case of a program whose first golden is not approved yet, and writes what
+  each prints to out/golden: two agents approved cases they could not read first.
+- Every brace error in a string's text is reported in one run, and `"{}"` has the mechanical fix
+  `"{{}}"`; E0004's explanation names raw strings, which have no interpolation.
+- `xs.pop();` may drop the element it takes; an unused loop counter's rename to `_i` is a mechanical
+  fix; `allow mutants` may go before a `const`; `+` on arrays points at `concat`; an `else` after an
+  assignment says to bind a name.
+- `fmt` breaks a `let ... else` over 100 columns one argument per line, as any other statement.
+- `compare` says when a program it timed exited with an error, with the first line it wrote.
+- The record keeps a file's one usage or api finding as one finding while its numbers move, instead of
+  resolving it and opening another at every run.
+- Fixed: the explanations of 17 codes, and three other messages, had runs of spaces in the middle of
+  sentences, some since v0.15; a test now keeps them out of explanations. A CRLF file's E0110 no longer adds a note about import order.
+
 ## 0.53.0
 - What round five asked for and v0.52 left. `mutate` kills a mutant that only makes code slower or
   hungrier: when every run passes, a run that takes more than its approved usage (and than it took

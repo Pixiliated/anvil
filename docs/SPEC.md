@@ -104,7 +104,8 @@ enum variants one per line, each ending in `,`; one blank line between items (co
 puts each `requires` and `ensures` on its own indented line and `{` on the next. A match arm
 whose body is one simple statement stays on one line (`Empty => { return 0; }`) if it fits in
 100 columns. A statement longer than 100 columns whose value is an array, a call or a struct
-literal with two or more elements puts one element per line, each ending in `,`. Literals keep
+literal with two or more elements puts one element per line, each ending in `,`; so does the
+value of a `let ... else` whose first line would pass 100 columns, closing with `) else {`. Literals keep
 their spelling (`1_000`, `2.5e-3`); units lose their spaces (`f64[m/s]`). The names an `import`
 lists are in byte order, capitals first (`import shapes.{Shape, area};`). E0110 shows how its
 first differing line is laid out.
@@ -188,7 +189,8 @@ the program is checked, so it cannot overflow, divide by zero or depend on itsel
 of the name is that value, in any function, contract or test. `pub const` is imported like any other
 item. A constant that nothing reads is an error (E0340), and no local may take its name (E0202).
 A value that needs a call, or an array or a map, is a function that returns it. `anvil mutate`
-mutates constants as it does the literals in functions, against every run.
+mutates constants as it does the literals in functions, against every run; `allow mutants "why"`
+before a constant is the only allow it takes.
 
 ### Moves
 
@@ -503,7 +505,8 @@ let mid: [i64] = xs[1..3];   // a copy of elements 1 and 2
 - Indexing is bounds-checked: `xs[i]` with `i < 0` or `i >= len` panics with the index, the
   length and the location. `pop` on an empty array panics.
 - `push` and `pop` change the array in place, so they need a `var` (or a field or element of
-  one).
+  one). `xs.pop();` on its own drops the last element: `pop` is the one call whose value may go
+  unused.
 - `[]` needs an expected type from context (a typed `let`, a parameter, a field, a return).
 - **Slices** `xs[from..to]` copy elements `from` up to, not including, `to`. Both bounds are
   required; `from < 0`, `to > len` or `from > to` panics with the range, the length and the
@@ -600,6 +603,7 @@ UTF-8.
 | `b.hex()` | two lowercase hex digits per byte: `"00ff"` |
 | `b.to_array()` | each byte as an `i64` |
 | `b.word_at(i)` | the eight bytes from `i` as a little-endian `i64`; panics unless all eight are there |
+| `ws.word_bytes(n)` | on `[i64]`: the first `n` bytes of the words, each little-endian (`word_at` read back); panics unless `0 <= n <= 8 * ws.len()` |
 | `read_bytes(path)` | `Result[bytes, FileError]`: the whole file, any bytes; needs `uses fs` |
 | `write_bytes(path: p, data: d)` | like `write_file`; needs `uses fs` |
 
@@ -976,6 +980,9 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
 - Pick the top few by walking the table once rather than sorting everything.
 - Build output in one `str` with `s = s + ...`: interpolated numbers are written onto its end with no
   text of their own in between. Print it once.
+- Build binary output a word at a time: gather eight bytes into an `i64` and append
+  `words.word_bytes(n)`, rather than one `[i64]` element per byte through `bytes_of`. A Huffman
+  decoder that did so ran 1.2x to 1.4x as fast.
 - Measure with `anvil compare A.anv B.anv --release`, which charges CPU time on one core; a wall clock on a
   busy machine moves several times over. `anvil hot FILE --release` says where the time goes.
 
@@ -1265,8 +1272,8 @@ that nothing runs it.
 Some survivors change nothing a program can see, like `<` for `<=` in a `min`, where both pick
 the same value when the two are equal. Bit idioms make them too: in `x & (x - 1)` (drop the
 lowest set bit), `x - 2` drops the same bit when bit 0 is never set; `x - (x & -x)` says the same
-with nothing to spare. `allow mutants "reason"` before the function, or before one
-statement in it, excuses the survivors there (reported as `allowed`), and is stale, which also fails,
+with nothing to spare. `allow mutants "reason"` before the function, before one
+statement in it, or before a constant (tags compared only with each other), excuses the survivors there (reported as `allowed`), and is stale, which also fails,
 when none of those mutants survive. Mutation testing is not part of `verify`: it runs every test once per mutant.
 The standard library's modules, which ship in the binary, are measured by their own tests.
 

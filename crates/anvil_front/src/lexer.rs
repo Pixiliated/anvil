@@ -255,6 +255,31 @@ pub fn lex(text: &str) -> Result<Vec<Token>, Diagnostic> {
     lex_range(text, 0, text.len())
 }
 
+/// Lexes `text`, reporting every brace error in a string at once rather than one per run: each is
+/// blanked out (spaces of the same length, so later spans stay right) and lexing starts again.
+/// Stops at the first other error, which it reports after them.
+pub fn lex_all(text: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
+    let mut found = Vec::new();
+    let mut blanked = std::borrow::Cow::Borrowed(text);
+    loop {
+        match lex(&blanked) {
+            Ok(toks) if found.is_empty() => return Ok(toks),
+            Ok(_) => return Err(found),
+            Err(d) if d.code == "E0004" && found.len() < 100 => {
+                let (from, to) = (d.span.start, d.span.end);
+                let mut owned = blanked.into_owned();
+                owned.replace_range(from..to, &" ".repeat(to - from));
+                blanked = std::borrow::Cow::Owned(owned);
+                found.push(d);
+            }
+            Err(d) => {
+                found.push(d);
+                return Err(found);
+            }
+        }
+    }
+}
+
 /// Lexes text[start..end]; spans stay relative to the whole text. Used again for `{expr}` parts.
 pub(crate) fn lex_range(text: &str, start: usize, end: usize) -> Result<Vec<Token>, Diagnostic> {
     let bytes = text.as_bytes();
@@ -493,8 +518,11 @@ fn lex_string(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
                     }
                 }
                 if text[open + 1..j].trim().is_empty() {
-                    return Err(Diagnostic::new("E0004", Span::new(open, j + 1), "empty `{}` in a string")
-                        .note("put an expression inside, or write `{{}}` for literal braces", None));
+                    let span = Span::new(open, j + 1);
+                    let doubled = format!("{{{}}}", &text[open..j + 1]);
+                    return Err(Diagnostic::new("E0004", span, "empty `{}` in a string")
+                        .note("put an expression inside, or write `{{}}` for literal braces", None)
+                        .fix1(FixKind::Mechanical, "write the braces as literal ones", span, &doubled));
                 }
                 if !s.is_empty() {
                     parts.push(LexPart::Lit(std::mem::take(&mut s)));

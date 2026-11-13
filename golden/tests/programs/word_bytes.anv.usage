@@ -1,0 +1,2 @@
+main: 128 steps, 206 bytes, 0 copied
+test "word_bytes is the reverse of word_at": 62 steps, 51 bytes, 0 copied

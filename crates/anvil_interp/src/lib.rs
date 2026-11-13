@@ -20,8 +20,8 @@ pub enum Value {
     I64(i64),
     F64(f64),
     Bool(bool),
-    Str(Rc<str>),
-    Bytes(Rc<[u8]>),
+    Str(Rc<String>),
+    Bytes(Rc<Vec<u8>>),
     Struct(Fields),
     Array(Rc<Vec<Value>>),
     /// Variant index and that variant's fields.
@@ -327,7 +327,7 @@ pub struct Interp<'p, 'h> {
     started: std::time::Instant,
     random: Random,
     /// Files written in this run when writes are kept in memory, by `memory_file_key`.
-    written: HashMap<String, Rc<[u8]>>,
+    written: HashMap<String, Rc<Vec<u8>>>,
     /// Running a test, where `exit` is a failure.
     in_test: bool,
     depth: usize,
@@ -347,7 +347,7 @@ pub struct Interp<'p, 'h> {
     grown_limit: usize,
     /// Each text literal, made once, by the address of its text in the program; and the address of
     /// what was made, whose one extra reference here means nothing to a program.
-    literals: ByAddress<Rc<str>>,
+    literals: ByAddress<Rc<String>>,
     literal_texts: HashSet<usize, BuildHasherDefault<AddressHash>>,
     /// Frames of finished calls, to use again.
     frames: Vec<Vec<Value>>,
@@ -359,8 +359,8 @@ pub struct Interp<'p, 'h> {
 
 /// A text with room to grow (see `Interp::growable`).
 enum Grown {
-    Str(Weak<str>),
-    Bytes(Weak<[u8]>),
+    Str(Weak<String>),
+    Bytes(Weak<Vec<u8>>),
 }
 
 impl Grown {
@@ -381,25 +381,27 @@ fn text_of(v: &Value) -> (usize, usize, u64) {
     }
 }
 
-/// `a` with `parts` after it: str or bytes as `a` is.
-fn joined(a: &Value, parts: &[Value]) -> Value {
+/// `a` with `parts` after it: str or bytes as `a` is. Text no other value holds grows in place,
+/// so a run of appends takes linear time, as the native append does; shared text is copied first.
+fn joined(a: Value, parts: &[Value]) -> Value {
     match a {
         Value::Bytes(b) => {
-            let mut all = b.to_vec();
+            let mut all = Rc::try_unwrap(b).unwrap_or_else(|b| (*b).clone());
             for p in parts {
                 if let Value::Bytes(x) = p {
                     all.extend_from_slice(x);
                 }
             }
-            Value::Bytes(all.into())
+            Value::Bytes(Rc::new(all))
         }
-        old => {
-            let mut all = old.as_str().to_string();
+        Value::Str(s) => {
+            let mut all = Rc::try_unwrap(s).unwrap_or_else(|s| (*s).clone());
             for p in parts {
                 all.push_str(p.as_str());
             }
-            Value::Str(all.into())
+            Value::Str(Rc::new(all))
         }
+        other => unreachable!("appending to {other:?}"),
     }
 }
 
@@ -1275,6 +1277,7 @@ fn alloc_bytes(e: &Expr, v: &Value) -> u64 {
             | Builtin::ReadFile
             | Builtin::StrTrim
             | Builtin::BytesOf { .. }
+            | Builtin::ArrWordBytes { .. }
             | Builtin::ReadBytes
             | Builtin::BytesToStr
             | Builtin::BytesHex
@@ -1333,7 +1336,7 @@ impl<'p, 'h> Interp<'p, 'h> {
         if let Some(text) = self.literals.get(&at) {
             return Value::Str(text.clone());
         }
-        let text: Rc<str> = s.into();
+        let text: Rc<String> = s.to_owned().into();
         self.literal_texts.insert(Rc::as_ptr(&text) as *const u8 as usize);
         self.literals.insert(at, text.clone());
         Value::Str(text)
@@ -1551,9 +1554,9 @@ impl<'p, 'h> Interp<'p, 'h> {
     /// Counts appending `parts` to text `a` as the runtime does it, and gives the text: text
     /// that is the only reference and has room grows in place (its room doubling when it runs
     /// out); other text is copied into new room first, a copy at `site` when it was shared.
-    fn append(&mut self, a: &Value, parts: &[Value], site: &str) -> Value {
-        let (at, refs, mut len) = text_of(a);
-        let mut grown = refs == 1 && self.is_growable(a);
+    fn append(&mut self, a: Value, parts: &[Value], site: &str) -> Value {
+        let (at, refs, mut len) = text_of(&a);
+        let mut grown = refs == 1 && self.is_growable(&a);
         if !grown && refs - self.literal_texts.contains(&at) as usize > 1 {
             self.note_copy(site, len);
         }
@@ -1736,7 +1739,7 @@ impl<'p, 'h> Interp<'p, 'h> {
                     parts.push(self.eval(p, frame)?);
                 }
                 let old = std::mem::replace(&mut frame[*l], Value::Void);
-                frame[*l] = self.append(&old, &parts, site);
+                frame[*l] = self.append(old, &parts, site);
             }
             Stmt::Assign(l, path, e, _) => {
                 let v = self.eval(e, frame)?;
@@ -1938,8 +1941,10 @@ impl<'p, 'h> Interp<'p, 'h> {
                 let (f, t) = (f as usize, t as usize);
                 match v {
                     Value::Array(items) => Value::Array(Rc::new(items[f..t].to_vec())),
-                    Value::Bytes(b) => Value::Bytes(b[f..t].into()),
-                    Value::Str(s) if s.is_char_boundary(f) && s.is_char_boundary(t) => Value::Str(s[f..t].into()),
+                    Value::Bytes(b) => Value::Bytes(b[f..t].to_vec().into()),
+                    Value::Str(s) if s.is_char_boundary(f) && s.is_char_boundary(t) => {
+                        Value::Str(s[f..t].to_owned().into())
+                    }
                     _ => return panic(slice_char_message(f as i64, t as i64, site)),
                 }
             }
@@ -2030,7 +2035,7 @@ impl<'p, 'h> Interp<'p, 'h> {
             ExprKind::StrConcat(l, r, site) if concat_appends(e) => {
                 let a = self.eval(l, frame)?;
                 let b = self.eval(r, frame)?;
-                self.append(&a, &[b], site)
+                self.append(a, &[b], site)
             }
             ExprKind::StrConcat(l, r, _) => match (self.eval(l, frame)?, self.eval(r, frame)?) {
                 (Value::Bytes(a), Value::Bytes(b)) => Value::Bytes([&a[..], &b[..]].concat().into()),
@@ -2165,7 +2170,7 @@ impl<'p, 'h> Interp<'p, 'h> {
             }
             Builtin::RandomF64 => return Ok(Value::F64(self.random.unit_f64())),
             Builtin::Args => {
-                let all = self.host.args.iter().map(|a| Value::Str(a.as_str().into())).collect();
+                let all = self.host.args.iter().map(|a| Value::Str(a.clone().into())).collect();
                 return Ok(Value::Array(Rc::new(all)));
             }
             Builtin::ReadLine { message } => return self.read_line(message),
@@ -2192,7 +2197,7 @@ impl<'p, 'h> Interp<'p, 'h> {
             Builtin::ReadBytes => file_result(self.read_file(x.as_str()).map(Value::Bytes)),
             Builtin::WriteFile | Builtin::WriteBytes => {
                 let data = match self.eval(&args[1], frame)? {
-                    Value::Str(s) => s.as_bytes().into(),
+                    Value::Str(s) => s.as_bytes().to_vec().into(),
                     Value::Bytes(b) => b,
                     other => unreachable!("write {other:?}"),
                 };
@@ -2236,8 +2241,21 @@ impl<'p, 'h> Interp<'p, 'h> {
                 }
                 Value::Bytes(out.into())
             }
+            Builtin::ArrWordBytes { site } => {
+                let Value::Array(items) = &x else { unreachable!("word_bytes {x:?}") };
+                let n = self.int(&args[1], frame)?;
+                if n < 0 || n > 8 * items.len() as i64 {
+                    return panic(word_bytes_message(n, items.len() as i64, site));
+                }
+                let mut out = Vec::with_capacity(items.len() * 8);
+                for v in items.iter() {
+                    out.extend_from_slice(&v.as_i64().to_le_bytes());
+                }
+                out.truncate(n as usize);
+                Value::Bytes(out.into())
+            }
             Builtin::StrToBytes => {
-                let v = Value::Bytes(x.as_str().as_bytes().into());
+                let v = Value::Bytes(x.as_str().as_bytes().to_vec().into());
                 self.converted(&x, &v);
                 v
             }
@@ -2311,7 +2329,7 @@ impl<'p, 'h> Interp<'p, 'h> {
                 let Value::Bytes(bs) = x else { unreachable!() };
                 Value::Array(Rc::new(bs.iter().map(|b| Value::I64(*b as i64)).collect()))
             }
-            Builtin::StrTrim => Value::Str(trim_text(x.as_str()).into()),
+            Builtin::StrTrim => Value::Str(trim_text(x.as_str()).to_owned().into()),
             Builtin::StrParseI64 => option(parse_i64_text(x.as_str()).map(Value::I64)),
             Builtin::StrParseF64 => option(parse_f64_text(x.as_str()).map(Value::F64)),
             Builtin::RandomBelow { site } => {
@@ -2476,7 +2494,7 @@ impl<'p, 'h> Interp<'p, 'h> {
                 if sep.as_str().is_empty() {
                     return panic(message.clone());
                 }
-                let parts = x.as_str().split(sep.as_str()).map(|p| Value::Str(p.into())).collect();
+                let parts = x.as_str().split(sep.as_str()).map(|p| Value::Str(p.to_owned().into())).collect();
                 Value::Array(Rc::new(parts))
             }
         })
@@ -2505,7 +2523,7 @@ impl Interp<'_, '_> {
     }
 
     /// The file's bytes; read_file checks they are UTF-8.
-    fn read_file(&mut self, path: &str) -> Result<Rc<[u8]>, usize> {
+    fn read_file(&mut self, path: &str) -> Result<Rc<Vec<u8>>, usize> {
         // An empty path names no file, on every platform.
         if path.is_empty() {
             return Err(FILE_NOT_FOUND);
@@ -2553,7 +2571,7 @@ impl Interp<'_, '_> {
     }
 
     /// Ok of the bytes written.
-    fn write_file(&mut self, path: &str, data: Rc<[u8]>) -> Result<Value, usize> {
+    fn write_file(&mut self, path: &str, data: Rc<Vec<u8>>) -> Result<Value, usize> {
         if path.is_empty() {
             return Err(FILE_NOT_FOUND);
         }
@@ -2570,7 +2588,7 @@ impl Interp<'_, '_> {
             self.written.insert(memory_file_key(path), data);
             return Ok(Value::I64(n as i64));
         }
-        std::fs::write(&p, &data).map_err(file_error)?;
+        std::fs::write(&p, &data[..]).map_err(file_error)?;
         Ok(Value::I64(data.len() as i64))
     }
 }

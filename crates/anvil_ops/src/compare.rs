@@ -311,14 +311,14 @@ struct Runs<'a> {
 
 impl Runs<'_> {
     /// One run: its exit code and the seconds charged to it, and whether it stayed on the processor.
-    fn run(&self, name: &str, exe: &Path, stdout: Stdio) -> Result<(i32, f64, bool), String> {
+    fn run(&self, name: &str, exe: &Path, stdout: Stdio, stderr: Stdio) -> Result<(i32, f64, bool), String> {
         let mut command = Command::new(exe);
         command
             .args(&self.input.args)
             .current_dir(self.root)
             .stdin(std::fs::File::open(self.stdin).map_err(|e| format!("cannot open the input: {e}"))?)
             .stdout(stdout)
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .envs(self.input.env.iter().map(|(k, v)| (k, v)))
             .env("ANVIL_THREADS", "1");
         os::high_priority(&mut command);
@@ -435,13 +435,18 @@ pub fn compare(
         // The first run of each is not timed: it reads what files need reading, and shows what each prints.
         let mut printed = Vec::new();
         let mut exits = Vec::new();
+        let mut complaints = Vec::new();
         let mut pinned = true;
         for (i, (exe, name)) in exes.iter().zip([a, b]).enumerate() {
             let path = scratch.join(format!("stdout{i}"));
             let file = std::fs::File::create(&path).map_err(|e| format!("cannot write the output: {e}"))?;
-            let (code, _, stayed) = runs.run(name, exe, Stdio::from(file))?;
+            let err_path = scratch.join(format!("stderr{i}"));
+            let err = std::fs::File::create(&err_path).map_err(|e| format!("cannot write the output: {e}"))?;
+            let (code, _, stayed) = runs.run(name, exe, Stdio::from(file), Stdio::from(err))?;
             pinned &= stayed;
             exits.push(code);
+            let said = std::fs::read(&err_path).unwrap_or_default();
+            complaints.push(String::from_utf8_lossy(&said).lines().next().unwrap_or("").trim().to_string());
             printed.push(std::fs::read(&path).map_err(|e| format!("cannot read the output: {e}"))?);
         }
         let mut seconds = [Vec::new(), Vec::new()];
@@ -449,7 +454,7 @@ pub fn compare(
             // Each goes first as often as the other, as the machine warms and cools between them.
             for i in [round % 2, 1 - round % 2] {
                 let name = [a, b][i];
-                let (code, time, stayed) = runs.run(name, &exes[i], Stdio::null())?;
+                let (code, time, stayed) = runs.run(name, &exes[i], Stdio::null(), Stdio::null())?;
                 pinned &= stayed;
                 if code != exits[i] {
                     return Err(format!("{name} exited {} and then {code}: its runs differ", exits[i]));
@@ -457,10 +462,10 @@ pub fn compare(
                 seconds[i].push(time);
             }
         }
-        Ok::<_, String>((seconds, exits, printed[0] == printed[1], pinned, place))
+        Ok::<_, String>((seconds, exits, printed[0] == printed[1], pinned, place, complaints))
     })();
     let _ = std::fs::remove_dir_all(&scratch);
-    let (seconds, exits, same_output, pinned, place) = match result {
+    let (seconds, exits, same_output, pinned, place, complaints) = match result {
         Ok(v) => v,
         Err(e) => return Report::failed(json!({ "ok": false, "error": e }), format!("error: {e}\n"), EXIT_FAILED),
     };
@@ -484,6 +489,13 @@ pub fn compare(
         "other_thread_idle": idle,
     });
     let mut text = String::new();
+    // A run that fails is rarely what was meant to be timed: say so before the times.
+    for (i, file) in [a, b].iter().enumerate() {
+        if exits[i] != 0 {
+            let said = if complaints[i].is_empty() { String::new() } else { format!(": {}", complaints[i]) };
+            text.push_str(&format!("{file} exited {}{said}\n", exits[i]));
+        }
+    }
     for s in [&v["a"], &v["b"]] {
         text.push_str(&format!(
             "{}: {:.3} s at best, {:.3} s typically\n",

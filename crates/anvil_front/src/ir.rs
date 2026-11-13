@@ -503,6 +503,11 @@ pub enum Builtin {
     BytesOf {
         site: String,
     },
+    /// `ws.word_bytes(n)`: the first `n` bytes of the words of an `[i64]`, each word little-endian;
+    /// panics naming `site` (`word_bytes_message`) unless 0 <= n <= 8 * len.
+    ArrWordBytes {
+        site: String,
+    },
     /// The whole file: Result[bytes, FileError]. Args: the path.
     ReadBytes,
     /// Like WriteFile, with bytes. Args: the path and the data.
@@ -921,6 +926,9 @@ pub fn find_from_message(at: i64, len: i64, site: &str) -> String {
 }
 pub fn word_at_message(at: i64, len: i64, site: &str) -> String {
     format!("word at {at} out of bounds for length {len} at {site}")
+}
+pub fn word_bytes_message(n: i64, words: i64, site: &str) -> String {
+    format!("word_bytes of {n} bytes out of bounds for {words} words at {site}")
 }
 pub fn split_message(site: &str) -> String {
     format!("split with an empty separator at {site}")

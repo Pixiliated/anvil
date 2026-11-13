@@ -1,0 +1,44 @@
+// Bytes written a word at a time: bits gathered into an i64 go out as eight bytes at once, the
+// reverse of reading them with `word_at`.
+
+// The bytes of `text` packed into words, eight to a word, the first byte lowest.
+fn packed(text: bytes) -> [i64] {
+    var words: [i64] = [];
+    var word: i64 = 0;
+    for i in 0..text.len() {
+        word = word | text[i] << 8 * (i % 8);
+        if i % 8 == 7 {
+            words.push(word);
+            word = 0;
+        }
+    }
+    if text.len() % 8 != 0 {
+        words.push(word);
+    }
+    return words;
+}
+
+fn main() uses io {
+    let text: bytes = "words go out eight bytes at a time".to_bytes();
+    let words: [i64] = packed(text);
+    let back: bytes = words.word_bytes(text.len());
+    print(back == text);
+    let shown: str = back.to_str() else {
+        return;
+    };
+    print(shown);
+    print("{words.len()} words, {back.len()} bytes");
+    print([0x0102030405060708, -1].word_bytes(11).hex());
+    print([7].word_bytes(0).len());
+    var stack: [i64] = [1, 2, 3];
+    stack.pop();
+    print(stack.len());
+}
+
+test "word_bytes is the reverse of word_at" {
+    let text: bytes = "0123456789abcdef".to_bytes();
+    let words: [i64] = packed(text);
+    assert(words.word_bytes(16) == text);
+    assert(words.word_bytes(16).word_at(8) == words[1]);
+    assert(words.word_bytes(3) == "012".to_bytes());
+}

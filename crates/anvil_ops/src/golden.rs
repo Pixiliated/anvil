@@ -587,7 +587,7 @@ pub fn check_file(
             }
             done.status = "missing";
             done.detail = Some(format!(
-                "{} case(s) have no approved output: {}; what each prints now is in out/golden/{file}.<case>.out;                  check it, then `anvil golden approve {file}`",
+                "{} case(s) have no approved output: {}; what each prints now is in out/golden/{file}.<case>.out; check it, then `anvil golden approve {file}`",
                 unapproved.len(),
                 shown.join(", ")
             ));
@@ -597,6 +597,21 @@ pub fn check_file(
         let name = name.as_str();
         let mut c = check_golden(project, &file, name, program.clone(), native_too, release, max_steps);
         let Some(case) = case_of(name, &file) else {
+            if c.status == "missing" && !unapproved.is_empty() {
+                // Approving the file approves its cases too, so each is shown before that.
+                for case in &unapproved {
+                    let _ = preview(project, &format!("{file}.{case}"), program.clone(), max_steps);
+                }
+                let shown: Vec<String> = unapproved.iter().map(|c| format!("`{c}`")).collect();
+                let detail = c.detail.take().unwrap_or_default();
+                let (head, _) = detail.split_once("; check what it prints").unwrap_or((&detail, ""));
+                c.detail = Some(format!(
+                    "{head}; nor have its {} case(s) {}, whose outputs are in out/golden/{file}.<case>.out; check what \
+                     each prints, then `anvil golden approve {file}`",
+                    unapproved.len(),
+                    shown.join(", ")
+                ));
+            }
             if c.failed() {
                 return c;
             }
