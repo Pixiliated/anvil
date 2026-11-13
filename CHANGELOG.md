@@ -3,6 +3,22 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.55.0
+- What round six asked for and v0.54 left. A golden shows each file the run wrote, kept in memory,
+  as `wrote: PATH (N bytes, fnv HASH)`, on all three backends: the compressor's goldens said only
+  `exit: 0`, and a mutant that changed only the bytes written survived them. Three of the
+  repository's programs write files; their goldens gained the line.
+- `anvil usage` says where a run's counts moved, by function (`where: arity +63`), from what the
+  record kept when the usage was last approved or matched: the ledger maintainer counted nine steps
+  by hand. A run gone and a new one with the same counts are told as a rename.
+- `fmt` puts a long signature one parameter per line, closing with `) -> T {`.
+- A place indexed by a local plus or minus a literal is the same element each time a statement
+  names it: `frames[d - 1].seen = add(frames[d - 1].seen, x)` moves the field instead of copying it
+  (159,200 bytes copied by the test program before, none now).
+- `list` names each program's golden cases; `profile` names only the program's own functions as not
+  run; a local named like a function says why the name is taken and how to rename it.
+- The record moves a file of the old schema forward in place.
+
 ## 0.54.0
 - Fresh agents tried v0.53 on three tasks from the specification alone: a Huffman compressor timed
   against Rust and C++, a strict JSON checker and query tool, and new operations for round five's

@@ -860,6 +860,22 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M54 (v0.55)
+
+- **A golden shows a hash of what a run wrote, not the bytes.** Programs write binary files and files
+  of megabytes; a line per file with its length and FNV-1a hash is enough to fail on any change and
+  stays readable. The executable lists its files at exit, into a file `ANVIL_FS_LIST` names, so its
+  stderr stays the program's.
+- **Where usage went lives in the record, not in the golden.** The `.usage` golden stays one line per
+  run, checked in and read by people. Each function's share is kept beside it in the record whenever
+  the counts are approved or found as approved, so a project gains it on its next `verify`; a fresh
+  clone has none until then, and a change is reported without it.
+- **A record's schema moves forward when it only grows.** Version 2 adds a table; a version 1 record
+  gets it in place. A change that drops or reshapes data still asks for an export.
+- **`d - 1` names one element in a statement.** Nothing changes a local while one statement is
+  evaluated, so a local plus or minus a literal is as fixed as the local itself. Other expressions
+  (`d * 2`, a call) stay unknown.
+
 ## M53 (v0.54)
 
 - **Text values are growable strings.** The interpreter held text as `Rc<str>`, which cannot grow, so

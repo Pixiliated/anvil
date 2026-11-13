@@ -1085,6 +1085,12 @@ fn float_syntax(b: &[u8]) -> bool {
 
 /// The key under which a run that keeps writes in memory stores a file: the path as written,
 /// with `\` read as `/`. Mirrors fs_key in the C runtime.
+/// The FNV-1a hash of a file's bytes, as goldens show what a program wrote. Mirrors fnv64 in the
+/// C runtime.
+pub fn fnv64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
 pub fn memory_file_key(path: &str) -> String {
     path.replace('\\', "/")
 }

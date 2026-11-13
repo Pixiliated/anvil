@@ -17,6 +17,35 @@ pub(crate) struct Usage {
     /// `main`, or `test "name"`.
     pub run: String,
     pub counts: [u64; 3],
+    /// Where they went: each function's own counts, and a test's own body; empty when read from
+    /// the approved file, which keeps only the totals.
+    pub parts: Vec<(String, [u64; 3])>,
+}
+
+/// The part of a test run that is the test's own body.
+const TEST_BODY: &str = "the test's own body";
+
+/// Each function's own counts in `funcs` (indexed by FuncId), where any, and what is left of
+/// `total` as `rest` when that is something.
+fn parts_of(names: &[String], funcs: &[(usize, [u64; 3])], total: [u64; 3], rest: &str) -> Vec<(String, [u64; 3])> {
+    let mut out: Vec<(String, [u64; 3])> =
+        funcs.iter().map(|(id, c)| (names.get(*id).cloned().unwrap_or_else(|| format!("#{id}")), *c)).collect();
+    let left: [u64; 3] = std::array::from_fn(|k| total[k].saturating_sub(out.iter().map(|(_, c)| c[k]).sum::<u64>()));
+    if left != [0; 3] {
+        out.push((rest.to_string(), left));
+    }
+    out
+}
+
+fn golden_parts(names: &[String], c: &Counts) -> Vec<(String, [u64; 3])> {
+    let funcs: Vec<(usize, [u64; 3])> = c
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(id, f)| (id, [f.self_steps, f.self_bytes, f.self_copied]))
+        .filter(|(_, n)| *n != [0; 3])
+        .collect();
+    parts_of(names, &funcs, [c.steps, c.bytes, c.copied], "outside any function")
 }
 
 /// What `Usage::counts` holds, in order.
@@ -39,7 +68,7 @@ impl Usage {
             }
             *c = n.parse().ok()?;
         }
-        parts.next().is_none().then(|| Usage { run: run.to_string(), counts })
+        parts.next().is_none().then(|| Usage { run: run.to_string(), counts, parts: Vec::new() })
     }
 }
 
@@ -51,15 +80,27 @@ pub(crate) struct Measured {
 }
 
 /// The runs measured from a file's tests and its golden run. `golden` is the golden check's
-/// status and counts.
-pub(crate) fn measured(tests: &[Ran], golden: (&str, Option<&Counts>, &[(String, Counts)])) -> Measured {
+/// status and counts; `names` the program's functions, by FuncId.
+pub(crate) fn measured(
+    tests: &[Ran],
+    golden: (&str, Option<&Counts>, &[(String, Counts)]),
+    names: &[String],
+) -> Measured {
     let mut runs = Vec::new();
     let mut skipped = Vec::new();
     match golden {
         ("ok", Some(c), cases) => {
-            runs.push(Usage { run: "main".into(), counts: [c.steps, c.bytes, c.copied] });
+            runs.push(Usage {
+                run: "main".into(),
+                counts: [c.steps, c.bytes, c.copied],
+                parts: golden_parts(names, c),
+            });
             for (case, c) in cases {
-                runs.push(Usage { run: format!("main `{case}`"), counts: [c.steps, c.bytes, c.copied] });
+                runs.push(Usage {
+                    run: format!("main `{case}`"),
+                    counts: [c.steps, c.bytes, c.copied],
+                    parts: golden_parts(names, c),
+                });
             }
         }
         ("no_main", ..) => {}
@@ -68,7 +109,7 @@ pub(crate) fn measured(tests: &[Ran], golden: (&str, Option<&Counts>, &[(String,
     for t in tests {
         let run = format!("test \"{}\"", t.name);
         match &t.failure {
-            None => runs.push(Usage { run, counts: t.usage }),
+            None => runs.push(Usage { run, counts: t.usage, parts: parts_of(names, &t.parts, t.usage, TEST_BODY) }),
             Some(_) => skipped.push((run, "it fails".into())),
         }
     }
@@ -77,7 +118,7 @@ pub(crate) fn measured(tests: &[Ran], golden: (&str, Option<&Counts>, &[(String,
 
 /// One difference from the approved usage.
 pub(crate) struct Change {
-    /// `more`, `less`, `new` or `gone`.
+    /// `more`, `less`, `new`, `gone` or `renamed`.
     pub kind: &'static str,
     pub text: String,
     /// The run it is of.
@@ -85,6 +126,11 @@ pub(crate) struct Change {
     /// For `more`, how much it grew, in millionths of what was approved, so the biggest change
     /// of many can be named; 0 otherwise.
     pub grew: u64,
+    /// For `more` and `less`, which count (an index into UNITS).
+    pub unit: Option<usize>,
+    /// Where it changed, by part, when the approved run's parts were kept (`usage approve` keeps
+    /// them in the record): the biggest moves first.
+    pub moved: Vec<(String, i64)>,
 }
 
 impl Change {
@@ -103,10 +149,12 @@ fn changes(approved: &[Usage], now: &Measured) -> Vec<Change> {
                 text: format!("{} is not approved yet", u.line()),
                 run: u.run.clone(),
                 grew: 0,
+                unit: None,
+                moved: Vec::new(),
             });
             continue;
         };
-        for ((old, new), unit) in a.counts.iter().zip(&u.counts).zip(UNITS) {
+        for (k, ((old, new), unit)) in a.counts.iter().zip(&u.counts).zip(UNITS).enumerate() {
             if old == new {
                 continue;
             }
@@ -122,18 +170,42 @@ fn changes(approved: &[Usage], now: &Measured) -> Vec<Change> {
                 text: format!("{}: {old} -> {new} {unit} ({sign}{d}{pct})", u.run),
                 run: u.run.clone(),
                 grew,
+                unit: Some(k),
+                moved: Vec::new(),
             });
         }
     }
     for a in approved {
         let measured = now.runs.iter().any(|u| u.run == a.run);
         let skipped = now.skipped.iter().any(|(r, _)| *r == a.run);
+        // A run gone and a new one with the same counts is one renamed (a test retitled, or
+        // examples numbered anew): said as that, not as one lost and one added.
+        let renamed = (!measured && !skipped)
+            .then(|| {
+                out.iter()
+                    .position(|c| c.kind == "new" && now.runs.iter().any(|u| u.run == c.run && u.counts == a.counts))
+            })
+            .flatten();
+        if let Some(i) = renamed {
+            let to = out[i].run.clone();
+            out[i] = Change {
+                kind: "renamed",
+                text: format!("{} is now {to}, with the same counts", a.run),
+                run: to,
+                grew: 0,
+                unit: None,
+                moved: Vec::new(),
+            };
+            continue;
+        }
         if !measured && !skipped {
             out.push(Change {
                 kind: "gone",
                 text: format!("{}: approved, but it no longer runs", a.run),
                 run: a.run.clone(),
                 grew: 0,
+                unit: None,
+                moved: Vec::new(),
             });
         }
     }
@@ -207,7 +279,14 @@ impl Checked {
             .collect();
         let skipped: Vec<Value> =
             self.measured.skipped.iter().map(|(r, why)| json!({ "run": r, "why": why })).collect();
-        let changes: Vec<Value> = self.changes.iter().map(|c| json!({ "kind": c.kind, "text": c.text })).collect();
+        let changes: Vec<Value> = self
+            .changes
+            .iter()
+            .map(|c| {
+                let moved: Vec<Value> = c.moved.iter().map(|(p, d)| json!({ "part": p, "by": d })).collect();
+                json!({ "kind": c.kind, "text": c.text, "where": moved })
+            })
+            .collect();
         json!({ "file": self.file, "status": self.status, "runs": runs, "skipped": skipped, "changes": changes })
     }
 
@@ -269,8 +348,9 @@ pub(crate) fn measure(project: &Project, file: &str, max_steps: Option<u64>) -> 
         let mut rec = anvil_interp::Recorder::new(&p2);
         crate::testing::run_all(&p2, crate::PROPERTY_CASES, 0, max_steps, Some(&mut rec), &mut ffi, &root)
     });
+    let names: Vec<String> = program.funcs.iter().map(|f| f.name.clone()).collect();
     let g = golden::check_file(project, &src, program, false, false, max_steps);
-    Ok(measured(&tests, (g.status, g.counts.as_ref(), &g.cases)))
+    Ok(measured(&tests, (g.status, g.counts.as_ref(), &g.cases), &names))
 }
 
 fn files(root: &Path, file: Option<&str>) -> Result<(Project, Vec<String>), Report> {
@@ -296,9 +376,47 @@ fn show(c: &Checked, text: &mut String, all: bool) {
             _ => "",
         };
         text.push_str(&format!("  {}{note}\n", ch.text));
+        if !ch.moved.is_empty() {
+            let shown: Vec<String> = ch.moved.iter().take(4).map(|(p, d)| format!("{p} {d:+}")).collect();
+            let more = if ch.moved.len() > 4 { format!(" and {} more", ch.moved.len() - 4) } else { String::new() };
+            text.push_str(&format!("    where: {}{more}\n", shown.join(", ")));
+        }
     }
     if c.status == "missing" {
         text.push_str(&format!("  no approved usage; check these, then `anvil usage approve {}`\n", c.file));
+    }
+}
+
+/// Keeps where each run of `c` spent its counts, as approved: `c` matches its approved usage, or
+/// is about to be approved. A later change then says which functions moved.
+pub(crate) fn keep_parts(project: &Project, c: &Checked) -> Result<(), String> {
+    let parts: Vec<(String, anvil_record::Parts)> =
+        c.measured.runs.iter().map(|u| (u.run.clone(), u.parts.clone())).collect();
+    anvil_record::Record::open(&project.root).and_then(|mut r| r.set_usage_parts(&c.file, &parts))
+}
+
+/// Fills in where each change of `c` happened, from the parts its approved run kept in the record.
+fn locate(c: &mut Checked, record: &anvil_record::Record) {
+    for ch in &mut c.changes {
+        let Some(k) = ch.unit else { continue };
+        let Ok(was) = record.usage_parts(&c.file, &ch.run) else { continue };
+        if was.is_empty() {
+            continue;
+        }
+        let Some(now) = c.measured.runs.iter().find(|u| u.run == ch.run) else { continue };
+        let mut moved: Vec<(String, i64)> = Vec::new();
+        for (part, n) in &now.parts {
+            let before = was.iter().find(|(p, _)| p == part).map_or(0, |(_, w)| w[k]);
+            moved.push((part.clone(), n[k] as i64 - before as i64));
+        }
+        for (part, w) in &was {
+            if !now.parts.iter().any(|(p, _)| p == part) {
+                moved.push((part.clone(), -(w[k] as i64)));
+            }
+        }
+        moved.retain(|(_, d)| *d != 0);
+        moved.sort_by_key(|(p, d)| (std::cmp::Reverse(d.unsigned_abs()), p.clone()));
+        ch.moved = moved;
     }
 }
 
@@ -310,11 +428,24 @@ pub fn usage(root: &Path, file: Option<&str>, max_steps: Option<u64>) -> Report 
     };
     let mut results = Vec::new();
     let mut text = String::new();
+    // Where approved runs' counts went is read from the record, when there is one.
+    let record = project
+        .root
+        .join(anvil_record::FILE)
+        .is_file()
+        .then(|| anvil_record::Record::open(&project.root).ok())
+        .flatten();
     for f in &files {
-        let c = match measure(&project, f, max_steps).and_then(|m| check(&project, f, m)) {
+        let mut c = match measure(&project, f, max_steps).and_then(|m| check(&project, f, m)) {
             Ok(c) => c,
             Err(e) => return Report::usage(e),
         };
+        if let Some(r) = &record {
+            locate(&mut c, r);
+        }
+        if c.status == "ok" && record.is_some() {
+            let _ = keep_parts(&project, &c);
+        }
         if c.status == "none" && file.is_none() {
             continue;
         }
@@ -357,6 +488,11 @@ pub fn usage_approve(root: &Path, file: Option<&str>, max_steps: Option<u64>) ->
             continue;
         }
         let p = path(&project, f);
+        if c.status != "none" {
+            if let Err(e) = keep_parts(&project, &c) {
+                text.push_str(&format!("could not keep where {f}'s counts went: {e}\n"));
+            }
+        }
         let what = match (c.status, c.measured.runs.is_empty()) {
             ("none", _) if file.is_some() => {
                 return Report::usage(format!("{f} has no tests and no golden-checked main, so no usage to approve"))

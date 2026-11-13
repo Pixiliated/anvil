@@ -434,6 +434,8 @@ pub struct Recorder {
     pub lines: Vec<[u64; 2]>,
     line: Option<usize>,
     line_from: [u64; 2],
+    /// The files the run wrote, when writes are kept in memory, by `memory_file_key`.
+    pub written: BTreeMap<String, Rc<Vec<u8>>>,
 }
 
 /// The copies made at one site.
@@ -531,6 +533,7 @@ impl Recorder {
             lines: vec![[0; 2]; program.lines.len()],
             line: None,
             line_from: [0; 2],
+            written: BTreeMap::new(),
         }
     }
 
@@ -1502,6 +1505,7 @@ impl<'p, 'h> Interp<'p, 'h> {
             r.steps = self.taken;
             r.bytes = self.allocated;
             r.copied = self.copied;
+            r.written = self.written.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             for (t, n) in r.totals.iter_mut().zip([self.taken, self.allocated, self.copied]) {
                 *t += n;
             }

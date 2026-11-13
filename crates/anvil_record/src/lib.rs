@@ -13,9 +13,21 @@ use std::path::{Path, PathBuf};
 pub mod roadmap;
 
 pub const FILE: &str = "anvil_record.db";
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 pub const MILESTONE_STATUSES: [&str; 4] = ["open", "active", "done", "dropped"];
 pub const KINDS: [&str; 4] = ["milestones", "decisions", "findings", "runs"];
+
+/// What version 2 added: where the steps, bytes and copies of each approved run went, by function.
+const USAGE_PARTS: &str = r#"
+CREATE TABLE usage_parts (
+    file   TEXT NOT NULL,
+    run    TEXT NOT NULL,
+    part   TEXT NOT NULL,
+    steps  INTEGER NOT NULL,
+    bytes  INTEGER NOT NULL,
+    copied INTEGER NOT NULL
+);
+"#;
 
 const SCHEMA: &str = r#"
 CREATE TABLE milestones (
@@ -74,6 +86,10 @@ pub struct SyncReport {
     pub still_open: usize,
 }
 
+/// Where a run's counts went: each part (a function, or a test's own body) and its steps, bytes and
+/// copied bytes.
+pub type Parts = Vec<(String, [u64; 3])>;
+
 pub struct Record {
     conn: Connection,
     path: PathBuf,
@@ -87,9 +103,16 @@ impl Record {
         let conn = sql(Connection::open(&path))?;
         if fresh {
             sql(conn.execute_batch(SCHEMA))?;
+            sql(conn.execute_batch(USAGE_PARTS))?;
             sql(conn.pragma_update(None, "user_version", SCHEMA_VERSION))?;
         } else {
-            let v: i64 = sql(conn.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
+            let mut v: i64 = sql(conn.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
+            if v == 1 {
+                // Version 2 only adds a table: a record from before is moved forward in place.
+                sql(conn.execute_batch(USAGE_PARTS))?;
+                sql(conn.pragma_update(None, "user_version", 2))?;
+                v = 2;
+            }
             if v != SCHEMA_VERSION {
                 return Err(format!(
                     "{} has schema version {v}, this anvil reads version {SCHEMA_VERSION}; export it with an older \
@@ -247,6 +270,35 @@ impl Record {
         }
         sql(tx.commit())?;
         Ok(report)
+    }
+
+    /// Replaces where the approved usage of `file`'s runs went: for each run, its parts (a function,
+    /// or the test's own body) and their steps, bytes and copied bytes.
+    pub fn set_usage_parts(&mut self, file: &str, runs: &[(String, Parts)]) -> R<()> {
+        let tx = sql(self.conn.transaction())?;
+        sql(tx.execute("DELETE FROM usage_parts WHERE file = ?1", params![file]))?;
+        for (run, parts) in runs {
+            for (part, [s, b, c]) in parts {
+                sql(tx.execute(
+                    "INSERT INTO usage_parts (file, run, part, steps, bytes, copied) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![file, run, part, *s as i64, *b as i64, *c as i64],
+                ))?;
+            }
+        }
+        sql(tx.commit())
+    }
+
+    /// Where the approved usage of one of `file`'s runs went, as `set_usage_parts` stored it.
+    pub fn usage_parts(&self, file: &str, run: &str) -> R<Parts> {
+        let mut st =
+            sql(self.conn.prepare("SELECT part, steps, bytes, copied FROM usage_parts WHERE file = ?1 AND run = ?2"))?;
+        let rows = sql(st.query_map(params![file, run], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                [r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64, r.get::<_, i64>(3)? as u64],
+            ))
+        }))?;
+        sql(rows.collect())
     }
 
     pub fn findings(&self, open_only: bool) -> R<Vec<Value>> {
@@ -436,6 +488,25 @@ mod tests {
         assert!(r.query(Some("decisions"), true).is_err());
         assert!(r.query(Some("notes"), false).unwrap_err().contains("milestones, decisions"));
         assert!(r.set_status("M9", "done", "t").unwrap_err().contains("import the roadmap"));
+        drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_record_of_version_one_is_moved_forward_and_keeps_usage_parts() {
+        let dir = std::env::temp_dir().join(format!("anvil_record_v1_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join(FILE));
+        {
+            let conn = Connection::open(dir.join(FILE)).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        }
+        let mut r = Record::open(&dir).unwrap();
+        r.set_usage_parts("a.anv", &[("main".into(), vec![("f".into(), [3, 2, 1])])]).unwrap();
+        assert_eq!(r.usage_parts("a.anv", "main").unwrap(), vec![("f".to_string(), [3, 2, 1])]);
+        r.set_usage_parts("a.anv", &[("main".into(), Vec::new())]).unwrap();
+        assert!(r.usage_parts("a.anv", "main").unwrap().is_empty(), "approving again replaces them");
         drop(r);
         let _ = std::fs::remove_dir_all(&dir);
     }

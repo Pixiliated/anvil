@@ -385,7 +385,20 @@ impl Printer<'_> {
             None => String::new(),
         };
         let sample = if f.sample.is_some() { "sample " } else { "" };
-        let head = format!("{}{sample}{external}{}", vis(f.public), self.signature(f));
+        let lead = format!("{}{sample}{external}", vis(f.public));
+        let (open, params, close) = self.signature_parts(f);
+        let mut head = format!("{lead}{open}{}{close}", params.join(", "));
+        // Over WIDTH, a signature of two or more parameters takes one per line, as a call does.
+        let end = if f.external.is_some() { 1 } else { 2 };
+        if self.depth * INDENT.len() + head.len() + end > WIDTH && params.len() > 1 {
+            self.line(&format!("{lead}{open}"));
+            self.depth += 1;
+            for p in &params {
+                self.line(&format!("{p},"));
+            }
+            self.depth -= 1;
+            head = close;
+        }
         if f.external.is_some() {
             self.line(&format!("{head};"));
             return;
@@ -418,6 +431,13 @@ impl Printer<'_> {
 
     /// `fn name[T](params) -> R uses ... noalloc`; a method's `fn Type[T].name[U](self, ...)`.
     fn signature(&self, f: &FnDecl) -> String {
+        let (open, params, close) = self.signature_parts(f);
+        format!("{open}{}{close}", params.join(", "))
+    }
+
+    /// A signature as what opens its parameters (`fn name[T](`), each parameter, and what closes
+    /// them (`) -> R uses ... noalloc`).
+    fn signature_parts(&self, f: &FnDecl) -> (String, Vec<String>, String) {
         let params: Vec<String> = f
             .params
             .iter()
@@ -435,15 +455,16 @@ impl Printer<'_> {
             }
             None => (String::new(), &f.type_params[..]),
         };
-        let mut head = format!("fn {owner}{}{}({})", f.name.name, type_params(own_params), params.join(", "));
+        let open = format!("fn {owner}{}{}(", f.name.name, type_params(own_params));
+        let mut close = ")".to_string();
         if let Some(r) = &f.ret {
-            head.push_str(&format!(" -> {}", self.ret_ty(r)));
+            close.push_str(&format!(" -> {}", self.ret_ty(r)));
         }
-        head.push_str(&uses(&f.uses));
+        close.push_str(&uses(&f.uses));
         if f.noalloc.is_some() {
-            head.push_str(" noalloc");
+            close.push_str(" noalloc");
         }
-        head
+        (open, params, close)
     }
 
     /// `head {`, the statements, `}` + `tail`; an empty block without comments is `head {}`.

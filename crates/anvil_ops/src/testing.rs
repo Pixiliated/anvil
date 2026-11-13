@@ -40,6 +40,8 @@ pub(crate) struct Ran {
     /// Steps, bytes allocated and bytes copied, over all of its runs (counted when a recorder
     /// was given).
     pub usage: [u64; 3],
+    /// Of those, each function's own (callees excluded), by FuncId, where any.
+    pub parts: Vec<(usize, [u64; 3])>,
 }
 
 /// Runs every test of `program` in the interpreter: plain tests once, property tests on `cases`
@@ -84,8 +86,13 @@ pub(crate) fn run_one(
             case: None,
             shrinks: 0,
             usage: [0; 3],
+            parts: Vec::new(),
         };
         let before = rec.as_ref().map_or([0; 3], |r| r.totals);
+        let own = |r: &anvil_interp::Recorder| -> Vec<[u64; 3]> {
+            r.funcs.iter().map(|f| [f.self_steps, f.self_bytes, f.self_copied]).collect()
+        };
+        let funcs_before = rec.as_ref().map_or(Vec::new(), |r| own(r));
         if t.inputs.is_empty() {
             let mut buf = Vec::new();
             let mut err = Vec::new();
@@ -123,6 +130,12 @@ pub(crate) fn run_one(
         }
         if let Some(r) = &rec {
             ran.usage = std::array::from_fn(|k| r.totals[k] - before[k]);
+            for (id, (now, was)) in own(r).iter().zip(&funcs_before).enumerate() {
+                let d: [u64; 3] = std::array::from_fn(|k| now[k] - was[k]);
+                if d != [0; 3] {
+                    ran.parts.push((id, d));
+                }
+            }
         }
         ran
     }

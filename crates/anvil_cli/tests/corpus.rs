@@ -310,6 +310,14 @@ fn explanations_have_no_runs_of_spaces() {
 }
 
 #[test]
+fn every_program_keeps_its_approved_usage() {
+    // The compiler's own changes show here first: a move lost, a count that grew.
+    let out = anvil(&["usage"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+}
+
+#[test]
 fn every_error_code_has_a_test() {
     let out = anvil(&["explain", "--json"]);
     let all: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -3889,4 +3897,113 @@ fn small_messages_from_round_six() {
     let v = p.json(&["check", "src/crlf.anv"]);
     let all = v.to_string();
     assert!(all.contains("CRLF") && !all.contains("byte order"), "{all}");
+}
+
+#[test]
+fn goldens_show_the_files_a_program_writes() {
+    let p = hello_project("golden_files");
+    p.write(
+        "src/save.anv",
+        r#"// Writes a small report of its argument count.
+pub fn report(n: i64) -> str {
+    return "{n} argument(s)\n";
+}
+
+fn main() -> i64 uses io, fs {
+    let n: i64 = args().len();
+    let _written: i64 = write_file(path: "out/report.txt", text: report(n)) else {
+        return 2;
+    };
+    return 0;
+}
+
+test "report" {
+    assert(report(1).len() > 0);
+}
+"#,
+    );
+    std::fs::create_dir_all(p.0.join("out")).unwrap();
+    assert!(p.anvil(&["golden", "approve", "src/save.anv"]).status.success());
+    let approved = std::fs::read_to_string(p.0.join("golden/src/save.anv.out")).unwrap();
+    assert!(approved.contains("wrote: out/report.txt (14 bytes, fnv "), "{approved}");
+    assert!(!p.0.join("out/report.txt").exists(), "a golden run never writes the disk");
+    let v = p.json(&["golden", "check", "src/save.anv", "--native"]);
+    assert_eq!(v["ok"], true, "{v}");
+    // A mutant that changes only what is written is killed by the golden.
+    let v = p.json(&["mutate", "src/save.anv", "--only", "report"]);
+    assert_eq!(v["survived"], 0, "{v}");
+    p.write(
+        "src/save.anv",
+        &std::fs::read_to_string(p.0.join("src/save.anv")).unwrap().replace("argument(s)", "argument"),
+    );
+    let out = p.anvil(&["golden", "check", "src/save.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("writes out/report.txt as 11 bytes"), "{text}");
+}
+
+#[test]
+fn usage_names_the_functions_whose_counts_moved() {
+    let p = hello_project("usage_where");
+    p.write(
+        "src/work.anv",
+        "fn spin(n: i64) -> i64 {\n    var t: i64 = 0;\n    for i in 0..n {\n        t = t + i;\n    }\n    return t;\n}\n\npub fn work(n: i64) -> i64 {\n    return spin(n) + spin(2);\n}\n\ntest \"work\" {\n    assert(work(10) == 46);\n}\n",
+    );
+    assert!(p.anvil(&["usage", "approve", "src/work.anv"]).status.success());
+    p.write(
+        "src/work.anv",
+        "fn spin(n: i64) -> i64 {\n    var t: i64 = 0;\n    for i in 0..n {\n        t = t + i;\n    }\n    return t;\n}\n\npub fn work(n: i64) -> i64 {\n    return spin(n) + spin(2) + spin(0) * spin(1);\n}\n\ntest \"work\" {\n    assert(work(10) == 46);\n}\n",
+    );
+    let out = p.anvil(&["usage", "src/work.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success());
+    let line = text.lines().find(|l| l.trim_start().starts_with("where:")).unwrap_or_else(|| panic!("{text}"));
+    assert!(line.contains("spin +8"), "{text}");
+    // Renaming a test keeps its counts: said as a rename.
+    p.write(
+        "src/work.anv",
+        &std::fs::read_to_string(p.0.join("src/work.anv"))
+            .unwrap()
+            .replace("spin(2) + spin(0) * spin(1)", "spin(2)")
+            .replace("test \"work\"", "test \"work adds\""),
+    );
+    let text = String::from_utf8_lossy(&p.anvil(&["usage", "src/work.anv"]).stdout).to_string();
+    assert!(text.contains("test \"work\" is now test \"work adds\", with the same counts"), "{text}");
+}
+
+#[test]
+fn list_profile_and_names_from_round_six() {
+    let p = hello_project("round_six_more");
+    p.write("golden/src/hello.anv.in", "---\n");
+    p.write("golden/src/hello.anv.loud.in", "arg: x\n---\n");
+    let text = String::from_utf8_lossy(&p.anvil(&["list"]).stdout).to_string();
+    assert!(text.contains("src/hello.anv  1 fn, 0 test(s), main, 1 case(s): loud"), "{text}");
+    // `profile` names only the program's own functions as not run.
+    p.write(
+        "src/sets.anv",
+        "import std.math.{gcd};
+
+fn unused() -> i64 {
+    return 1;
+}
+
+fn main() uses io {
+    print(gcd(a: 4, b: 6));
+}
+
+test \"unused\" {
+    assert(unused() == 1);
+}
+",
+    );
+    let out = p.anvil(&["profile", "src/sets.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let not_run = text.lines().find(|l| l.starts_with("not run: ")).unwrap_or_else(|| panic!("{text}"));
+    assert!(not_run.contains("unused") && !not_run.contains("std."), "{not_run}");
+    // A parameter named like a function says why and how to rename it.
+    p.write(
+        "src/clash.anv",
+        "fn balance() -> i64 {\n    return 1;\n}\n\npub fn f(balance: i64) -> i64 {\n    return balance;\n}\n",
+    );
+    let v = p.json(&["check", "src/clash.anv"]);
+    assert!(v.to_string().contains("callers name it too"), "{v}");
 }

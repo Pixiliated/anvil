@@ -1,6 +1,7 @@
 exit: 0
 stderr: warning: this line goes to stderr
 stderr: 42
+wrote: tests/programs/data/new.txt (1 bytes, fnv af63f54c86021707)
 ---
 HELLO, WöRLD
 hello, wörld

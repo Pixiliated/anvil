@@ -1,0 +1,31 @@
+// A place indexed by a local plus or minus a literal is the same element each time it is named in
+// one statement, so rebuilding a field from itself moves it rather than copying it.
+
+struct Frame {
+    seen: [i64],
+    depth: i64,
+}
+
+fn with(xs: [i64], x: i64) -> [i64] {
+    var out: [i64] = xs;
+    out.push(x);
+    return out;
+}
+
+fn main() uses io {
+    var frames: [Frame] = [Frame { seen: [], depth: 0 }, Frame { seen: [], depth: 1 }];
+    var d: i64 = 2;
+    for k in 0..200 {
+        frames[d - 1].seen = with(xs: frames[d - 1].seen, x: k);
+        frames[1 + d - 2].depth = frames[d - 1].depth + 1;
+    }
+    d = 1;
+    frames[d - 1].seen = with(xs: frames[d - 1].seen, x: 7);
+    print("{frames[0].seen.len()} {frames[1].seen.len()} {frames[1].depth}");
+    // Other offsets are other elements: what is read is still there after.
+    var rows: [[i64]] = [[1], [2, 2], [3, 3, 3]];
+    rows[d - 1] = with(xs: rows[d + 1], x: 9);
+    rows[d + 1] = with(xs: rows[d + 1], x: 4);
+    rows[d] = with(xs: rows[1 + d], x: 5);
+    print("{rows[0].len()} {rows[1].len()} {rows[2].len()}");
+}

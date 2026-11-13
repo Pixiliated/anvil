@@ -84,6 +84,23 @@ fn comments_keep_their_places() {
 }
 
 #[test]
+fn a_long_signature_puts_one_parameter_per_line() {
+    let long = "fn decode_run(source_bytes: bytes, limit: i64, table: [i64], count: [i64], symbols: [i64]) -> Option[i64] {\n    return None;\n}\n";
+    let out = anvil_front::fmt::format(&SourceFile::new("t.anv", long.to_string())).unwrap();
+    assert_eq!(
+        out,
+        "fn decode_run(\n    source_bytes: bytes,\n    limit: i64,\n    table: [i64],\n    count: [i64],\n    symbols: [i64],\n) -> Option[i64] {\n    return None;\n}\n"
+    );
+    assert_eq!(anvil_front::fmt::format(&SourceFile::new("t.anv", out.clone())).unwrap(), out);
+    let with_contract = "pub fn clamp_into_range(value_to_clamp: i64, lowest_allowed_value: i64, highest_allowed_value: i64) -> i64\n    requires lowest_allowed_value <= highest_allowed_value\n{\n    return value_to_clamp;\n}\n";
+    let out = anvil_front::fmt::format(&SourceFile::new("t.anv", with_contract.to_string())).unwrap();
+    assert!(out.starts_with("pub fn clamp_into_range(\n    value_to_clamp: i64,\n"), "{out}");
+    assert!(out.contains("\n) -> i64\n    requires lowest_allowed_value <= highest_allowed_value\n{\n"), "{out}");
+    let short = "fn f(a: i64, b: i64) -> i64 {\n    return a + b;\n}\n";
+    assert_eq!(anvil_front::fmt::format(&SourceFile::new("t.anv", short.to_string())).unwrap(), short);
+}
+
+#[test]
 fn a_long_let_else_puts_its_list_one_element_per_line() {
     let long = "fn main() -> i64 {\n    let chosen_value: i64 = pick(first_argument: 1, second_argument: 2, third_argument: 3, fourth: 4) else {\n        return 1;\n    };\n    return chosen_value;\n}\n";
     let out = anvil_front::fmt::format(&SourceFile::new("t.anv", long.to_string())).unwrap();

@@ -105,7 +105,8 @@ puts each `requires` and `ensures` on its own indented line and `{` on the next.
 whose body is one simple statement stays on one line (`Empty => { return 0; }`) if it fits in
 100 columns. A statement longer than 100 columns whose value is an array, a call or a struct
 literal with two or more elements puts one element per line, each ending in `,`; so does the
-value of a `let ... else` whose first line would pass 100 columns, closing with `) else {`. Literals keep
+value of a `let ... else` whose first line would pass 100 columns, closing with `) else {`, and
+a signature of two or more parameters, closing with `) -> T {`. Literals keep
 their spelling (`1_000`, `2.5e-3`); units lose their spaces (`f64[m/s]`). The names an `import`
 lists are in byte order, capitals first (`import shapes.{Shape, area};`). E0110 shows how its
 first differing line is laid out.
@@ -238,8 +239,9 @@ rows[i] = add(xs: rows[i], x: 1);                      // the element too (the s
 b = Bag { items: add(xs: b.items, x: 1), n: b.n + 1 }; // each field of the old `b`
 ```
 
-Indices are the same element only when they are the same variable or literal: `rows[i]` read
-while `rows[j]` is written is shared, as is `bag.items` read twice in the statement.
+Indices are the same element only when they are the same variable or literal, or the same
+variable plus or minus the same literal (`rows[d - 1]`): `rows[i]` read while `rows[j]` is
+written is shared, as is `bag.items` read twice in the statement.
 
 Keep a copy of `xs` (or read it after the call) and each call copies it, as value semantics
 require. Moves change no result, only what is copied: `profile` shows the bytes copied per
@@ -1117,7 +1119,9 @@ anvil watch [--native] [--runs N]           verify, and again after every change
 ```
 
 A **golden** (`golden/<file>.out`) is a program's approved output: its exit code, its panic
-message if any, the lines it wrote with eprint (`stderr: ...`), and every byte it printed. A
+message if any, the lines it wrote with eprint (`stderr: ...`), each file it wrote, kept in memory
+(`wrote: data/out.bin (1200 bytes, fnv 5bfbf4692c663c45)`: its length and FNV-1a hash, by path),
+and every byte it printed. A
 program that reads arguments, the environment or stdin is given them by `golden/<file>.in`
 (the file's path from the project root, so `golden/src/main.anv.in` for `src/main.anv`; `verify` and
 `golden approve` report a file there that belongs to no program, and where it should be),
@@ -1132,6 +1136,7 @@ requires the executable to match and to free every object. Only `golden approve`
 after the output has been read. The **record** (`anvil_record.db`, not checked in) keeps
 milestones, decisions, and every problem `verify` finds, with when it was first seen and when it
 was resolved; a problem that comes back opens a new entry, so regressions keep their history.
+A file's one finding of a check (usage, api) stays one entry while the numbers it gives move.
 A golden or case with no approved output yet is run anyway, and what it prints now is written to
 `out/golden/<file>.out` (`<file>.<case>.out`) to read before approving it.
 When a program no longer matches its golden, `golden check` writes what it printed to
@@ -1161,7 +1166,10 @@ the program or to the compiler. `anvil usage` lists each file's runs against the
 failing test, or a main whose golden does not match, is not measured (it is a finding of its
 own). `anvil usage approve FILE` stores the current numbers after the changes have been read;
 without a file it does so for every file whose usage changed, skipping those that cannot be
-measured.
+measured. Approving, and every `usage` or `verify` that finds a file as approved, keeps in the
+record where each run's counts went, by function (callees apart) and a test's own body; a
+later change then says where it moved (`where: arity +63`). An approved run gone and a new
+one with the same counts are told as a rename.
 
 `anvil hot FILE` shows where a compiled program's time really goes. It builds the program and runs
 it natively (writes stay in memory), under its golden's input or the `--input` and arguments it is

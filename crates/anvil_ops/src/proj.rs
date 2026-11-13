@@ -59,16 +59,27 @@ pub fn list(root: &Path) -> Report {
     let mut text = format!("{}: {} file(s)\n", project.name, project.files.len());
     for f in &project.files {
         let golden = golden::path(&project, f).is_file();
+        // Its golden cases, by their inputs, whether approved yet or not.
+        let cases: Vec<String> =
+            golden::names(&project, f).iter().filter_map(|n| golden::case_of(n, f).map(String::from)).collect();
         match summarize(&project, f) {
             Ok(s) => {
                 text.push_str(&format!(
-                    "  {f}  {} fn, {} test(s){}{}\n",
+                    "  {f}  {} fn, {} test(s){}{}{}\n",
                     s.functions.len(),
                     s.tests,
                     if s.main { ", main" } else { "" },
-                    if golden { ", golden" } else { "" }
+                    if golden { ", golden" } else { "" },
+                    if cases.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {} case(s): {}", cases.len(), cases.join(" "))
+                    }
                 ));
-                files.push(json!({ "file": f, "main": s.main, "functions": s.functions.len(), "tests": s.tests, "golden": golden }));
+                files.push(json!({
+                    "file": f, "main": s.main, "functions": s.functions.len(), "tests": s.tests, "golden": golden,
+                    "cases": cases,
+                }));
             }
             Err(e) => {
                 text.push_str(&format!("  {f}  does not parse: {e}\n"));
@@ -330,11 +341,21 @@ fn verify_file(
     let usage = match crate::usage::check(
         project,
         file,
-        crate::usage::measured(&results, (g.status, g.counts.as_ref(), &g.cases)),
+        crate::usage::measured(
+            &results,
+            (g.status, g.counts.as_ref(), &g.cases),
+            &funcs.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+        ),
     ) {
         Ok(u) => {
             for m in u.findings() {
                 add("usage", m, String::new());
+            }
+            // Runs that match their approved usage keep where it went, for a later change to name.
+            if u.status == "ok" {
+                if let Err(e) = crate::usage::keep_parts(project, &u) {
+                    add("usage", format!("could not keep where its counts went: {e}"), String::new());
+                }
             }
             u.status
         }

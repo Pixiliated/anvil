@@ -192,6 +192,8 @@ pub struct Output {
     pub stdout: String,
     /// What eprint wrote (the panic message is apart).
     pub stderr: String,
+    /// The files the run wrote (kept in memory): path, length and FNV-1a hash, by path.
+    pub files: Vec<(String, u64, u64)>,
 }
 
 impl Output {
@@ -205,6 +207,9 @@ impl Output {
         for line in self.stderr.lines() {
             s.push_str(&format!("stderr: {line}\n"));
         }
+        for (path, len, hash) in &self.files {
+            s.push_str(&format!("wrote: {path} ({len} bytes, fnv {hash:016x})\n"));
+        }
         s.push_str("---\n");
         s.push_str(&self.stdout);
         s
@@ -215,6 +220,7 @@ impl Output {
         let mut exit = None;
         let mut panic = None;
         let mut stderr = String::new();
+        let mut files = Vec::new();
         for line in head.lines() {
             if let Some(v) = line.strip_prefix("exit: ") {
                 exit = Some(v.parse().map_err(|_| format!("bad exit code `{v}`"))?);
@@ -226,16 +232,36 @@ impl Output {
             } else if let Some(v) = line.strip_prefix("stderr: ") {
                 stderr.push_str(v);
                 stderr.push('\n');
+            } else if let Some(v) = line.strip_prefix("wrote: ") {
+                files.push(written_line(v).ok_or_else(|| format!("bad `wrote:` line `{line}`"))?);
             } else {
-                return Err(format!("unknown header line `{line}`; expected `exit:`, `panic:` or `stderr:`"));
+                return Err(format!("unknown header line `{line}`; expected `exit:`, `panic:`, `stderr:` or `wrote:`"));
             }
         }
-        Ok(Output { exit: exit.ok_or("no `exit:` line")?, panic, stdout: stdout.to_string(), stderr })
+        Ok(Output { exit: exit.ok_or("no `exit:` line")?, panic, stdout: stdout.to_string(), stderr, files })
     }
 
     pub fn to_json(&self) -> Value {
-        json!({ "exit": self.exit, "panic": self.panic, "stdout": self.stdout, "stderr": self.stderr })
+        let files: Vec<Value> =
+            self.files.iter().map(|(p, n, h)| json!({ "path": p, "bytes": n, "fnv": format!("{h:016x}") })).collect();
+        json!({ "exit": self.exit, "panic": self.panic, "stdout": self.stdout, "stderr": self.stderr, "files": files })
     }
+}
+
+/// `PATH (N bytes, fnv HASH)` of a `wrote:` line.
+fn written_line(v: &str) -> Option<(String, u64, u64)> {
+    let (path, rest) = v.rsplit_once(" (")?;
+    let rest = rest.strip_suffix(')')?;
+    let (len, hash) = rest.split_once(" bytes, fnv ")?;
+    Some((path.to_string(), len.parse().ok()?, u64::from_str_radix(hash, 16).ok()?))
+}
+
+/// What a run wrote, as a golden shows it, from the files kept in memory.
+fn files_of<'a>(written: impl Iterator<Item = (&'a String, &'a [u8])>) -> Vec<(String, u64, u64)> {
+    let mut files: Vec<(String, u64, u64)> =
+        written.map(|(p, b)| (p.clone(), b.len() as u64, anvil_front::ir::fnv64(b))).collect();
+    files.sort();
+    files
 }
 
 /// How `got` differs from `want`, or None when they are the same.
@@ -251,7 +277,24 @@ pub fn difference(want: &Output, got: &Output) -> Option<String> {
     if want.exit != got.exit {
         return Some(format!("exits with {}, approved {}", got.exit, want.exit));
     }
-    lines_differ("output", &want.stdout, &got.stdout).or_else(|| lines_differ("stderr", &want.stderr, &got.stderr))
+    lines_differ("output", &want.stdout, &got.stdout)
+        .or_else(|| lines_differ("stderr", &want.stderr, &got.stderr))
+        .or_else(|| files_differ(&want.files, &got.files))
+}
+
+/// The first file written differently from the approved run: other bytes, or written by only one.
+fn files_differ(want: &[(String, u64, u64)], got: &[(String, u64, u64)]) -> Option<String> {
+    let show = |(_, n, h): &(String, u64, u64)| format!("{n} bytes, fnv {h:016x}");
+    for w in want {
+        match got.iter().find(|g| g.0 == w.0) {
+            None => return Some(format!("does not write {}; the approved run wrote it ({})", w.0, show(w))),
+            Some(g) if g != w => return Some(format!("writes {} as {}, approved {}", w.0, show(g), show(w))),
+            Some(_) => {}
+        }
+    }
+    got.iter()
+        .find(|g| !want.iter().any(|w| w.0 == g.0))
+        .map(|g| format!("writes {} ({}), which the approved run did not", g.0, show(g)))
 }
 
 /// The first line where `got` differs from `want`.
@@ -328,14 +371,16 @@ pub(crate) fn interpret_reaching(
         let mut stdin = std::io::Cursor::new(input.stdin.as_slice());
         let host = crate::checked_host(&mut ffi, &root, &input.args, Some(&mut stdin), &mut err, &input.env);
         let o = anvil_interp::run_main_recorded(&program, &mut buf, max_steps, Some(&mut rec), host);
-        (o, buf, err, Counts::of(&rec), lines_run(&program, &rec))
+        let files = files_of(rec.written.iter().map(|(p, b)| (p, b.as_slice())));
+        (o, buf, err, (Counts::of(&rec), files), lines_run(&program, &rec))
     });
+    let (counts, files) = counts;
     let stdout = String::from_utf8_lossy(&bytes).into_owned();
     let stderr = String::from_utf8_lossy(&err).into_owned();
     match outcome {
-        anvil_interp::Outcome::Exit(exit) => Ok((Output { exit, panic: None, stdout, stderr }, counts, entered)),
+        anvil_interp::Outcome::Exit(exit) => Ok((Output { exit, panic: None, stdout, stderr, files }, counts, entered)),
         anvil_interp::Outcome::Panicked(m) => {
-            Ok((Output { exit: PANIC_EXIT_CODE, panic: Some(m), stdout, stderr }, counts, entered))
+            Ok((Output { exit: PANIC_EXIT_CODE, panic: Some(m), stdout, stderr, files }, counts, entered))
         }
         anvil_interp::Outcome::OutOfSteps(n) => Err(anvil_interp::step_limit_message(n)),
     }
@@ -470,6 +515,9 @@ pub(crate) fn run_native(
     env: &[(String, String)],
 ) -> Result<Output, String> {
     let exe = std::path::absolute(exe).map_err(|e| format!("cannot find {}: {e}", exe.display()))?;
+    // What the run writes is listed here at its end (`wrote:` lines).
+    let list = std::env::temp_dir().join(format!("anvil_written_{}_{}", std::process::id(), crate::unique()));
+    let _ = std::fs::remove_file(&list);
     // The environment is what the run is given and nothing else, as in the interpreter.
     let mut child = Command::new(&exe)
         .args(args)
@@ -479,6 +527,7 @@ pub(crate) fn run_native(
         .env("ANVIL_CHECK_LEAKS", "1")
         .env("ANVIL_CLOCK", "virtual")
         .env("ANVIL_FS", "memory")
+        .env("ANVIL_FS_LIST", &list)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -511,7 +560,21 @@ pub(crate) fn run_native(
             err.truncate(start);
         }
     }
-    Ok(Output { exit, panic, stdout, stderr: err })
+    let listed = std::fs::read_to_string(&list).unwrap_or_default();
+    let _ = std::fs::remove_file(&list);
+    let mut files = Vec::new();
+    for line in listed.lines() {
+        let mut parts = line.splitn(3, ' ');
+        let (Some(len), Some(hash), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(format!("the list of files written has a bad line `{line}`"));
+        };
+        let len = len.parse().map_err(|_| format!("the list of files written has a bad length in `{line}`"))?;
+        let hash = u64::from_str_radix(hash, 16)
+            .map_err(|_| format!("the list of files written has a bad hash in `{line}`"))?;
+        files.push((path.to_string(), len, hash));
+    }
+    files.sort();
+    Ok(Output { exit, panic, stdout, stderr: err, files })
 }
 
 pub fn path(project: &Project, file: &str) -> PathBuf {

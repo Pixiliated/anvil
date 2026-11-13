@@ -422,6 +422,12 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] What round two asked for and did not get: describing a valid struct to the contract lint, so it
   need not be switched off; several goldens per program (both in v0.51); tuples stay out (DECISIONS, M38)
 
+## M54: What round six asked for (v0.55)
+- [x] Goldens show the files a run wrote, on every backend, so a change to them fails
+- [x] `usage` names the functions whose counts moved, from parts the record keeps; renames are said
+- [x] Long signatures one parameter per line; `d - 1` is the same element in one statement; `list`
+  names golden cases
+
 ## M53: Proving ground, sixth round (v0.54)
 - [x] Fresh agents built a Huffman compressor and a JSON checker, and maintained round five's ledger,
   from the specification alone: every hidden test passes; the compressor runs in 0.88x Rust's time
@@ -429,8 +435,8 @@ What the fastest programs in other languages do with bytes, written so an agent 
   first approval; brace errors came one per run; binary output went a byte per element (`word_bytes`)
 - [x] Smaller: `pop` as a statement, `allow mutants` on constants, `let ... else` layout, failing runs
   in `compare`, one record finding per file's usage, explanations without runs of spaces
-- [ ] Left for next: goldens that show the files a program writes; `usage` naming the lines whose
-  steps changed; a long signature's layout
+- [x] Left for next: goldens that show the files a program writes; `usage` naming where steps
+  changed; a long signature's layout (all in v0.55)
 
 ## M52: What round five asked for (v0.53)
 - [x] `mutate` kills a mutant whose runs pass but take more than their approved usage, counting only

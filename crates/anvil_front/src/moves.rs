@@ -83,7 +83,9 @@ fn describe(locals: &[Local], structs: &[StructDef], local: LocalId, path: &[Seg
             }
             (Seg::Index(i), Ty::Array(elem)) => {
                 match i {
-                    Some(Simple::Local(l)) => out.push_str(&format!("[{}]", locals[*l].name)),
+                    Some(Simple::Local(l, 0)) => out.push_str(&format!("[{}]", locals[*l].name)),
+                    Some(Simple::Local(l, k)) if *k < 0 => out.push_str(&format!("[{} - {}]", locals[*l].name, -k)),
+                    Some(Simple::Local(l, k)) => out.push_str(&format!("[{} + {k}]", locals[*l].name)),
                     Some(Simple::Int(v)) => out.push_str(&format!("[{v}]")),
                     None => out.push_str("[...]"),
                 }
@@ -143,8 +145,9 @@ fn surely_moved(e: &Expr, out: &mut Live) {
     }
 }
 
-/// One step into a place: a field, or an index, known (`Some`) when it is a local or a literal,
-/// so that two such steps are the same element.
+/// One step into a place: a field, or an index, known (`Some`) when it is a local, a local plus or
+/// minus a literal, or a literal, so that two such steps are the same element: no local changes
+/// while one statement is evaluated.
 #[derive(Clone, Copy, PartialEq)]
 enum Seg {
     Field(usize),
@@ -153,7 +156,8 @@ enum Seg {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Simple {
-    Local(LocalId),
+    /// A local and what is added to it (`depth - 1` is the local `depth` and -1).
+    Local(LocalId, i64),
     Int(i64),
 }
 
@@ -183,8 +187,14 @@ enum Act {
 
 fn simple(e: &Expr) -> Option<Simple> {
     match e.kind {
-        ExprKind::Local(l) => Some(Simple::Local(l)),
+        ExprKind::Local(l) => Some(Simple::Local(l, 0)),
         ExprKind::Int(v) => Some(Simple::Int(v)),
+        ExprKind::IArith { op: op @ (IOp::Add | IOp::Sub), ref l, ref r, .. } => match (&l.kind, &r.kind) {
+            (ExprKind::Local(a), ExprKind::Int(k)) if op == IOp::Add => Some(Simple::Local(*a, *k)),
+            (ExprKind::Local(a), ExprKind::Int(k)) => k.checked_neg().map(|k| Simple::Local(*a, k)),
+            (ExprKind::Int(k), ExprKind::Local(a)) if op == IOp::Add => Some(Simple::Local(*a, *k)),
+            _ => None,
+        },
         _ => None,
     }
 }

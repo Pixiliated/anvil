@@ -757,6 +757,8 @@ void anvil_panic_sides(const AnvStr *message, const AnvStr *left, const AnvStr *
  * with no word (the text is the interpreter's). It runs on what is kept for it: a stack of its
  * own on POSIX, the room SetThreadStackGuarantee keeps on Windows. */
 
+static void fs_list_report(void);
+
 static void stack_overflow(void) {
     static const char text[] = "panic: stack overflow: calls nested too deeply\n";
     end_alone();
@@ -765,6 +767,7 @@ static void stack_overflow(void) {
     fwrite(text, 1, sizeof text - 1, stderr);
     fflush(stderr);
     if (mem_measuring) mem_report();
+    fs_list_report();
     _Exit(ANVIL_PANIC_EXIT);
 }
 
@@ -1664,10 +1667,39 @@ static int64_t last_file_error = 0;
 
 int64_t anvil_file_error(void) { return last_file_error; }
 
+/* With ANVIL_FS_LIST too (goldens set it), the files written in memory are listed in that file at
+ * exit, one a line: the length, the FNV-1a hash in 16 hex digits, and the path (ir::fnv64). */
+static const char *fs_list_file = NULL;
+
+static uint64_t fnv64(const char *p, int64_t len) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (int64_t i = 0; i < len; i++) {
+        h ^= (unsigned char)p[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+static void fs_list_report(void) {
+    if (!fs_list_file) return;
+    FILE *f = fopen(fs_list_file, "wb");
+    if (!f) return;
+    for (int64_t i = 0; i < mem_count; i++) {
+        fprintf(f, "%lld %016llx %s\n", (long long)mem_files[i].len,
+                (unsigned long long)fnv64(mem_files[i].text, mem_files[i].len), mem_files[i].key);
+    }
+    fclose(f);
+}
+
 static void init_files(void) {
     const char *mode = getenv("ANVIL_FS");
     if (mode && strcmp(mode, "memory") != 0) runtime_error("ANVIL_FS must be unset or \"memory\"");
     fs_memory = mode != NULL;
+    fs_list_file = getenv("ANVIL_FS_LIST");
+    if (fs_list_file) {
+        if (!fs_memory) runtime_error("ANVIL_FS_LIST needs ANVIL_FS=memory");
+        atexit(fs_list_report);
+    }
 }
 
 /* A NUL-terminated copy of the path; `\` read as `/` when `key` (ir::memory_file_key). */

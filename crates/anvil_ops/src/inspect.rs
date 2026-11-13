@@ -268,7 +268,11 @@ pub fn profile(root: &Path, file: &str, test: Option<&str>, max_steps: Option<u6
         let mut not_run = Vec::new();
         for (f, s) in p.funcs.iter().zip(&rec.funcs) {
             if s.calls == 0 {
-                not_run.push(f.name.clone());
+                // The standard library's functions come with what the program imports; only the
+                // program's own are worth naming as not run.
+                if !f.name.starts_with("std.") {
+                    not_run.push(f.name.clone());
+                }
             } else {
                 ran.push((f.name.clone(), s.calls, s.steps, s.self_steps, s.bytes, s.self_bytes, s.self_copied));
             }

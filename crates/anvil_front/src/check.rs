@@ -1871,7 +1871,16 @@ impl<'a> Checker<'a> {
         } else if self.consts.contains_key(&name.name) {
             self.err(Diagnostic::new("E0202", name.span, format!("`{}` is the name of a constant", name.name)));
         } else if self.func_index.contains_key(&name.name) || self.generic_fns.contains_key(&name.name) {
-            self.err(Diagnostic::new("E0202", name.span, format!("`{}` is the name of a function", name.name)));
+            let who =
+                if meta.is_param { "a parameter; callers name it too, so rename it there as well" } else { "a local" };
+            self.err(Diagnostic::new("E0202", name.span, format!("`{}` is the name of a function", name.name)).note(
+                format!(
+                    "a name means one thing in a function, so `{0}(...)` and `{0}` never read alike: give {who} \
+                         a name for what it holds (`anvil refs FILE {0}` lists the function's uses)",
+                    name.name
+                ),
+                None,
+            ));
         } else if self.struct_index.contains_key(&name.name)
             || self.enum_index.contains_key(&name.name)
             || self.generic_types.contains_key(&name.name)
