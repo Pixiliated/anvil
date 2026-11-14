@@ -3872,10 +3872,10 @@ fn compare_says_when_the_runs_it_timed_failed() {
 #[test]
 fn small_messages_from_round_six() {
     let p = hello_project("round_six");
-    // `+` on arrays names the ways to join them.
+    // `+` joins arrays (since v0.57; it named the ways to join them before).
     p.write("src/join.anv", "pub fn both(a: [i64], b: [i64]) -> [i64] {\n    return a + b;\n}\n");
     let v = p.json(&["check", "src/join.anv"]);
-    assert!(v.to_string().contains("concat(a: xs, b: ys)"), "{v}");
+    assert_eq!(v["ok"], true, "{v}");
     // `else` on an assignment says to bind a name, not to add a `;`.
     p.write("src/assign.anv", "pub fn f(o: Option[i64]) -> i64 {\n    var x: i64 = 0;\n    x = o else {\n        return 0;\n    };\n    return x;\n}\n");
     let v = p.json(&["check", "src/assign.anv"]);
@@ -4066,4 +4066,83 @@ fn property_tests_pair_the_edge_integers_first() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!out.status.success(), "{text}");
     assert!(text.contains("a: -1, b: -9223372036854775808"), "{text}");
+}
+
+#[test]
+fn golden_check_compares_output_that_is_not_utf8_byte_for_byte() {
+    let p = hello_project("golden_bytes");
+    p.write("src/hello.anv", "fn main() uses io {\n    print_raw(bytes_of([104, 255, 10]));\n}\n");
+    assert!(p.anvil(&["golden", "approve", "src/hello.anv"]).status.success());
+    let golden = std::fs::read(p.0.join("golden/src/hello.anv.out")).unwrap();
+    assert!(golden.ends_with(&[b'-', b'-', b'-', b'\n', 104, 255, 10]), "{golden:?}");
+    assert!(p.anvil(&["golden", "check", "src/hello.anv", "--native"]).status.success());
+    // Another invalid byte reads the same as text (U+FFFD), but is not the same output.
+    p.write("src/hello.anv", "fn main() uses io {\n    print_raw(bytes_of([104, 254, 10]));\n}\n");
+    let out = p.anvil(&["golden", "check", "src/hello.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("output byte 1 (line 1;") && text.contains("printed 0xfe, approved 0xff"), "{text}");
+}
+
+#[test]
+fn an_arm_of_several_variants_binds_the_names_every_one_binds() {
+    let p = hello_project("or_bindings");
+    let head = "enum Step {\n    Key(name: str, end: i64),\n    Index(n: i64, end: i64),\n}\n\nfn f(s: Step) -> i64 {\n    match s {\n";
+    let tail = "    }\n}\n\nfn main() uses io {\n    print(\"{f(Step.Index(n: 1, end: 2))}\");\n}\n";
+    let arm = |a: &str| format!("{head}        {a} => {{\n            return 1;\n        }}\n{tail}");
+    p.write("src/or.anv", &arm("Key(name: _, end) | Index(n: _, end: e)"));
+    let text = String::from_utf8_lossy(&p.anvil(&["check", "src/or.anv"]).stderr).to_string();
+    assert!(text.contains("`Index` does not bind `end`, which `Key` binds"), "{text}");
+    assert!(text.contains("`Index` binds `e`, which `Key` does not"), "{text}");
+    p.write("src/or.anv", &arm("Key(name: end, end: _) | Index(n: _, end)"));
+    let text = String::from_utf8_lossy(&p.anvil(&["check", "src/or.anv"]).stderr).to_string();
+    assert!(text.contains("`end` is str in `Key` but i64 in `Index`"), "{text}");
+    // Unused, it is ignored in every variant at once.
+    p.write("src/or.anv", &arm("Key(name: _, end) | Index(n: _, end)"));
+    let v = p.json(&["check", "src/or.anv"]);
+    let unused = v["diagnostics"].as_array().unwrap().iter().find(|d| d["code"] == "E0340").unwrap().clone();
+    assert_eq!(unused["fixes"][0]["edits"].as_array().unwrap().len(), 2, "{unused}");
+}
+
+#[test]
+fn fix_parenthesises_two_compared_comparisons_and_counts_fixes() {
+    let p = hello_project("chained_fix");
+    p.write("src/med.anv", "fn med(a: i64, b: i64, c: i64) -> bool {\n    return a < b == b < c;\n}\n\ntest \"med\" {\n    assert(med(a: 1, b: 2, c: 3));\n}\n");
+    let out = p.anvil(&["fix", "src/med.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success() && text.contains("applied 1 fix(es)"), "{text}");
+    assert!(std::fs::read_to_string(p.0.join("src/med.anv")).unwrap().contains("return (a < b) == (b < c);"));
+    p.write("src/range.anv", "fn inside(a: i64, b: i64, c: i64) -> bool {\n    return a < b < c;\n}\n");
+    let text = String::from_utf8_lossy(&p.anvil(&["check", "src/range.anv"]).stderr).to_string();
+    assert!(text.contains("for a range, write a < b && b < c"), "{text}");
+}
+
+#[test]
+fn check_says_what_passed() {
+    let p = hello_project("check_ok");
+    let out = p.anvil(&["check", "src/maths.anv"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "src/maths.anv: ok (1 function(s), 1 test(s))\n");
+}
+
+#[test]
+fn mutate_leaves_a_panic_that_marks_what_cannot_happen_alone() {
+    let p = hello_project("mutate_panic");
+    p.write(
+        "src/ops.anv",
+        "pub enum Op {\n    Add,\n    Neg,\n}\n\npub fn apply(o: Op, x: i64) -> i64 {\n    match o {\n        Add => { return x + 1; }\n        Neg => { panic(\"the lexer makes no Neg\"); }\n    }\n}\n\ntest \"add\" {\n    assert(apply(o: Op.Add, x: 1) == 2);\n}\n",
+    );
+    let out = p.anvil(&["mutate", "src/ops.anv"]);
+    let all = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && all.contains("2 mutant(s): 2 killed, 0 survived"), "{all}");
+}
+
+#[test]
+fn arrays_join_with_plus_but_only_arrays_of_one_type() {
+    let p = hello_project("array_plus");
+    p.write("src/bad.anv", "fn f(xs: [i64], ys: [str]) -> [i64] {\n    return xs + ys;\n}\n");
+    let text = String::from_utf8_lossy(&p.anvil(&["check", "src/bad.anv"]).stderr).to_string();
+    assert!(text.contains("is not defined for [i64] and [str]"), "{text}");
+    p.write("src/quiet.anv", "fn f(xs: [i64]) -> [i64]\n    noalloc\n{\n    return xs + xs;\n}\n");
+    let text = String::from_utf8_lossy(&p.anvil(&["check", "src/quiet.anv"]).stderr).to_string();
+    assert!(text.contains("joining arrays may allocate, but this function is noalloc"), "{text}");
 }

@@ -700,19 +700,22 @@ impl Printer<'_> {
     }
 
     fn arm(&mut self, a: &Arm) {
-        let mut pat = a.variant.name.clone();
-        if let Some(fields) = &a.fields {
-            let fs: Vec<String> = fields
-                .iter()
-                .map(|f| match &f.binding {
-                    Some(b) => format!("{}: {}", f.field.name, b.name),
-                    None => f.field.name.clone(),
-                })
-                .collect();
-            pat = format!("{pat}({})", fs.join(", "));
-        }
+        let pattern = |variant: &Ident, fields: &Option<Vec<PatField>>| match fields {
+            Some(fields) => {
+                let fs: Vec<String> = fields
+                    .iter()
+                    .map(|f| match &f.binding {
+                        Some(b) => format!("{}: {}", f.field.name, b.name),
+                        None => f.field.name.clone(),
+                    })
+                    .collect();
+                format!("{}({})", variant.name, fs.join(", "))
+            }
+            None => variant.name.clone(),
+        };
+        let mut pat = pattern(&a.variant, &a.fields);
         for v in &a.also {
-            pat = format!("{pat} | {}", v.name);
+            pat = format!("{pat} | {}", pattern(&v.variant, &v.fields));
         }
         let head = format!("{pat} =>");
         let inner = Span::new(a.body.span.start + 1, a.body.span.end - 1);

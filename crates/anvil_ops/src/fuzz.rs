@@ -436,6 +436,15 @@ impl Gen {
                     let v = self.fresh("v");
                     out.push_str(&format!("{indent}var {v}: [i64] = {};\n", self.expr(T::Ai, 1)));
                     out.push_str(&format!("{indent}{v}.push({});\n", self.expr(T::I, 2)));
+                    if self.rng.below(2) == 0 {
+                        // Joined in place when nothing else holds it; a copy kept first must not change.
+                        if self.rng.below(2) == 0 {
+                            let k = self.fresh("k");
+                            out.push_str(&format!("{indent}let {k}: [i64] = {v};\n"));
+                            self.vars.push((k, T::Ai));
+                        }
+                        out.push_str(&format!("{indent}{v} = {v} + {}; // arrays joined\n", self.expr(T::Ai, 1)));
+                    }
                     self.vars.push((v, T::Ai));
                 }
                 2 if t == T::S => {
@@ -824,6 +833,13 @@ mod tests {
         let n = progs.iter().filter(|p| p.contains("// appended to in place")).count();
         let fields = progs.iter().filter(|p| p.contains("// appended to in a place")).count();
         assert!(n >= 5 && fields >= 2, "of 100 fuzz programs, {n} append text and {fields} text in a field");
+    }
+
+    #[test]
+    fn some_programs_join_arrays() {
+        let progs: Vec<String> = (1..=100).map(super::program_for).collect();
+        let n = progs.iter().filter(|p| p.contains("// arrays joined")).count();
+        assert!(n >= 5, "of 100 fuzz programs, {n} join arrays");
     }
 
     #[test]

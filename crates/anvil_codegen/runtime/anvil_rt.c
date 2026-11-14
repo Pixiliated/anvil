@@ -1001,24 +1001,51 @@ AnvArr *anvil_arr_unique(AnvArr *a) {
     return b;
 }
 
+/* Gives a uniquely owned array room for `need` elements, doubling its room until it fits. */
+static void arr_reserve(AnvArr *a, int64_t need) {
+    if (need <= a->cap) return;
+    int64_t size = a->ti->elem_size ? a->ti->elem_size : 1;
+    int64_t cap = a->cap ? a->cap : 4;
+    while (cap < need) {
+        if (cap > INT64_MAX / 2 / size) runtime_error("array too large");
+        cap *= 2;
+    }
+    mem_note(cap * a->ti->elem_size, (cap - a->cap) * a->ti->elem_size);
+    if (a->data == (char *)(a + 1)) {
+        /* The object keeps its size; the elements move out of it for good. */
+        char *data = pool_alloc((size_t)(cap * a->ti->elem_size));
+        memcpy(data, a->data, (size_t)(a->len * a->ti->elem_size));
+        a->data = data;
+    } else {
+        a->data = pool_resize(a->data, (size_t)(a->cap * a->ti->elem_size), (size_t)(cap * a->ti->elem_size));
+    }
+    a->cap = cap;
+}
+
 /* Appends an uninitialised slot to a uniquely owned array and returns its address. */
 char *anvil_arr_push_slot(AnvArr *a) {
     if (a->rc != 1) runtime_error("push to a shared array");
-    if (a->len == a->cap) {
-        if (a->cap > INT64_MAX / 2 / (a->ti->elem_size ? a->ti->elem_size : 1)) runtime_error("array too large");
-        int64_t cap = a->cap ? a->cap * 2 : 4;
-        mem_note(cap * a->ti->elem_size, (cap - a->cap) * a->ti->elem_size);
-        if (a->data == (char *)(a + 1)) {
-            /* The object keeps its size; the elements move out of it for good. */
-            char *data = pool_alloc((size_t)(cap * a->ti->elem_size));
-            memcpy(data, a->data, (size_t)(a->len * a->ti->elem_size));
-            a->data = data;
-        } else {
-            a->data = pool_resize(a->data, (size_t)(a->cap * a->ti->elem_size), (size_t)(cap * a->ti->elem_size));
-        }
-        a->cap = cap;
-    }
+    if (a->len == a->cap) arr_reserve(a, a->len + 1);
     return a->data + a->len++ * a->ti->elem_size;
+}
+
+/* `a + b` on arrays, taking both references: b's elements appended to a when a has no other
+ * owner, else to a copy of it, so the result always has one owner. */
+AnvArr *anvil_arr_concat(AnvArr *a, AnvArr *b) {
+    a = anvil_arr_unique(a);
+    if (b->len) {
+        if (b->len > INT64_MAX - a->len) runtime_error("array too large");
+        arr_reserve(a, a->len + b->len);
+        int64_t size = a->ti->elem_size;
+        char *at = a->data + a->len * size;
+        memcpy(at, b->data, (size_t)(b->len * size));
+        for (int64_t i = 0; a->ti->nptrs && i < b->len; i++) {
+            for (int64_t k = 0; k < a->ti->nptrs; k++) anvil_retain(*(AnvObj **)(at + i * size + a->ti->offsets[k]));
+        }
+        a->len += b->len;
+    }
+    anvil_release((AnvObj *)b);
+    return a;
 }
 
 

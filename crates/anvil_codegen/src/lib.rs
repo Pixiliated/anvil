@@ -219,6 +219,7 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_arr_join", &[I, I], &[I]),
     ("anvil_f64_fixed", &[types::F64, I, I], &[I]),
     ("anvil_arr_reversed", &[I], &[I]),
+    ("anvil_arr_concat", &[I, I], &[I]),
     ("anvil_arr_sorted", &[I, I, I], &[I]),
     ("anvil_parallel_map", &[I, I, I, I], &[I]),
     ("anvil_parallel_at", &[I], &[I]),
@@ -1281,6 +1282,17 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.switch_to_block(dead);
     }
 
+    /// Stores the fields an arm binds for variant `variant` of enum `eid`, held in `held`.
+    fn bind_fields(&mut self, held: LocalId, eid: EnumId, variant: usize, binds: &[(usize, LocalId)]) {
+        for (field, local) in binds {
+            let (start, n) = variant_field_range(self.program, eid, variant, *field);
+            let vals = self.use_local(held)[start..start + n].to_vec();
+            let lay = self.layouts[held][start..start + n].to_vec();
+            self.retain(&lay, &vals);
+            self.store_local(*local, 0, &vals);
+        }
+    }
+
     fn block(&mut self, stmts: &[Stmt]) {
         for s in stmts {
             self.stmt(s);
@@ -1630,30 +1642,54 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let mut after_arms: Option<unique::Known> = None;
                 for (k, arm) in arms.iter().enumerate() {
                     self.known = known.clone();
-                    let next = if k + 1 < arms.len() {
-                        let this = self.b.create_block();
-                        for v in &arm.also {
-                            let other = self.b.create_block();
-                            let hit = self.b.ins().icmp_imm_s(IntCC::Equal, tag, *v as i64);
-                            self.b.ins().brif(hit, this, &[], other, &[]);
-                            self.b.switch_to_block(other);
-                            self.b.seal_block(other);
+                    let last = k + 1 == arms.len();
+                    let next = if last { None } else { Some(self.b.create_block()) };
+                    let variants = arm.variants();
+                    if arm.bindings.is_empty() || variants.len() == 1 {
+                        if let Some(next) = next {
+                            let this = self.b.create_block();
+                            for (v, _) in &arm.also {
+                                let other = self.b.create_block();
+                                let hit = self.b.ins().icmp_imm_s(IntCC::Equal, tag, *v as i64);
+                                self.b.ins().brif(hit, this, &[], other, &[]);
+                                self.b.switch_to_block(other);
+                                self.b.seal_block(other);
+                            }
+                            let hit = self.b.ins().icmp_imm_s(IntCC::Equal, tag, arm.variant as i64);
+                            self.b.ins().brif(hit, this, &[], next, &[]);
+                            self.b.switch_to_block(this);
+                            self.b.seal_block(this);
                         }
-                        let next = self.b.create_block();
-                        let hit = self.b.ins().icmp_imm_s(IntCC::Equal, tag, arm.variant as i64);
-                        self.b.ins().brif(hit, this, &[], next, &[]);
-                        self.b.switch_to_block(this);
-                        self.b.seal_block(this);
-                        Some(next)
+                        self.bind_fields(*held, eid, arm.variant, &arm.bindings);
                     } else {
-                        None
-                    };
-                    for (field, local) in &arm.bindings {
-                        let (start, n) = variant_field_range(self.program, eid, arm.variant, *field);
-                        let vals = self.use_local(*held)[start..start + n].to_vec();
-                        let lay = self.layouts[*held][start..start + n].to_vec();
-                        self.retain(&lay, &vals);
-                        self.store_local(*local, 0, &vals);
+                        // Each variant keeps the fields it binds in its own place: bind them in a
+                        // block of its own, then run the one body.
+                        let body = self.b.create_block();
+                        for (j, (v, binds)) in variants.iter().enumerate() {
+                            let final_one = j + 1 == variants.len();
+                            if final_one && last {
+                                self.bind_fields(*held, eid, *v, binds);
+                                self.b.ins().jump(body, &[]);
+                                continue;
+                            }
+                            let here = self.b.create_block();
+                            let miss = match next {
+                                Some(next) if final_one => next,
+                                _ => self.b.create_block(),
+                            };
+                            let hit = self.b.ins().icmp_imm_s(IntCC::Equal, tag, *v as i64);
+                            self.b.ins().brif(hit, here, &[], miss, &[]);
+                            self.b.switch_to_block(here);
+                            self.b.seal_block(here);
+                            self.bind_fields(*held, eid, *v, binds);
+                            self.b.ins().jump(body, &[]);
+                            if !final_one {
+                                self.b.switch_to_block(miss);
+                                self.b.seal_block(miss);
+                            }
+                        }
+                        self.b.switch_to_block(body);
+                        self.b.seal_block(body);
                     }
                     self.block(&arm.body);
                     self.b.ins().jump(merge, &[]);
@@ -3470,6 +3506,12 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.release_one(f);
                 return vec![out];
             }
+            // The runtime takes both references, appending in place when the left one is the only one.
+            Builtin::ArrConcat { .. } => {
+                let a = self.expr(&bargs[0])[0];
+                let c = self.expr(&bargs[1])[0];
+                return vec![self.call_rt("anvil_arr_concat", &[a, c]).unwrap()];
+            }
             Builtin::ArrJoin => {
                 let xs = self.expr(&bargs[0])[0];
                 let sep = self.expr(&bargs[1])[0];
@@ -3586,6 +3628,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::StrLower
             | Builtin::StrChars
             | Builtin::ArrJoin
+            | Builtin::ArrConcat { .. }
             | Builtin::FloatFixed { .. }
             | Builtin::ArrSorted { .. }
             | Builtin::ArrReversed

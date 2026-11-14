@@ -428,8 +428,14 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] What they found: no way to write raw bytes; no checked arithmetic; `fmt` dropping an allow;
   `golden check` hiding a changed case behind new ones; edge integers never paired
 - [x] Smaller: `filled`, `build -o` directories and code names, one line per survivor
-- [ ] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
-  twice); goldens of output that is not UTF-8 compare it as text
+- [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
+  twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
+
+## M56: What round seven asked for (v0.57)
+- [x] An arm of several variants binds the names they all bind; `+` joins arrays, in place when it can
+- [x] Goldens compare output byte for byte, so output that is not UTF-8 is checked too
+- [x] Compared comparisons get parentheses from `fix`; `check` says what passed; `mutate` leaves
+  `panic` alone, as `unreached` does
 
 ## M54: What round six asked for (v0.55)
 - [x] Goldens show the files a run wrote, on every backend, so a change to them fails

@@ -297,7 +297,7 @@ pub fn test(
                                 None => "ok".into(),
                                 Some(m) => format!("panic: {m}"),
                             });
-                            let same = o.panic == r.failure && o.stdout == r.output && o.stderr == r.errors;
+                            let same = o.panic == r.failure && o.stdout == r.output.as_bytes() && o.stderr == r.errors;
                             if !same {
                                 let theirs =
                                     o.panic.as_deref().map_or("passes".into(), |m| format!("panics with `{m}`"));

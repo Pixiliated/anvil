@@ -1,0 +1,100 @@
+// Arms of several variants that bind the fields they share, and `+` on arrays, on every backend.
+
+enum Step {
+    Key(name: str, end: i64),
+    Index(n: i64, end: i64),
+    Each(end: i64, deep: bool),
+    Tagged(tags: [str], end: i64),
+    Stop,
+}
+
+struct Bag {
+    label: str,
+    items: [str],
+}
+
+// The field each step ends at, bound from whichever variant it is.
+fn step_end(s: Step) -> i64 {
+    match s {
+        Key(name: _, end) | Index(n: _, end) | Each(end, deep: _) | Tagged(tags: _, end) => {
+            return end;
+        }
+        Stop => { return -1; }
+    }
+}
+
+// The same name bound from different fields, and a field that holds an array.
+fn describe(s: Step) -> str {
+    match s {
+        Stop => { return "stop"; }
+        Index(n, end: _) | Key(name: _, end: n) => { return "at {n}"; }
+        Each(end: _, deep) => { return "each {deep}"; }
+        Tagged(tags, end: _) => { return "tags " + tags.join(","); }
+    }
+}
+
+// Names bound from a text field and an array field together.
+fn names(s: Step) -> [str] {
+    match s {
+        Tagged(tags: words, end: _) => { return words; }
+        Key(name, end: _) => { return [name]; }
+        Index(n: _, end: _) | Each(end: _, deep: _) | Stop => { return []; }
+    }
+}
+
+fn tens(n: i64) -> [i64] {
+    var out: [i64] = [];
+    for i in 0..n {
+        out.push(i * 10);
+    }
+    return out;
+}
+
+fn ints(xs: [i64]) -> str {
+    var out: str = "";
+    for x in xs {
+        out = out + "{x};";
+    }
+    return out;
+}
+
+fn main() uses io {
+    let steps: [Step] = [
+        Step.Key(name: "a", end: 3),
+        Step.Index(n: 7, end: 9),
+        Step.Each(end: 12, deep: true),
+        Step.Tagged(tags: ["x", "y"], end: 15),
+        Step.Stop,
+    ];
+    var all_names: [str] = [];
+    for s in steps {
+        print("{step_end(s)} {describe(s)}");
+        all_names = all_names + names(s);
+    }
+    print(all_names.join(" "));
+    // Joined copies leave the parts as they were.
+    let a: [i64] = [1, 2];
+    let b: [i64] = a + [3];
+    var c: [i64] = b + b;
+    c.push(9);
+    print(ints(a) + " " + ints(b) + " " + ints(c));
+    // Built by appending in place.
+    var acc: [i64] = [];
+    for i in 0..5 {
+        acc = acc + tens(i);
+    }
+    print("{acc.len()} " + ints(acc));
+    // Text elements and nested arrays keep their own references.
+    let words: [str] = ["x"] + ["y", "z"] + [];
+    var nested: [[str]] = [words];
+    nested = nested + [words + ["w"]];
+    let kept: [[str]] = nested;
+    nested = nested + nested;
+    print(words.join(",") + " {kept.len()} {nested.len()} " + nested[3].join(","));
+    // A field appended to.
+    var bag: Bag = Bag { label: "b", items: ["p"] };
+    bag.items = bag.items + ["q", "r"];
+    print(bag.label + ": " + bag.items.join(""));
+    let none: [i64] = [];
+    print("{(none + none).len()} {(a + a) == [1, 2, 1, 2]}");
+}

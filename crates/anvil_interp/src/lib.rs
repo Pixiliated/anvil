@@ -1825,19 +1825,18 @@ impl<'p, 'h> Interp<'p, 'h> {
                         unreachable!("match on something else")
                     };
                     let tag = *tag;
-                    let arm =
-                        arms.iter().find(|a| a.variant == tag || a.also.contains(&tag)).expect("match is exhaustive");
-                    for (field, local) in &arm.bindings {
+                    let arm = arms.iter().find(|a| a.handles(tag)).expect("match is exhaustive");
+                    for (field, local) in arm.bound(tag) {
                         let Value::Enum(_, fields) = walk(scrutinee, frame, &indices).0 else { unreachable!() };
-                        frame[*local] = fields[*field].clone();
+                        frame[local] = fields[field].clone();
                     }
                     return self.block(&arm.body, frame);
                 }
                 let v = self.eval(scrutinee, frame)?;
                 let Value::Enum(tag, fields) = v else { unreachable!("match on {v:?}") };
-                let arm = arms.iter().find(|a| a.variant == tag || a.also.contains(&tag)).expect("match is exhaustive");
-                for (field, local) in &arm.bindings {
-                    frame[*local] = fields[*field].clone();
+                let arm = arms.iter().find(|a| a.handles(tag)).expect("match is exhaustive");
+                for (field, local) in arm.bound(tag) {
+                    frame[local] = fields[field].clone();
                 }
                 // Holding on to these through the arm would keep them shared.
                 drop(fields);
@@ -2236,6 +2235,26 @@ impl<'p, 'h> Interp<'p, 'h> {
                     Builtin::SaturatingSub => a.saturating_sub(c),
                     _ => a.saturating_mul(c),
                 })
+            }
+            // In place when `x` holds the only reference, as the runtime's anvil_arr_concat does.
+            Builtin::ArrConcat { site } => {
+                let Value::Array(mut items) = x else { unreachable!() };
+                let Value::Array(more) = self.eval(&args[1], frame)? else { unreachable!() };
+                if Rc::strong_count(&items) > 1 {
+                    self.allocated += 8 * (items.len() + more.len()) as u64;
+                    // A value handed over is meant to be appended to; still shared, it is copied.
+                    let handed = matches!(
+                        args[0].kind,
+                        ExprKind::Move(_) | ExprKind::Take { .. } | ExprKind::Call(..) | ExprKind::CallValue(..)
+                    );
+                    if handed {
+                        self.note_copy(site, 8 * items.len() as u64);
+                    }
+                } else {
+                    self.allocated += 8 * more.len() as u64;
+                }
+                Rc::make_mut(&mut items).extend(more.iter().cloned());
+                Value::Array(items)
             }
             Builtin::CheckedNeg => option(x.as_i64().checked_neg().map(Value::I64)),
             Builtin::CheckedAdd | Builtin::CheckedSub | Builtin::CheckedMul | Builtin::CheckedDiv => {

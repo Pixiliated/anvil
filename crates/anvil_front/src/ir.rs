@@ -315,11 +315,34 @@ pub enum Step {
 #[derive(Clone, Debug)]
 pub struct Arm {
     pub variant: usize,
-    /// The other variants this arm handles; it then has no bindings.
-    pub also: Vec<usize>,
+    /// The other variants this arm handles, each with the field it binds to each of `bindings`'
+    /// locals, in the same order.
+    pub also: Vec<(usize, Vec<usize>)>,
     /// (field index in the variant, local bound to it)
     pub bindings: Vec<(usize, LocalId)>,
     pub body: Vec<Stmt>,
+}
+
+impl Arm {
+    /// Whether this arm handles variant `tag`.
+    pub fn handles(&self, tag: usize) -> bool {
+        self.variant == tag || self.also.iter().any(|(v, _)| *v == tag)
+    }
+
+    /// Each variant this arm handles, first its own, with (field index in that variant, local
+    /// bound to it) for what it binds.
+    pub fn variants(&self) -> Vec<(usize, Vec<(usize, LocalId)>)> {
+        let mut out = vec![(self.variant, self.bindings.clone())];
+        for (v, fields) in &self.also {
+            out.push((*v, fields.iter().zip(&self.bindings).map(|(f, (_, l))| (*f, *l)).collect()));
+        }
+        out
+    }
+
+    /// What variant `tag` binds in this arm: (field index, local).
+    pub fn bound(&self, tag: usize) -> Vec<(usize, LocalId)> {
+        self.variants().into_iter().find(|(v, _)| *v == tag).map(|(_, b)| b).unwrap_or_default()
+    }
 }
 
 /// Evaluation order, shared by both backends: the right-hand value first, then the index
@@ -513,6 +536,11 @@ pub enum Builtin {
     /// `ws.word_bytes(n)`: the first `n` bytes of the words of an `[i64]`, each word little-endian;
     /// panics naming `site` (`word_bytes_message`) unless 0 <= n <= 8 * len.
     ArrWordBytes {
+        site: String,
+    },
+    /// `a + b` on arrays: a's elements, then b's. Appends to `a` in place when it holds the only
+    /// reference (a value handed over), as `s + t` does on text; `site` names it for copies.
+    ArrConcat {
         site: String,
     },
     /// The whole file: Result[bytes, FileError]. Args: the path.

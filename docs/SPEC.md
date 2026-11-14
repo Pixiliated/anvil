@@ -502,6 +502,7 @@ xs[0] = 10;
 let n: i64 = xs.len();
 let grid: [[i64]] = [[1, 2], [3, 4]];
 let mid: [i64] = xs[1..3];   // a copy of elements 1 and 2
+let all: [i64] = xs + mid;   // xs's elements, then mid's
 ```
 
 - Indexing is bounds-checked: `xs[i]` with `i < 0` or `i >= len` panics with the index, the
@@ -509,7 +510,11 @@ let mid: [i64] = xs[1..3];   // a copy of elements 1 and 2
 - `push` and `pop` change the array in place, so they need a `var` (or a field or element of
   one). `xs.pop();` on its own drops the last element: `pop` is the one call whose value may go
   unused.
-- `[]` needs an expected type from context (a typed `let`, a parameter, a field, a return).
+- `[]` needs an expected type from context (a typed `let`, a parameter, a field, a return);
+  the right side of `xs + []` takes the left's.
+- `a + b` joins two arrays of one type. Like `s = s + t` on text, `xs = xs + more(n)` appends to
+  `xs` in place when nothing else holds it (it is read for the last time and handed over), so
+  building an array this way is linear.
 - **Slices** `xs[from..to]` copy elements `from` up to, not including, `to`. Both bounds are
   required; `from < 0`, `to > len` or `from > to` panics with the range, the length and the
   location. A slice is not a place: it cannot be assigned.
@@ -752,8 +757,9 @@ match s {
 - `match` is a statement, over any expression (`match stack.pop() { ... }`). It lists **every
   variant exactly once**; there is no catch-all arm,
   so adding a variant makes every match that forgets it an error. One arm can name several:
-  `Red | Green => { ... }`, with their fields ignored and nothing bound. A variant named alone,
-  `Circle => { ... }`, ignores its fields likewise.
+  `Red | Green => { ... }`. Each may list its fields as above, and every one binds the same names,
+  each of one type: `Key(name: _, end) | Index(n: _, end) => { ... }` binds `end` from either.
+  A variant named alone, `Circle => { ... }`, ignores its fields and binds nothing.
 - A pattern lists every field of its variant in declaration order. `field` binds it under its
   own name, `field: name` binds it under another name, `field: _` ignores it. The only field of
   a variant takes any name: `Some(x)`, `Err(_)`.
@@ -794,7 +800,7 @@ Rust.
 
 - `+ - * /` on `i64` (checked: overflow and division by zero panic) and `f64` (IEEE: division
   by zero gives inf or nan). `%` is `i64` only, with the sign of the dividend. `+` also joins
-  two `str`.
+  two `str`, two `bytes` or two arrays of one type.
 - `==` and `!=` on any two values of one type (see Equality). Ordering on `i64`, `f64`, `str`.
 - `&&` and `||` short-circuit.
 - **Bits** of `i64`: `a & b`, `a | b`, `~a`, `a << n` and `a >> n` (which keeps the sign);
@@ -1133,7 +1139,8 @@ anvil watch [--native] [--runs N]           verify, and again after every change
 A **golden** (`golden/<file>.out`) is a program's approved output: its exit code, its panic
 message if any, the lines it wrote with eprint (`stderr: ...`), each file it wrote, kept in memory
 (`wrote: data/out.bin (1200 bytes, fnv 5bfbf4692c663c45)`: its length and FNV-1a hash, by path),
-and every byte it printed. A
+and every byte it printed, compared byte for byte (output that is not UTF-8 too: a difference is
+named by its offset). A
 program that reads arguments, the environment or stdin is given them by `golden/<file>.in`
 (the file's path from the project root, so `golden/src/main.anv.in` for `src/main.anv`; `verify` and
 `golden approve` report a file there that belongs to no program, and where it should be),
@@ -1227,7 +1234,8 @@ covered by the files that import it):
 - **`unreached`**: a branch of a function that does run, which none of them takes: an `if`
   block whose condition is never true, an `else` block, a match arm, or a loop body that never
   runs. An empty block is no branch (it has nothing to test, like `None => {}` where no value
-  is missing), and an `else if` is not a branch of its own; its blocks are. A function
+  is missing), nor is one that ends in `panic(...)` (it says it must not run), and an `else if`
+  is not a branch of its own; its blocks are. A function
   literal's branches belong to the function it is written in, and a generic's are counted over
   all its instances. `&&`, `||` and `?` are not branches.
 - **`contract`**: a function with a contract that breaks it. Each pure function of the file
@@ -1271,6 +1279,9 @@ function literal's belong to the function around it), in source order:
 | literals | an integer `n` to `n + 1`, `true` and `false` |
 | `!`, `-`, `~` | left off |
 | a call statement | left out |
+
+A `panic(...)` statement is not mutated: it marks what must not happen, which needs no test, as
+for `unreached`. An arm that cannot happen ends in one.
 
 Each mutant is put in canonical layout, then the tests and goldens (every case too) of FILE and
 of every project file whose program includes it are run in the interpreter; each run may take ten times the

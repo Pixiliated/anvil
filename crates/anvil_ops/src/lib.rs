@@ -526,7 +526,15 @@ pub fn check(root: &Path, file: &str) -> Report {
 pub fn check_in(files: Files, file: &str) -> Report {
     let src = try_report!(files.load(file));
     match anvil_front::compile_with(&src, &files.loader()) {
-        (_, Ok(_)) => Report::ok(json!({ "ok": true, "diagnostics": [] }), String::new()),
+        // One line, so a check that passed is told from one that did not run.
+        (_, Ok(_)) => {
+            use anvil_front::ast::Item;
+            let items = anvil_front::parse(&src).map(|f| f.items).unwrap_or_default();
+            let fns = items.iter().filter(|i| matches!(i, Item::Fn(_))).count();
+            let tests = items.iter().filter(|i| matches!(i, Item::Test(_))).count();
+            let text = format!("{file}: ok ({fns} function(s), {tests} test(s))\n");
+            Report::ok(json!({ "ok": true, "diagnostics": [], "functions": fns, "tests": tests }), text)
+        }
         (sources, Err(d)) => diagnostics(&sources, &d),
     }
 }
@@ -698,15 +706,16 @@ pub fn fix(root: &Path, file: &str) -> Report {
     loop {
         let src = try_report!(load(root, file));
         let (sources, a) = anvil_front::analyze_with(&src, &loader(root));
-        let mut edits: Vec<(Span, String, String, &'static str)> = Vec::new();
+        // Each mechanical fix: its edits, its description and the code it fixes.
+        type Fix = (Vec<(Span, String)>, String, &'static str);
+        let mut fixes: Vec<Fix> = Vec::new();
         for d in a.diags.iter().filter(|d| d.file == 0) {
-            for f in d.fixes.iter().filter(|f| f.kind == FixKind::Mechanical) {
-                for e in &f.edits {
-                    edits.push((e.span, e.text.clone(), f.description.clone(), d.code));
-                }
+            for f in d.fixes.iter().filter(|f| f.kind == FixKind::Mechanical && !f.edits.is_empty()) {
+                let edits = f.edits.iter().map(|e| (e.span, e.text.clone())).collect();
+                fixes.push((edits, f.description.clone(), d.code));
             }
         }
-        if edits.is_empty() || rounds == MAX_ROUNDS {
+        if fixes.is_empty() || rounds == MAX_ROUNDS {
             let remaining: Vec<_> = a.diags.iter().map(|d| diag::to_json(&sources[d.file], d)).collect();
             let ok = a.diags.is_empty();
             let json = json!({ "ok": ok, "applied": applied, "rounds": rounds, "diagnostics": remaining });
@@ -718,17 +727,28 @@ pub fn fix(root: &Path, file: &str) -> Report {
             text.push_str(&format!("{} error(s) left; they need a decision, not a mechanical fix\n", a.diags.len()));
             return Report::failed(json, text, EXIT_FAILED);
         }
-        // Last edit first, so earlier offsets stay valid; skip any that overlap one already taken.
-        edits.sort_by(|x, y| y.0.start.cmp(&x.0.start).then(y.0.end.cmp(&x.0.end)));
-        let mut text = src.text.clone();
-        let mut floor = usize::MAX;
-        for (span, new, description, code) in edits {
-            if span.end > floor || (span.end == floor && span.start < span.end) {
+        // A fix is applied whole or not at all: one with an edit that touches an edit already
+        // taken this round waits for the next round.
+        let touches = |a: Span, b: Span| {
+            (a.start < b.end && b.start < a.end)
+                || a.start == b.start
+                || (a.start < a.end && b.start < b.end && (a.end == b.start || b.end == a.start))
+        };
+        fixes.sort_by_key(|(edits, _, _)| std::cmp::Reverse(edits.iter().map(|e| e.0.start).max()));
+        let mut taken: Vec<(Span, String)> = Vec::new();
+        for (edits, description, code) in fixes {
+            if edits.iter().any(|(e, _)| taken.iter().any(|(t, _)| touches(*e, *t))) {
                 continue;
             }
-            applied.push(json!({ "code": code, "fix": description, "at": pos(&src, span.start) }));
+            let at = edits.iter().map(|e| e.0.start).min().unwrap_or(0);
+            applied.push(json!({ "code": code, "fix": description, "at": pos(&src, at) }));
+            taken.extend(edits);
+        }
+        // Last edit first, so earlier offsets stay valid.
+        taken.sort_by(|x, y| y.0.start.cmp(&x.0.start).then(y.0.end.cmp(&x.0.end)));
+        let mut text = src.text.clone();
+        for (span, new) in taken {
             text.replace_range(span.start..span.end, &new);
-            floor = span.start;
         }
         if let Err(e) = std::fs::write(&path, text) {
             return Report::usage(format!("cannot write {file}: {e}"));

@@ -4,7 +4,7 @@
 //! within an item the first error is the only one reported, since what follows it is.
 
 use crate::ast::*;
-use crate::diag::{Diagnostic, FixKind};
+use crate::diag::{Diagnostic, Edit, FixKind};
 use crate::lexer::{LexPart, Tok, Token};
 use crate::span::Span;
 
@@ -888,7 +888,8 @@ impl Parser {
         Ok(Stmt { kind, span: start.to(self.prev_span()), allows: Vec::new() })
     }
 
-    fn arm(&mut self) -> PResult<Arm> {
+    /// A variant and its fields, if listed: `Rect(width, height: h)` or `Empty`.
+    fn alt(&mut self) -> PResult<Alt> {
         let variant = self.ident("a variant name")?;
         let mut fields = None;
         let mut fields_span = variant.span.at_end();
@@ -907,13 +908,14 @@ impl Parser {
             fields_span = open.to(self.expect(Tok::RParen)?);
             fields = Some(fs);
         }
+        Ok(Alt { variant, fields, fields_span })
+    }
+
+    fn arm(&mut self) -> PResult<Arm> {
+        let Alt { variant, fields, fields_span } = self.alt()?;
         let mut also = Vec::new();
         while self.eat(&Tok::Pipe) {
-            also.push(self.ident("a variant name")?);
-            if self.peek() == &Tok::LParen {
-                let several = "an arm with several variants binds nothing: write `A | B =>`";
-                return Err(self.unexpected("`|` or `=>`").note(several, None));
-            }
+            also.push(self.alt()?);
         }
         if self.peek() != &Tok::FatArrow {
             return Err(self
@@ -1017,11 +1019,50 @@ impl Parser {
             self.bump();
             let r = self.bit_or(s)?;
             if self.cmp_op().is_some() {
-                return Err(Diagnostic::new("E0391", l.span.to(self.span()), "comparisons cannot be chained"));
+                return Err(self.chained(op, l, r, s));
             }
             return Ok(Self::bin(op, l, r));
         }
         Ok(l)
+    }
+
+    /// E0391 for `l op r` followed by more comparisons, which it reads to offer parentheses: two
+    /// comparisons compared with `==` or `!=` (`a < b == c < d`) can mean only one thing.
+    fn chained(&mut self, op: BinOp, l: Expr, r: Expr, s: bool) -> Diagnostic {
+        let mut ops = vec![op];
+        let mut parts = vec![l.span, r.span];
+        while let Some(next) = self.cmp_op() {
+            if ops.len() == 3 {
+                break;
+            }
+            self.bump();
+            ops.push(next);
+            match self.bit_or(s) {
+                Ok(e) => parts.push(e.span),
+                Err(_) => break,
+            }
+        }
+        let whole = parts[0].to(*parts.last().unwrap());
+        let mut d = Diagnostic::new("E0391", whole, "comparisons cannot be chained");
+        let eq = |o: &BinOp| matches!(o, BinOp::Eq | BinOp::Ne);
+        let wrap = |a: Span, b: Span| {
+            vec![
+                Edit { span: Span::new(a.start, a.start), text: "(".into() },
+                Edit { span: b.at_end(), text: ")".into() },
+            ]
+        };
+        if ops.len() == 3 && parts.len() == 4 && eq(&ops[1]) && !eq(&ops[0]) && !eq(&ops[2]) {
+            let mut edits = wrap(parts[0], parts[1]);
+            edits.extend(wrap(parts[2], parts[3]));
+            let o = ops[1].text();
+            d = d.fix(FixKind::Mechanical, format!("compare the two comparisons: `(a < b) {o} (c < d)`"), edits);
+        } else if ops.len() == 2 && parts.len() == 3 && eq(&ops[0]) != eq(&ops[1]) {
+            let edits = if eq(&ops[1]) { wrap(parts[0], parts[1]) } else { wrap(parts[1], parts[2]) };
+            d = d.fix(FixKind::ChangesMeaning, "compare the comparison's bool with the other side", edits);
+        } else if ops.iter().all(|o| !eq(o)) {
+            d = d.note("for a range, write a < b && b < c", None);
+        }
+        d
     }
 
     // Bit operators bind as in C and Rust: shifts tighter than `&`, then `^`, then `|`, all tighter

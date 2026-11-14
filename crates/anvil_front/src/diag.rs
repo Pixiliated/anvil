@@ -216,7 +216,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
         }
         "E0302" => {
             "Operator not defined for these types. Arithmetic is defined for i64 and f64 (% only for i64), \
-                    comparisons for i64, f64 and str, == and != also for bool, + also joins two str, && || ! for bool. \
+                    comparisons for i64, f64 and str, == and != also for bool, + also joins two str, two bytes or two arrays of one type, && || ! for bool. \
                     Enums are compared with match. There is no operator overloading."
         }
         "E0303" => "Wrong number of arguments.",
@@ -290,7 +290,10 @@ pub fn explain(code: &str) -> Option<&'static str> {
                     numbers, directly or through a call, so checking a contract never changes what a \
                     program does."
         }
-        "E0391" => "Comparison chain. a < b < c is not allowed; write a < b && b < c.",
+        "E0391" => {
+            "Comparison chain. a < b < c is not allowed; write a < b && b < c. To compare two comparisons, \
+                    put each in parentheses: (a < b) == (b < c)."
+        }
         "E0392" => {
             "Unused value. An expression statement must be a call; the value of a call that returns \
                     something cannot be dropped silently. Bind it: let _unused: T = f(...);"
@@ -306,7 +309,8 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0402" => {
             "Match pattern fields. A pattern lists every field of its variant in declaration order: \
                     Rect(width, height) binds both; Rect(width: w, height: _) renames one and ignores the other. \
-                    A variant without fields has no parentheses: Empty => { }."
+                    A variant without fields has no parentheses: Empty => { }. In an arm with several variants, \
+                    every one binds the same names, each of one type: Key(name: _, end) | Index(n: _, end)."
         }
         "E0403" => "match works on enums (including Option and Result). Use if and else for other values.",
         "E0404" => {

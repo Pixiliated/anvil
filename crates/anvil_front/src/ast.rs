@@ -252,13 +252,22 @@ pub enum StmtKind {
 #[derive(Clone, Debug)]
 pub struct Arm {
     pub variant: Ident,
-    /// The other variants an arm with several handles; such an arm binds nothing.
-    pub also: Vec<Ident>,
+    /// The other variants an arm with several handles, each with its own pattern; every one
+    /// binds the same names, of the same types.
+    pub also: Vec<Alt>,
     /// None for `Empty`; Some for `Circle(...)`.
     pub fields: Option<Vec<PatField>>,
     pub fields_span: Span,
     pub body: Block,
     pub span: Span,
+}
+
+/// One more variant of an arm: `| Index(n: _, end)`.
+#[derive(Clone, Debug)]
+pub struct Alt {
+    pub variant: Ident,
+    pub fields: Option<Vec<PatField>>,
+    pub fields_span: Span,
 }
 
 /// `field` binds the field to its own name; `field: name` or `field: _` renames or ignores it.

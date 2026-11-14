@@ -860,6 +860,20 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M56 (v0.57)
+
+- **Each variant of an arm lists its own fields.** The rule that a pattern lists every field stays, so
+  `Key(name: _, end) | Index(n: _, end)` reads like two arms that share a body; a name each binds may
+  come from different fields, but has one type. A shorthand for "the shared field" would be a second
+  way to write a pattern.
+- **`+` on arrays is an operator, not `concat`.** Text and bytes already join with `+`; arrays joining
+  the same way is what agents tried first. It appends in place under the same rule as text: the left
+  side handed over and held by nothing else.
+- **A golden's output is bytes; its header stays text.** The `---` line still splits them, and a diff
+  is still drawn by line; only the comparison and the message move to bytes when the output is not UTF-8.
+- **`mutate` skips `panic` rather than adding an `unreachable` form.** A branch ending in `panic`
+  already needs no test; a mutant that removes it can only survive, so it is not made.
+
 ## M55 (v0.56)
 
 - **`print_raw` takes bytes rather than a new function.** It already writes without a newline and

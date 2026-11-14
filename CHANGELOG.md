@@ -3,6 +3,24 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.57.0
+- What round seven asked for and v0.56 left. An arm of several variants binds the names every one
+  of them binds, each of one type: `Key(name: _, end) | Index(n: _, end) => { ... }`. The JSON
+  maintainer wrote exactly that and got E0100; it took a helper with a three-arm match instead.
+- `a + b` joins two arrays of one type, the first thing the JSON maintainer reached for (and asked
+  for in two rounds). `xs = xs + more` appends in place when nothing else holds `xs`, on every
+  backend, so building an array this way is linear, as building text is.
+- Goldens hold and compare output byte for byte: output that is not UTF-8 was compared as text, so
+  one invalid byte changed for another went unnoticed (the v0.56 test program's golden had U+FFFD
+  where it printed 0xFF). A difference there is named by its byte offset.
+- `a < b == b < c` gets a mechanical fix to `(a < b) == (b < c)`; `anvil fix` applies a fix's edits
+  together or not at all, and counts fixes, not edits.
+- `anvil check` says what passed: `src/sheet.anv: ok (14 function(s), 3 test(s))`.
+- `mutate` leaves a `panic(...)` statement alone: it marks what must not happen, which needs no test
+  for `unreached` either, so leaving it out only made a survivor no test could kill. The spreadsheet
+  agent split one enum into four to be rid of them.
+- `fuzz` programs join arrays, sometimes after keeping a copy that must not change.
+
 ## 0.56.0
 - Fresh agents tried v0.55 on three tasks from the specification alone: a web log summary timed
   against Rust and C++, a spreadsheet evaluator with cycles and error values, and new options for

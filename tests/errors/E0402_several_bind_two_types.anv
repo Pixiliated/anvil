@@ -1,14 +1,12 @@
-// expect: E0100
+// expect: E0402
 enum E {
     A(x: i64),
-    B(x: i64),
+    B(x: str),
 }
 
 fn f(e: E) -> i64 {
     match e {
-        A(x) | B(x) => {
-            return x;
-        }
+        A(x) | B(x) => { return x; }
     }
 }
 

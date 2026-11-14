@@ -337,6 +337,9 @@ pub struct Checker<'a> {
     func_index: HashMap<String, FuncId>,
 }
 
+/// What one variant's pattern binds: field index, name, and the fix that ignores it.
+type PatBind = (usize, ast::Ident, Option<(Span, String)>);
+
 struct LocalMeta {
     span: Span,
     kw_span: Option<Span>,
@@ -346,7 +349,7 @@ struct LocalMeta {
     used: bool,
     assigned: bool,
     /// Replaces the default "rename to _x" fix for an unused binding (match patterns).
-    rename_fix: Option<(Span, String)>,
+    rename_fix: Option<Vec<(Span, String)>>,
 }
 
 /// Per-function (or per-test) state while checking a body.
@@ -1939,8 +1942,9 @@ impl<'a> Checker<'a> {
                         "rename the parameter to start with _ if it is unused on purpose (callers name it too)",
                         None,
                     );
-                } else if let Some((span, text)) = &m.rename_fix {
-                    d = d.fix1(FixKind::ChangesMeaning, "ignore the field with `_`", *span, text.clone());
+                } else if let Some(edits) = &m.rename_fix {
+                    let edits = edits.iter().map(|(span, text)| Edit { span: *span, text: text.clone() }).collect();
+                    d = d.fix(FixKind::ChangesMeaning, "ignore the field with `_`", edits);
                 } else {
                     // A loop that only counts is common and clear: renaming its counter changes
                     // nothing. An unused `let` may be a value someone forgot to use.
@@ -2871,8 +2875,9 @@ impl<'a> Checker<'a> {
             }
             let def = self.variant_spans.get(&(id, vi)).copied();
             self.note_use(arm.variant.span, def);
-            let mut also = Vec::new();
-            for other in &arm.also {
+            let mut alts: Vec<(usize, &ast::Alt)> = Vec::new();
+            for alt in &arm.also {
+                let other = &alt.variant;
                 let Some(oi) = variants.iter().position(|v| v.name == other.name) else {
                     unknown_arm = true;
                     let names: Vec<String> = variants.iter().map(|v| v.name.clone()).collect();
@@ -2891,24 +2896,79 @@ impl<'a> Checker<'a> {
                 }
                 let def = self.variant_spans.get(&(id, oi)).copied();
                 self.note_use(other.span, def);
-                also.push(oi);
+                alts.push((oi, alt));
             }
             b.scopes.push(HashMap::new());
-            let bindings = if arm.also.is_empty() {
-                self.pattern(b, arm, (id, vi), &variants[vi])
-            } else {
-                if arm.fields.is_some() {
-                    self.err(
-                        Diagnostic::new("E0402", arm.fields_span, "an arm with several variants binds no fields")
-                            .note("name the variants alone: Red | Green => { ... }", None),
-                    );
+            let main =
+                ast::Alt { variant: arm.variant.clone(), fields: arm.fields.clone(), fields_span: arm.fields_span };
+            let first = self.pattern_binds(b, &main, (id, vi), &variants[vi], true);
+            // Ignoring an unused name means ignoring it in every variant that binds it.
+            let mut ignore: Vec<Vec<(Span, String)>> =
+                first.iter().map(|(_, _, f)| f.iter().cloned().collect()).collect();
+            let theirs: Vec<_> =
+                alts.iter().map(|(oi, alt)| self.pattern_binds(b, alt, (id, *oi), &variants[*oi], false)).collect();
+            for t in &theirs {
+                for (k, (_, name, _)) in first.iter().enumerate() {
+                    if let Some((_, _, Some(f))) = t.iter().find(|(_, n, _)| n.name == name.name) {
+                        ignore[k].push(f.clone());
+                    }
                 }
-                Vec::new()
-            };
+            }
+            let mut bindings = Vec::new();
+            for ((i, name, _), edits) in first.iter().zip(ignore) {
+                let meta = LocalMeta {
+                    span: name.span,
+                    kw_span: None,
+                    mutable: false,
+                    is_param: false,
+                    is_loop_var: false,
+                    used: false,
+                    assigned: false,
+                    rename_fix: Some(edits).filter(|e| !e.is_empty()),
+                };
+                let id = self.declare_local(b, name, variants[vi].fields[*i].1.clone(), meta);
+                bindings.push((*i, id));
+            }
+            let mut also = Vec::new();
+            for ((oi, alt), theirs) in alts.into_iter().zip(theirs) {
+                let (here, there) = (&arm.variant.name, &alt.variant.name);
+                let mut fields = Vec::new();
+                for (i, name, _) in &first {
+                    match theirs.iter().find(|(_, n, _)| n.name == name.name) {
+                        Some((k, n, _)) => {
+                            let (a, c) = (&variants[vi].fields[*i].1, &variants[oi].fields[*k].1);
+                            if a != c {
+                                let (a, c) = (self.show(a), self.show(c));
+                                let what = format!("`{}` is {a} in `{here}` but {c} in `{there}`", name.name);
+                                let note = "a name bound in an arm with several variants has one type";
+                                self.err(Diagnostic::new("E0402", n.span, what).note(note, None));
+                            }
+                            fields.push(*k);
+                        }
+                        None => {
+                            let at = if alt.fields.is_some() { alt.fields_span } else { alt.variant.span };
+                            let what = format!("`{there}` does not bind `{}`, which `{here}` binds", name.name);
+                            let note =
+                                "every variant of an arm binds the same names: list the fields, as `A(x) | B(x, y: _)`";
+                            self.err(Diagnostic::new("E0402", at, what).note(note, None));
+                            fields.push(0);
+                        }
+                    }
+                }
+                for (_, n, _) in &theirs {
+                    if !first.iter().any(|(_, f, _)| f.name == n.name) {
+                        let what = format!("`{there}` binds `{}`, which `{here}` does not", n.name);
+                        let note = "every variant of an arm binds the same names; write `field: _` to ignore one";
+                        self.err(Diagnostic::new("E0402", n.span, what).note(note, None));
+                        self.error_binding(b, n);
+                    }
+                }
+                also.push((oi, fields));
+            }
             let body = self.block(b, &arm.body);
             let mut shown = arm.variant.name.clone();
-            for other in &arm.also {
-                shown = format!("{shown} | {}", other.name);
+            for alt in &arm.also {
+                shown = format!("{shown} | {}", alt.variant.name);
             }
             let body = self.marked(b, arm.body.span, BranchKind::Arm(shown), body);
             self.close_scope(b, arm.body.span.end);
@@ -2987,8 +3047,18 @@ impl<'a> Checker<'a> {
         self.declare_local(b, name, Ty::Error, meta);
     }
 
-    /// Checks an arm's field list against the variant and declares its bindings.
-    fn pattern(&mut self, b: &mut Body, arm: &ast::Arm, at: (EnumId, usize), v: &VariantDef) -> Vec<(usize, LocalId)> {
+    /// Checks one variant's field list in an arm against the variant: what it binds, as (field
+    /// index, name, the fix that ignores it). A wrong list is reported, and binds nothing; then
+    /// `stand_ins` declares its names as errors, so their uses are not reported again.
+    fn pattern_binds(
+        &mut self,
+        b: &mut Body,
+        alt: &ast::Alt,
+        at: (EnumId, usize),
+        v: &VariantDef,
+        stand_ins: bool,
+    ) -> Vec<PatBind> {
+        let arm = alt;
         let vname = &arm.variant.name;
         let fields = match (&arm.fields, v.fields.is_empty()) {
             (None, true) => return Vec::new(),
@@ -3036,7 +3106,7 @@ impl<'a> Checker<'a> {
             }
         }
         if !ok {
-            for pf in fields {
+            for pf in fields.iter().filter(|_| stand_ins) {
                 let name = pf.binding.clone().unwrap_or_else(|| pf.field.clone());
                 if name.name != "_" {
                     self.error_binding(b, &name);
@@ -3084,7 +3154,9 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if !ok {
-                self.error_binding(b, &name);
+                if stand_ins {
+                    self.error_binding(b, &name);
+                }
                 continue;
             }
             let i = given[pf.field.name.as_str()];
@@ -3094,18 +3166,7 @@ impl<'a> Checker<'a> {
                 None => Some((pf.field.span.at_end(), ": _".to_string())),
                 Some(n) => Some((n.span, "_".to_string())),
             };
-            let meta = LocalMeta {
-                span: name.span,
-                kw_span: None,
-                mutable: false,
-                is_param: false,
-                is_loop_var: false,
-                used: false,
-                assigned: false,
-                rename_fix,
-            };
-            let id = self.declare_local(b, &name, v.fields[i].1.clone(), meta);
-            bindings.push((i, id));
+            bindings.push((i, name, rename_fix));
         }
         bindings
     }
@@ -3769,8 +3830,9 @@ impl<'a> Checker<'a> {
     fn binary(&mut self, b: &mut Body, e: &ast::Expr, op: BinOp, l: &ast::Expr, r: &ast::Expr) -> Expr {
         let x = self.expr(b, l);
         // `opt == None`, `xs == []`: the left side gives the right its type.
-        let y = if matches!(op, BinOp::Eq | BinOp::Ne)
-            && matches!(x.ty, Ty::Enum(_) | Ty::Array(_) | Ty::Map(..) | Ty::Struct(_))
+        let y = if (matches!(op, BinOp::Eq | BinOp::Ne)
+            && matches!(x.ty, Ty::Enum(_) | Ty::Array(_) | Ty::Map(..) | Ty::Struct(_)))
+            || (op == BinOp::Add && matches!(x.ty, Ty::Array(_)))
         {
             let hint = x.ty.clone();
             self.expr_hint(b, r, Some(&hint))
@@ -3817,6 +3879,12 @@ impl<'a> Checker<'a> {
             }
             self.err(d);
             return Self::err_expr();
+        }
+        if op == BinOp::Add && matches!(x.ty, Ty::Array(_)) && x.ty == y.ty {
+            self.note_alloc(b, e.span, "joining arrays");
+            let site = self.site(e.span);
+            let ty = x.ty.clone();
+            return Expr { kind: ExprKind::Builtin(Builtin::ArrConcat { site }, vec![x, y]), ty };
         }
         if x.ty == Ty::Bytes && y.ty == Ty::Bytes {
             match op {
@@ -3965,11 +4033,6 @@ impl<'a> Checker<'a> {
             d = d.note("% is only defined for i64", None);
         } else if lt == Ty::Str || rt == Ty::Str {
             d = d.note("build text with interpolation: \"{a} and {b}\"", None);
-        } else if op == BinOp::Add && lt == rt && matches!(lt, Ty::Array(_)) {
-            d = d.note(
-                "join arrays with `concat(a: xs, b: ys)` from std.list, or push onto a `var`; bytes join with `+`",
-                None,
-            );
         } else if lt == rt && matches!(lt, Ty::Array(_) | Ty::Struct(_) | Ty::Enum(_) | Ty::Map(..)) {
             d = d.note("only i64, f64 and str are ordered; == and != compare any two values of one type", None);
         }

@@ -104,6 +104,9 @@ impl Sites<'_> {
                 self.expr(target);
                 self.expr(value);
             }
+            // A panic marks what must not happen, which needs no test (as `unreached` says), so
+            // nothing in it is changed: leaving it out would only make a survivor no test can kill.
+            StmtKind::Expr(e) if matches!(&e.kind, ExprKind::Call { callee, .. } if callee.name == "panic") => {}
             StmtKind::Expr(e) => {
                 // A call made for what it does: leave it out.
                 if matches!(e.kind, ExprKind::Call { .. } | ExprKind::Method { .. }) {

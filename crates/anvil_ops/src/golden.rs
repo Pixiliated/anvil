@@ -189,7 +189,8 @@ pub fn read_input(project: &Project, file: &str) -> Result<Input, String> {
 pub struct Output {
     pub exit: i32,
     pub panic: Option<String>,
-    pub stdout: String,
+    /// Byte for byte: output that is not UTF-8 is compared as it is.
+    pub stdout: Vec<u8>,
     /// What eprint wrote (the panic message is apart).
     pub stderr: String,
     /// The files the run wrote (kept in memory): path, length and FNV-1a hash, by path.
@@ -197,7 +198,19 @@ pub struct Output {
 }
 
 impl Output {
+    /// The golden file: the header, `---`, then the output byte for byte.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut b = self.header().into_bytes();
+        b.extend_from_slice(&self.stdout);
+        b
+    }
+
+    /// The golden as text to read; bytes that are not UTF-8 show as U+FFFD.
     pub fn to_text(&self) -> String {
+        String::from_utf8_lossy(&self.to_bytes()).into_owned()
+    }
+
+    fn header(&self) -> String {
         let mut s = format!("exit: {}\n", self.exit);
         if let Some(p) = &self.panic {
             for line in p.split('\n') {
@@ -211,12 +224,16 @@ impl Output {
             s.push_str(&format!("wrote: {path} ({len} bytes, fnv {hash:016x})\n"));
         }
         s.push_str("---\n");
-        s.push_str(&self.stdout);
         s
     }
 
-    pub fn parse(text: &str) -> Result<Output, String> {
-        let (head, stdout) = text.split_once("---\n").ok_or("no `---` line separating the header from the output")?;
+    pub fn parse(bytes: &[u8]) -> Result<Output, String> {
+        // The first `---` line ends the header, which is text.
+        let at = (0..bytes.len().saturating_sub(3))
+            .find(|&i| &bytes[i..i + 4] == b"---\n" && (i == 0 || bytes[i - 1] == b'\n'))
+            .ok_or("no `---` line separating the header from the output")?;
+        let head = std::str::from_utf8(&bytes[..at]).map_err(|_| "the header before `---` is not UTF-8")?;
+        let stdout = &bytes[at + 4..];
         let mut exit = None;
         let mut panic = None;
         let mut stderr = String::new();
@@ -238,13 +255,24 @@ impl Output {
                 return Err(format!("unknown header line `{line}`; expected `exit:`, `panic:`, `stderr:` or `wrote:`"));
             }
         }
-        Ok(Output { exit: exit.ok_or("no `exit:` line")?, panic, stdout: stdout.to_string(), stderr, files })
+        Ok(Output { exit: exit.ok_or("no `exit:` line")?, panic, stdout: stdout.to_vec(), stderr, files })
     }
 
     pub fn to_json(&self) -> Value {
         let files: Vec<Value> =
             self.files.iter().map(|(p, n, h)| json!({ "path": p, "bytes": n, "fnv": format!("{h:016x}") })).collect();
-        json!({ "exit": self.exit, "panic": self.panic, "stdout": self.stdout, "stderr": self.stderr, "files": files })
+        let mut j = json!({
+            "exit": self.exit,
+            "panic": self.panic,
+            "stdout": String::from_utf8_lossy(&self.stdout),
+            "stderr": self.stderr,
+            "files": files
+        });
+        // Output that is not UTF-8 is also given exactly.
+        if std::str::from_utf8(&self.stdout).is_err() {
+            j["stdout_hex"] = json!(self.stdout.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        }
+        j
     }
 }
 
@@ -277,7 +305,7 @@ pub fn difference(want: &Output, got: &Output) -> Option<String> {
     if want.exit != got.exit {
         return Some(format!("exits with {}, approved {}", got.exit, want.exit));
     }
-    lines_differ("output", &want.stdout, &got.stdout)
+    output_differs(&want.stdout, &got.stdout)
         .or_else(|| lines_differ("stderr", &want.stderr, &got.stderr))
         .or_else(|| files_differ(&want.files, &got.files))
 }
@@ -295,6 +323,24 @@ fn files_differ(want: &[(String, u64, u64)], got: &[(String, u64, u64)]) -> Opti
     got.iter()
         .find(|g| !want.iter().any(|w| w.0 == g.0))
         .map(|g| format!("writes {} ({}), which the approved run did not", g.0, show(g)))
+}
+
+/// How the output differs: by line when both are UTF-8, else at the first byte that differs.
+fn output_differs(want: &[u8], got: &[u8]) -> Option<String> {
+    if want == got {
+        return None;
+    }
+    if let (Ok(w), Ok(g)) = (std::str::from_utf8(want), std::str::from_utf8(got)) {
+        return lines_differ("output", w, g);
+    }
+    let i = want.iter().zip(got).position(|(a, b)| a != b).unwrap_or(want.len().min(got.len()));
+    let line = got[..i].iter().filter(|&&b| b == b'\n').count() + 1;
+    let byte = |b: Option<&u8>| b.map_or("nothing".to_string(), |b| format!("0x{b:02x}"));
+    Some(format!(
+        "output byte {i} (line {line}; the output is not UTF-8, so bytes are compared): printed {}, approved {}",
+        byte(got.get(i)),
+        byte(want.get(i))
+    ))
 }
 
 /// The first line where `got` differs from `want`.
@@ -375,7 +421,7 @@ pub(crate) fn interpret_reaching(
         (o, buf, err, (Counts::of(&rec), files), lines_run(&program, &rec))
     });
     let (counts, files) = counts;
-    let stdout = String::from_utf8_lossy(&bytes).into_owned();
+    let stdout = bytes;
     let stderr = String::from_utf8_lossy(&err).into_owned();
     match outcome {
         anvil_interp::Outcome::Exit(exit) => Ok((Output { exit, panic: None, stdout, stderr, files }, counts, entered)),
@@ -455,7 +501,7 @@ fn write_actual(project: &Project, file: &str, suffix: &str, want: &Output, got:
     let out = out_dir(project).join(format!("{file}{suffix}.out"));
     let diff = out_dir(project).join(format!("{file}{suffix}.diff"));
     let written = out.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| {
-        std::fs::write(&out, got.to_text())?;
+        std::fs::write(&out, got.to_bytes())?;
         std::fs::write(&diff, diff_lines(&want.to_text(), &got.to_text()))
     });
     match written {
@@ -543,7 +589,7 @@ pub(crate) fn run_native(
     let out = child.wait_with_output().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
     let _ = writer.join();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stdout = out.stdout;
     let exit = out.status.code().ok_or("the executable was killed")?;
     if let Some(at) = stderr.find("anvil runtime error: ") {
         return Err(format!("runtime error: {}", stderr[at + 21..].trim_end()));
@@ -583,7 +629,7 @@ pub fn path(project: &Project, file: &str) -> PathBuf {
 
 pub fn read(project: &Project, file: &str) -> Result<Option<Output>, String> {
     let p = path(project, file);
-    match std::fs::read_to_string(&p) {
+    match std::fs::read(&p) {
         // Byte for byte: .gitattributes keeps git from rewriting line endings in goldens.
         Ok(t) => Output::parse(&t).map(Some).map_err(|e| format!("{}: {e}", p.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -596,7 +642,7 @@ pub fn write(project: &Project, file: &str, out: &Output) -> Result<PathBuf, Str
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
-    std::fs::write(&p, out.to_text()).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+    std::fs::write(&p, out.to_bytes()).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
     Ok(p)
 }
 
@@ -725,7 +771,7 @@ fn preview(project: &Project, name: &str, program: Program, max_steps: Option<u6
     };
     let out = out_dir(project).join(format!("{name}.out"));
     let written =
-        out.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&out, got.to_text()));
+        out.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&out, got.to_bytes()));
     match written {
         Ok(()) => format!("; what it prints now is in {}", rel(project, &out)),
         Err(e) => format!(" (could not write {}: {e})", out.display()),
