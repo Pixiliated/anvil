@@ -283,6 +283,11 @@ pub enum BranchKind {
     /// The arm of this variant.
     Arm(String),
     Loop,
+    /// The two values of an `if` that gives a value.
+    ThenValue,
+    ElseValue,
+    /// The `else` block of a `let ... else`, which runs on this variant (`None` or `Err`).
+    LetElse(String),
 }
 
 impl BranchKind {
@@ -293,6 +298,9 @@ impl BranchKind {
             BranchKind::Else => "the `else` block".into(),
             BranchKind::Arm(v) => format!("the `{v}` arm"),
             BranchKind::Loop => "the loop body".into(),
+            BranchKind::ThenValue => "the first value of the `if` expression (its condition is never true)".into(),
+            BranchKind::ElseValue => "the `else` value of the `if` expression (its condition is always true)".into(),
+            BranchKind::LetElse(v) => format!("the `else` block of the `let ... else` (the value is never {v})"),
         }
     }
 }

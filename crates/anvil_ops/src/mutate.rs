@@ -894,6 +894,11 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
     let (mut killed, mut survived, mut invalid, mut allowed_to_survive, mut by_usage) = (0, 0, 0, 0, 0);
     let mut survivors_in: HashMap<&str, usize> = HashMap::new();
     let mut useful = vec![false; excused.len()];
+    // Kills that only usage made (the mutant just took more steps), by allowed statement and by
+    // allowed function: an allow made stale that way may still have a true reason.
+    let mut slower_in_span = vec![0usize; excused.len()];
+    let mut slower_in_fn: HashMap<&str, usize> = HashMap::new();
+    let mut allowed_lines = String::new();
     for (m, v) in list.iter().zip(verdicts) {
         let v = match v.expect("every mutant ran") {
             Ok(v) => v,
@@ -921,9 +926,21 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
             "killed" => {
                 killed += 1;
                 by_usage += usize::from(v.by_usage);
+                if v.by_usage {
+                    for (k, span) in excused.iter().enumerate() {
+                        if span.0 <= m.start && m.end <= span.1 {
+                            slower_in_span[k] += 1;
+                        }
+                    }
+                    *slower_in_fn.entry(m.function.as_str()).or_default() += 1;
+                }
             }
             "invalid" => invalid += 1,
-            "allowed" => allowed_to_survive += 1,
+            "allowed" => {
+                allowed_to_survive += 1;
+                allowed_lines
+                    .push_str(&format!("{file}:{l}:{c} allowed: `{}` to `{}` in `{}`\n", m.from, m.to, m.function));
+            }
             _ => {
                 survived += 1;
                 let mut why =
@@ -957,20 +974,34 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         }
         results.push(result);
     }
+    text.push_str(&allowed_lines);
+    // How a stale allow's mutants were killed, when usage did some of it.
+    let slower = |n: usize| {
+        if n == 0 {
+            String::new()
+        } else {
+            format!(
+                " ({n} only by usage: they change nothing but the steps taken, so the allow's reason may still \
+                 hold; a test's steps keep them killed)"
+            )
+        }
+    };
     // An allow that excuses nothing is stale, like the lints' (only for functions mutated here).
     let mut stale = Vec::new();
     for (f, offset) in &allowed {
         if !survivors_in.contains_key(f.as_str()) && list.iter().any(|m| m.function == *f) {
             let (l, c) = src.line_col(*offset);
+            let how = slower(slower_in_fn.get(f.as_str()).copied().unwrap_or(0));
             text.push_str(&format!(
-                "{file}:{l}:{c} stale: every mutant of `{f}` is killed, so its `allow mutants` is stale: remove it\n"
+                "{file}:{l}:{c} stale: every mutant of `{f}` is killed{how}, so its `allow mutants` is stale: remove it\n"
             ));
             stale.push(json!({ "function": f, "at": format!("{l}:{c}") }));
         }
     }
-    for (span, _) in excused.iter().zip(&useful).filter(|(_, u)| !**u) {
+    for (k, (span, _)) in excused.iter().zip(&useful).enumerate().filter(|(_, (_, u))| !**u) {
         let (l, c) = src.line_col(span.0);
-        text.push_str(&format!("{file}:{l}:{c} stale: every mutant of this statement is killed, so its `allow mutants` is stale: remove it\n"));
+        let how = slower(slower_in_span[k]);
+        text.push_str(&format!("{file}:{l}:{c} stale: every mutant of this statement is killed{how}, so its `allow mutants` is stale: remove it\n"));
         stale.push(json!({ "function": "", "at": format!("{l}:{c}") }));
     }
     for n in &nothing {

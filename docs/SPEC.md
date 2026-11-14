@@ -578,7 +578,9 @@ either bound falls inside a character (`"héllo"[0..2]`).
 Each `{...}` holds one expression of type `i64`, `f64`, `bool` or `str` and inserts its text
 (the same text `print` writes). The expression must close on the same line and contain no
 braces; it may contain other strings (`"{greet("Ada")}"`). Write `{{` and `}}` for literal
-braces. Escapes: `\n \r \t \" \\`.
+braces. An integer, `true` or `false` alone in braces, `"a{2}"`, is an error (E0004): it writes
+just what it says, so it is braces meant as text, and `anvil fix` doubles them (a float literal
+may stay, as `{0.10}` writes `0.1`). Escapes: `\n \r \t \" \\`.
 
 ### Building text
 
@@ -955,6 +957,14 @@ integers include 0, -1 and the extremes (a test over one or two integers first r
 three bytes, and arrays, maps, structs and enums are built from their parts. A failing case is
 shrunk while it still fails, and reported with its smallest inputs: `for all: xs: [-1]`.
 
+The inputs stay small, so cases are quick: case k of n has a size of 1 + 30k/n, and an array holds
+at most 8 elements (a map 6), text and bytes at most the size, and an integer is an edge value or
+within ten times the size of 0; a nested value gets half its parent's size. Code that only runs
+on longer inputs (the merge passes of a sort, a table that grows) needs a test of its own, or a
+sample fn that builds a longer value from the generated ones; `unreached` says when none reaches
+it. An input a test cannot use is best made valid by a sample fn rather than skipped: a test that
+skips most of its cases checks little while still passing.
+
 A struct or enum whose fields allow values the program never makes (a board of 64 squares, a
 sorted hand) gets a **sample fn**: a function marked `sample` that makes valid values of it from
 plain arguments.
@@ -998,9 +1008,12 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
 - Read the input once (`read_bytes`, `read_stdin`) and work on it in place, without making a `str` per
   line or field. Add spare bytes at the end so a read near it stays in range.
 - Scan with `b.word_at(i)`, eight bytes at a time, finding the byte you want with masks and
-  `trailing_zeros()`, rather than a byte at a time.
+  `trailing_zeros()`, rather than a byte at a time, where the runs to skip are long (lines, long
+  fields); for fields of a few bytes, a byte at a time is as fast (a CSV sorter measured both).
 - Keep each table slot to two numbers, packing fields into one `i64` with shifts and masks. Copy what
-  must be compared into one flat array rather than reaching back into the input.
+  must be compared into one flat array rather than reaching back into the input. An array of
+  structs is itself flat: each element's fields are stored in place, one after another, so
+  `[Span]` keeps a record's numbers together where three parallel arrays spread them apart.
 - Pick the top few by walking the table once rather than sorting everything.
 - Make a table of `n` zeros with `filled(x: 0, n: n)` from std.list.
 - Build output in one `str` with `s = s + ...`: interpolated numbers are written onto its end with no
@@ -1156,13 +1169,16 @@ have more goldens, one per **case**: `golden/<file>.<case>.in` (the case named w
 digits, `_` and `-`, as in `golden/src/main.anv.no-args.in`) gives a run its input, and
 `golden/<file>.<case>.out` holds what it did, so an error path is approved beside the main one.
 `golden approve` approves every case of the file (showing in full only what is new or changed, then a
-count of each), `golden check` and `verify` check each approved one, before naming those not
-approved yet, and
-name the first that differs, and coverage counts what every case ran. `golden check --native` also builds each program and
+count of each), `golden check` and `verify` check every approved one and name each that differs,
+writing what it printed and its diff to out/golden, then name those not approved yet, whose
+output is written there too (`--json` gives each case's result), and coverage counts what every case ran. `golden check --native` also builds each program and
 requires the executable to match and to free every object. Only `golden approve` writes one,
 after the output has been read. The **record** (`anvil_record.db`, not checked in) keeps
 milestones, decisions, and every problem `verify` finds, with when it was first seen and when it
 was resolved; a problem that comes back opens a new entry, so regressions keep their history.
+What a run cannot judge stays as it was: while a file does not compile its other findings stay
+open, and while a test fails so do `untested` and `unreached`, rather than resolving and coming
+back as new.
 A file's one finding of a check (usage, api) stays one entry while the numbers it gives move.
 A golden or case with no approved output yet is run anyway, and what it prints now is written to
 `out/golden/<file>.out` (`<file>.<case>.out`) to read before approving it.
@@ -1323,8 +1339,10 @@ well; an `Option` has no such neighbour. Some survivors change nothing a program
 the same value when the two are equal. Bit idioms make them too: in `x & (x - 1)` (drop the
 lowest set bit), `x - 2` drops the same bit when bit 0 is never set; `x - (x & -x)` says the same
 with nothing to spare. `allow mutants "reason"` before the function, before one
-statement in it, or before a constant (tags compared only with each other), excuses the survivors there (reported as `allowed`), and is stale, which also fails,
-when none of those mutants survive. Mutation testing is not part of `verify`: it runs every test once per mutant.
+statement in it, or before a constant (tags compared only with each other), excuses the survivors there (each listed as
+`allowed`), and is stale, which also fails, when none of those mutants survive; a stale allow says
+how many of its mutants only usage killed (they change nothing but the steps taken, so its reason
+may still hold, kept true by a test's approved steps). Mutation testing is not part of `verify`: it runs every test once per mutant.
 The standard library's modules, which ship in the binary, are measured by their own tests.
 
 `anvil-mcp` serves the same commands, except `watch` and `lsp`, as MCP tools over stdio (`type-at` is

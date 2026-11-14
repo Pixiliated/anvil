@@ -135,3 +135,13 @@ pub fn f(e: E) -> i64 {
     let out = anvil_front::fmt::format(&SourceFile::new("t.anv", text.to_string())).unwrap();
     assert_eq!(out, text);
 }
+
+#[test]
+fn a_long_list_inside_a_call_of_one_argument_takes_a_line_per_element() {
+    let one_line = "struct T {\n    a: i64,\n    b: i64,\n    c: i64,\n}\n\npub fn f(n: i64) -> Result[T, str] {\n    return Ok(T { a: n + 1000000000, b: n + 2000000000, c: n + 3000000000 + 4000000000 + 5000000000 });\n}\n";
+    let want = "struct T {\n    a: i64,\n    b: i64,\n    c: i64,\n}\n\npub fn f(n: i64) -> Result[T, str] {\n    return Ok(T {\n        a: n + 1000000000,\n        b: n + 2000000000,\n        c: n + 3000000000 + 4000000000 + 5000000000,\n    });\n}\n";
+    let out = anvil_front::fmt::format(&SourceFile::new("t.anv", one_line.to_string())).unwrap();
+    assert_eq!(out, want);
+    // And it is the canonical layout: formatting it again changes nothing.
+    assert_eq!(anvil_front::fmt::format(&SourceFile::new("t.anv", want.to_string())).unwrap(), want);
+}

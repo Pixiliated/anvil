@@ -100,9 +100,9 @@ fn text_keys() uses io {
     // The same text, as another object each time.
     print("text: {at_text(m: m, k: "key{7 * 7}")} {at_text(m: m, k: "key{50 - 1}")}");
     m.set(key: "key49", value: 500);
-    print("text: {at_text(m: m, k: "key{49}")} {m.len()}");
+    print("text: {at_text(m: m, k: "key{49 + 0}")} {m.len()}");
     m.remove("key49");
-    print("text: {at_text(m: m, k: "key{49}")} {at_text(m: m, k: "key{49}")} {m.len()}");
+    print("text: {at_text(m: m, k: "key{49 + 0}")} {at_text(m: m, k: "key{49 + 0}")} {m.len()}");
     m.set(key: "a first", value: 600);
     print("text: {at_text(m: m, k: "a first")} {at_text(m: m, k: "key50")} {m.keys()[0]}");
 }
@@ -111,13 +111,13 @@ fn text_keys() uses io {
 // old address may then be the key now at the remembered place.
 fn places_taken_over() uses io {
     var m: Map[str, i64] = texts(100);
-    m.remove("key{10}");
-    print("over: {at_text(m: m, k: "key{99}")} {m.has("key{10}")}");
-    m.remove("key{99}");
-    print("over: {at_text(m: m, k: "key{99}")} {m.len()}");
-    print("over: {at_text(m: m, k: "key{50}")} {m.keys()[0]} {at_text(m: m, k: "key{50}")}");
-    m.remove("key{50}");
-    print("over: {at_text(m: m, k: "key{50}")} {at_text(m: m, k: "key{51}")} {m.len()}");
+    m.remove("key{10 + 0}");
+    print("over: {at_text(m: m, k: "key{99 + 0}")} {m.has("key{10 + 0}")}");
+    m.remove("key{99 + 0}");
+    print("over: {at_text(m: m, k: "key{99 + 0}")} {m.len()}");
+    print("over: {at_text(m: m, k: "key{50 + 0}")} {m.keys()[0]} {at_text(m: m, k: "key{50 + 0}")}");
+    m.remove("key{50 + 0}");
+    print("over: {at_text(m: m, k: "key{50 + 0}")} {at_text(m: m, k: "key{51 + 0}")} {m.len()}");
     var gone: i64 = 0;
     for i in 0..100 {
         if m.has("key{i}") {

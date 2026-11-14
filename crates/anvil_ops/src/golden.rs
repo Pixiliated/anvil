@@ -656,6 +656,8 @@ pub struct Checked {
     pub counts: Option<Counts>,
     /// The interpreted run of main for each case that matched its golden, by case name.
     pub cases: Vec<(String, Counts)>,
+    /// Each golden of the file and how it went: `{case, status, detail}`, main as case "".
+    pub each: Vec<Value>,
 }
 
 impl Checked {
@@ -664,12 +666,12 @@ impl Checked {
     }
     pub fn to_json(&self) -> Value {
         let steps = self.counts.as_ref().map(|c| c.steps);
-        json!({ "file": self.file, "status": self.status, "detail": self.detail, "steps": steps })
+        json!({ "file": self.file, "status": self.status, "detail": self.detail, "steps": steps, "cases": self.each })
     }
 }
 
-/// Checks one compiled project file against its goldens: the first, then each case, stopping at
-/// the first that does not match.
+/// Checks one compiled project file against its goldens: the first, then each case, all of them,
+/// so every one that changed is named and has its output written.
 pub fn check_file(
     project: &Project,
     src: &SourceFile,
@@ -680,72 +682,89 @@ pub fn check_file(
 ) -> Checked {
     let file = src.name.clone();
     if program.main.is_none() {
-        return Checked { file, status: "no_main", detail: None, counts: None, cases: Vec::new() };
+        return Checked { file, status: "no_main", detail: None, counts: None, cases: Vec::new(), each: Vec::new() };
     }
     let all = names(project, &file);
     // Every case without an approved output is named at once, not one per run of verify.
     let unapproved: Vec<&str> =
         all.iter().filter(|n| !path(project, n).is_file()).filter_map(|n| case_of(n, &file)).collect();
     let shown: Vec<String> = unapproved.iter().map(|c| format!("`{c}`")).collect();
-    let mut first: Option<Checked> = None;
+    let mut main: Option<Checked> = None;
+    let mut matched: Vec<(String, Counts)> = Vec::new();
+    // Approved cases that do not match, with their status and detail, in order.
+    let mut changed: Vec<(String, &'static str, String)> = Vec::new();
+    let mut each: Vec<Value> = Vec::new();
     for name in &all {
-        let name = name.as_str();
-        // The approved cases are checked first, so one that changed is not hidden behind new ones.
-        if case_of(name, &file).is_some_and(|c| unapproved.contains(&c)) {
+        let case = case_of(name, &file);
+        if let Some(c) = case.filter(|c| unapproved.contains(c)) {
+            each.push(json!({ "case": c, "status": "missing", "detail": null }));
             continue;
         }
-        let mut c = check_golden(project, &file, name, program.clone(), native_too, release, max_steps);
-        let Some(case) = case_of(name, &file) else {
-            if c.status == "missing" && !unapproved.is_empty() {
-                // Approving the file approves its cases too, so each is shown before that.
-                for case in &unapproved {
-                    let _ = preview(project, &format!("{file}.{case}"), program.clone(), max_steps);
-                }
-                let shown: Vec<String> = unapproved.iter().map(|c| format!("`{c}`")).collect();
-                let detail = c.detail.take().unwrap_or_default();
-                let (head, _) = detail.split_once("; check what it prints").unwrap_or((&detail, ""));
-                c.detail = Some(format!(
-                    "{head}; nor have its {} case(s) {}, whose outputs are in out/golden/{file}.<case>.out; check what \
-                     each prints, then `anvil golden approve {file}`",
-                    unapproved.len(),
-                    shown.join(", ")
+        let c = check_golden(project, &file, name, program.clone(), native_too, release, max_steps);
+        each.push(json!({ "case": case.unwrap_or(""), "status": c.status, "detail": c.detail }));
+        match case {
+            None => main = Some(c),
+            Some(case) if c.failed() => {
+                let at = rel(project, &input_path(project, name));
+                changed.push((
+                    case.to_string(),
+                    c.status,
+                    format!("case `{case}` ({at}): {}", c.detail.unwrap_or_default()),
                 ));
             }
-            if c.failed() {
-                if c.status != "missing" && !unapproved.is_empty() {
-                    let detail = c.detail.take().unwrap_or_default();
-                    c.detail = Some(format!(
-                        "{detail}; and {} case(s) have no approved output yet: {}",
-                        unapproved.len(),
-                        shown.join(", ")
-                    ));
-                }
-                return c;
-            }
-            first = Some(c);
-            continue;
-        };
-        let mut done = first.take().expect("the first golden is checked first");
-        if c.failed() {
-            let detail = c.detail.take().unwrap_or_default();
-            let also = if unapproved.is_empty() {
-                String::new()
-            } else {
-                format!("; and {} case(s) have no approved output yet: {}", unapproved.len(), shown.join(", "))
-            };
-            done.status = c.status;
-            done.detail = Some(format!("case `{case}` ({}): {detail}{also}", rel(project, &input_path(project, name))));
-            return done;
+            Some(case) => matched.push((case.to_string(), c.counts.expect("a matching run was counted"))),
         }
-        done.cases.push((case.to_string(), c.counts.expect("a matching run was counted")));
-        first = Some(done);
     }
-    let mut done = first.expect("every file has a first golden");
-    if !unapproved.is_empty() {
-        // Every case without an approved output is named at once, and run so it can be read first.
-        for case in &unapproved {
-            let _ = preview(project, &format!("{file}.{case}"), program.clone(), max_steps);
+    // Every case without an approved output is run, so what it prints can be read before approving.
+    for case in &unapproved {
+        let _ = preview(project, &format!("{file}.{case}"), program.clone(), max_steps);
+    }
+    let mut done = main.expect("every file has a first golden");
+    done.cases = matched;
+    done.each = each;
+    let new_ones = if unapproved.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; and {} case(s) have no approved output yet: {} (what each prints now is in out/golden/{file}.<case>.out)",
+            unapproved.len(),
+            shown.join(", ")
+        )
+    };
+    let others = |from: usize| -> String {
+        let rest: Vec<String> = changed[from..].iter().map(|(c, _, _)| format!("`{c}`")).collect();
+        if rest.is_empty() {
+            String::new()
+        } else {
+            format!("; case(s) {} differ too, each with its output and diff in out/golden", rest.join(", "))
         }
+    };
+    if done.failed() {
+        let detail = done.detail.take().unwrap_or_default();
+        let detail = if done.status == "missing" && !unapproved.is_empty() {
+            // Approving the file approves its cases too, so each is shown before that.
+            let (head, _) = detail.split_once("; check what it prints").unwrap_or((&detail, ""));
+            format!(
+                "{head}; nor have its {} case(s) {}, whose outputs are in out/golden/{file}.<case>.out; check what \
+                 each prints, then `anvil golden approve {file}`{}",
+                unapproved.len(),
+                shown.join(", "),
+                others(0)
+            )
+        } else {
+            format!("{detail}{}{new_ones}", others(0))
+        };
+        done.detail = Some(detail);
+        done.cases.clear();
+        return done;
+    }
+    if let Some((_, status, detail)) = changed.first() {
+        done.status = status;
+        done.detail = Some(format!("{detail}{}{new_ones}", others(1)));
+        done.cases.clear();
+        return done;
+    }
+    if !unapproved.is_empty() {
         done.status = "missing";
         done.detail = Some(format!(
             "{} case(s) have no approved output: {}; what each prints now is in out/golden/{file}.<case>.out; check \
@@ -794,6 +813,7 @@ fn check_golden(
         detail,
         counts: None,
         cases: Vec::new(),
+        each: Vec::new(),
     };
     let want = match read(project, name) {
         Ok(Some(w)) => w,

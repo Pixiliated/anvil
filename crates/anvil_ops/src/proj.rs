@@ -116,6 +116,7 @@ fn check_one(project: &Project, file: &str, native: bool, release: bool, max_ste
                 detail: r.json["error"].as_str().map(String::from),
                 counts: None,
                 cases: Vec::new(),
+                each: Vec::new(),
             }
         }
     };
@@ -127,6 +128,7 @@ fn check_one(project: &Project, file: &str, native: bool, release: bool, max_ste
             detail: Some(format!("{} compile error(s), first: {}", d.len(), d[0].message)),
             counts: None,
             cases: Vec::new(),
+            each: Vec::new(),
         },
     }
 }
@@ -750,7 +752,18 @@ fn run_verify(root: &Path, native: bool, max_steps: Option<u64>) -> Result<Verif
     }
     let mut record = Record::open(&project.root)?;
     let now = anvil_record::now_utc();
-    let sync = record.sync(&seen, &now)?;
+    // What this run could not judge stays as it was: a file that does not compile ran nothing, and
+    // with a test failing, coverage was not judged.
+    let broken: HashSet<String> = files
+        .iter()
+        .filter(|f| f["errors"].as_u64().is_some_and(|n| n > 0))
+        .filter_map(|f| f["file"].as_str().map(String::from))
+        .collect();
+    let compile_check = |check: &str| check.len() == 5 && check.starts_with('E');
+    let keep = |file: &str, check: &str| {
+        (broken.contains(file) && !compile_check(check)) || (!judged && matches!(check, "untested" | "unreached"))
+    };
+    let sync = record.sync_keeping(&seen, &now, &keep)?;
     let run = record.add_run(&now, files.len(), native, seen.len(), &sync)?;
     let open = record.findings(true)?;
     let json = json!({

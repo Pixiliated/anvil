@@ -255,11 +255,15 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
         Err(e) => return Report::failed(json!({ "ok": false, "error": e }), format!("error: {e}\n"), EXIT_FAILED),
     };
     let mut text = format!(
-        "{}: {} samples over {} ms, exit code {}; time differs from run to run\n",
+        "{}: {} samples over a run of {} ms (starting and ending the process included), exit code {}; time \
+         differs from run to run\n",
         file, v["samples"], v["ms"], v["exit"]
     );
     if v["samples"] == 0 {
-        text.push_str("it ended too soon to sample: give it a bigger input\n");
+        text.push_str(
+            "its own work ended before the first sample, so most of that time was starting and ending the \
+             process: give it a bigger input\n",
+        );
     }
     for r in v["rows"].as_array().unwrap() {
         let names: Vec<String> = r["symbols"]

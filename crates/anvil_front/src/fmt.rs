@@ -653,21 +653,35 @@ impl Printer<'_> {
 
     /// A value that is a list of two or more (array, call arguments, map entries, struct fields):
     /// what opens it, its elements and what closes it; None for any other value.
-    fn list_parts(&self, value: &Expr) -> Option<(String, Vec<String>, &'static str)> {
+    fn list_parts(&self, value: &Expr) -> Option<(String, Vec<String>, String)> {
+        // A call of one argument that is itself such a list opens with it: `Ok(Table {` ... `})`.
+        let through = |opener: String, arg: &Arg| -> Option<(String, Vec<String>, String)> {
+            let (open, items, close) = self.list_parts(&arg.value)?;
+            let named = arg.name.as_ref().map(|n| format!("{}: ", n.name)).unwrap_or_default();
+            Some((format!("{opener}{named}{open}"), items, format!("{close})")))
+        };
         Some(match &value.kind {
             ExprKind::Array(items) if items.len() > 1 => {
-                ("[".to_string(), items.iter().map(|i| self.expr(i)).collect(), "]")
+                ("[".to_string(), items.iter().map(|i| self.expr(i)).collect(), "]".to_string())
             }
             ExprKind::Call { callee, args } if args.len() > 1 => {
-                (format!("{}(", callee.name), self.arg_list(args), ")")
+                (format!("{}(", callee.name), self.arg_list(args), ")".to_string())
+            }
+            ExprKind::Call { callee, args } if args.len() == 1 => {
+                return through(format!("{}(", callee.name), &args[0])
             }
             ExprKind::Method { receiver, method, args } if args.len() > 1 => {
-                (format!("{}.{}(", self.expr(receiver), method.name), self.arg_list(args), ")")
+                (format!("{}.{}(", self.expr(receiver), method.name), self.arg_list(args), ")".to_string())
             }
-            ExprKind::MapLit(entries) if entries.len() > 1 => ("[".to_string(), self.entry_list(entries), "]"),
+            ExprKind::Method { receiver, method, args } if args.len() == 1 => {
+                return through(format!("{}.{}(", self.expr(receiver), method.name), &args[0])
+            }
+            ExprKind::MapLit(entries) if entries.len() > 1 => {
+                ("[".to_string(), self.entry_list(entries), "]".to_string())
+            }
             ExprKind::StructLit { name, fields } if fields.len() > 1 => {
                 let fs = fields.iter().map(|(f, v)| format!("{}: {}", f.name, self.expr(v))).collect();
-                (format!("{} {{", name.name), fs, "}")
+                (format!("{} {{", name.name), fs, "}".to_string())
             }
             _ => return None,
         })

@@ -212,6 +212,13 @@ impl Record {
     /// before and after, whatever its message says now (usage and api findings carry numbers
     /// that move while the problem stays the same), and the row takes the new message.
     pub fn sync(&mut self, seen: &[Seen], now: &str) -> R<SyncReport> {
+        self.sync_keeping(seen, now, &|_: &str, _: &str| false)
+    }
+
+    /// `sync`, except that an open finding `keep(file, check)` says this run could not judge
+    /// (a file that did not compile cannot say whether its usage still grew) stays open as it is,
+    /// rather than resolving now and coming back under a new number.
+    pub fn sync_keeping(&mut self, seen: &[Seen], now: &str, keep: &dyn Fn(&str, &str) -> bool) -> R<SyncReport> {
         let mut report = SyncReport::default();
         let tx = sql(self.conn.transaction())?;
         let mut touched = Vec::new();
@@ -257,13 +264,13 @@ impl Record {
             };
             touched.push(id);
         }
-        let open: Vec<i64> = {
-            let mut st = sql(tx.prepare("SELECT id FROM findings WHERE resolved_at IS NULL"))?;
-            let rows = sql(st.query_map([], |r| r.get(0)))?;
-            sql(rows.collect::<rusqlite::Result<Vec<i64>>>())?
+        let open: Vec<(i64, String, String)> = {
+            let mut st = sql(tx.prepare(r#"SELECT id, file, "check" FROM findings WHERE resolved_at IS NULL"#))?;
+            let rows = sql(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))))?;
+            sql(rows.collect::<rusqlite::Result<Vec<(i64, String, String)>>>())?
         };
-        for id in open {
-            if !touched.contains(&id) {
+        for (id, file, check) in open {
+            if !touched.contains(&id) && !keep(&file, &check) {
                 sql(tx.execute("UPDATE findings SET resolved_at = ?2 WHERE id = ?1", params![id, now]))?;
                 report.resolved.push(id);
             }

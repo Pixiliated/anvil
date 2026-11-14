@@ -524,6 +524,27 @@ fn lex_string(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
                         .note("put an expression inside, or write `{{}}` for literal braces", None)
                         .fix1(FixKind::Mechanical, "write the braces as literal ones", span, &doubled));
                 }
+                // `"a{2}"` interpolates the number 2, which writes what the literal already says:
+                // nobody means it, and someone writing braces would not see the mistake.
+                let inner = text[open + 1..j].trim();
+                let digits = inner.strip_prefix('-').unwrap_or(inner);
+                let literal = inner == "true"
+                    || inner == "false"
+                    || (digits.starts_with(|c: char| c.is_ascii_digit())
+                        && digits.chars().all(|c| c.is_ascii_digit() || c == '_'));
+                if literal {
+                    let span = Span::new(open, j + 1);
+                    let doubled = format!("{{{}}}", &text[open..j + 1]);
+                    return Err(Diagnostic::new(
+                        "E0004",
+                        span,
+                        format!(
+                            "`{{{inner}}}` in a string interpolates the literal {inner}, which writes just `{inner}`"
+                        ),
+                    )
+                    .note("write `{{` and `}}` for literal braces, or the text itself without them", None)
+                    .fix1(FixKind::Mechanical, "write the braces as literal ones", span, &doubled));
+                }
                 if !s.is_empty() {
                     parts.push(LexPart::Lit(std::mem::take(&mut s)));
                 }

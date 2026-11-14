@@ -3,6 +3,30 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.60.0
+- Fresh agents tried v0.59 on three tasks from the specification alone: sorting a CSV file of a
+  million records by several keys, timed against Rust and C++; a small grep whose patterns must
+  never take exponential time; and a radius and a farthest node added to round eight's routes
+  program by a maintainer who had not written it. 37 of 37, 55 of 55 and 32 of 32 hidden tests
+  pass, and `verify` ends clean on all three. The CSV sorter takes 0.70x Rust's CPU time on a
+  million records; the grep answers `(a*)*b` on 100,000 `a`s in 15 ms with a lazy DFA.
+- `golden check` checks every approved case of a file, not only up to the first that differs, names
+  each that differs with its output and diff written, and writes what the new cases print even
+  when an approved one differs; `--json` gives each case's result. The routes maintainer approved
+  four changed goldens before reading them, as nothing showed three of them.
+- `"a{2}"` is an error with a fix to `"a{{2}}"`: it interpolated the literal 2, and a grep test of
+  `a{2}` compared `a2` with `a2` and passed.
+- `bytes_of([])` takes the element type from `bytes_of`'s parameter, as a declared function's does.
+- `mutate` lists each allowed survivor, and a stale allow says how many of its mutants only usage
+  killed (they change nothing but the steps, so the reason may still hold).
+- A file that does not compile keeps its other findings open, and a failing test keeps `untested`
+  and `unreached` open, rather than resolving them and opening them again under new numbers.
+- `unreached` names an `if` expression's values and a `let ... else`'s block as written; `fmt`
+  splits a long list inside a call of one argument (`return Ok(Table {` ... `});`, `bytes_of([`
+  ... `])`), so a file laid out by an older version may need `anvil fmt` once; `hot` says a
+  run too short to sample was mostly starting and ending; the specification says how large
+  generated inputs get, when scanning eight bytes at a time pays, and that arrays of structs are flat.
+
 ## 0.59.0
 - What round eight asked for and v0.58 left. `parallel_map`'s workers share what the function
   captures and the input's elements instead of each copying them: the routes program peaked at

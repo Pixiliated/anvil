@@ -4320,3 +4320,107 @@ fn approved_usage_says_which_inputs_its_property_tests_had() {
     assert!(text.contains("unchanged, now noted as measured with today's inputs"), "{text}");
     assert!(std::fs::read_to_string(&file).unwrap().starts_with("inputs: 2\n"));
 }
+
+#[test]
+fn golden_check_names_every_case_that_differs_and_writes_the_new_ones() {
+    let p = hello_project("golden_every_case");
+    p.write("src/hello.anv", "fn main() uses io {\n    print(\"hi {args().len()}\");\n}\n");
+    p.write("golden/src/hello.anv.in", "---\n");
+    p.write("golden/src/hello.anv.one.in", "arg: x\n---\n");
+    p.write("golden/src/hello.anv.two.in", "arg: x\narg: y\n---\n");
+    assert!(p.anvil(&["golden", "approve", "src/hello.anv"]).status.success());
+    // main and both approved cases change, and a new case comes.
+    p.write("src/hello.anv", "fn main() uses io {\n    print(\"hello {args().len()}\");\n}\n");
+    p.write("golden/src/hello.anv.three.in", "arg: a\narg: b\narg: c\n---\n");
+    let text = String::from_utf8_lossy(&p.anvil(&["golden", "check", "src/hello.anv"]).stdout).to_string();
+    assert!(text.contains("case(s) `one`, `two` differ too"), "{text}");
+    assert!(text.contains("1 case(s) have no approved output yet: `three`"), "{text}");
+    for f in ["hello.anv.one.out", "hello.anv.two.diff", "hello.anv.three.out"] {
+        assert!(p.0.join("out/golden/src").join(f).is_file(), "{f} not written: {text}");
+    }
+    let v = p.json(&["golden", "check", "src/hello.anv"]);
+    let cases: Vec<(String, String)> = v["results"][0]["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["case"].as_str().unwrap().to_string(), c["status"].as_str().unwrap().to_string()))
+        .collect();
+    assert!(
+        cases.contains(&("two".into(), "differs".into())) && cases.contains(&("three".into(), "missing".into())),
+        "{v}"
+    );
+}
+
+#[test]
+fn a_literal_alone_in_braces_is_an_error_with_a_fix() {
+    let p = hello_project("literal_braces");
+    p.write("src/lit.anv", "fn main() uses io {\n    let n: i64 = 2;\n    print(\"a{2} b{n} c{-1} d{true}\");\n}\n");
+    let text = String::from_utf8_lossy(&p.anvil(&["check", "src/lit.anv"]).stderr).to_string();
+    assert_eq!(text.matches("error[E0004]").count(), 3, "{text}");
+    assert!(text.contains("`{2}` in a string interpolates the literal 2"), "{text}");
+    assert!(p.anvil(&["fix", "src/lit.anv"]).status.success());
+    let out = p.anvil(&["run", "src/lit.anv"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "a{2} b2 c{-1} d{true}\n");
+}
+
+#[test]
+fn bytes_of_gives_an_empty_array_its_type() {
+    let p = hello_project("bytes_of_empty");
+    p.write("src/b.anv", "fn main() uses io {\n    var out: bytes = bytes_of([]);\n    out = out + bytes_of([104, 10]);\n    print_raw(out);\n}\n");
+    let out = p.anvil(&["run", "src/b.anv"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "h\n", "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn mutate_lists_what_it_allowed_and_says_when_only_usage_killed() {
+    let p = hello_project("mutate_allows");
+    p.write(
+        "src/m.anv",
+        "allow mutants \"rounds only repeat the same work\"\nconst ROUNDS: i64 = 2;\n\npub fn last(x: i64) -> i64 {\n    var t: i64 = 0;\n    for _k in 0..ROUNDS {\n        t = x;\n    }\n    return t;\n}\n\nallow mutants \"zero is never asked about\"\npub fn positive(x: i64) -> bool {\n    return x > 0;\n}\n\ntest \"last\" {\n    assert(last(5) == 5);\n}\n\ntest \"positive\" {\n    assert(positive(5) && !positive(-5));\n}\n",
+    );
+    assert!(p.anvil(&["usage", "approve", "src/m.anv"]).status.success());
+    let text = String::from_utf8_lossy(&p.anvil(&["mutate", "src/m.anv"]).stdout).to_string();
+    assert!(text.contains("allowed: `>` to `>=` in `positive`"), "{text}");
+    // ROUNDS + 1 only repeats the work: the approved steps notice it, nothing else could.
+    assert!(text.contains("every mutant of `ROUNDS` is killed (1 only by usage"), "{text}");
+}
+
+#[test]
+fn unreached_names_if_values_and_let_else_blocks_as_written() {
+    let p = hello_project("unreached_words");
+    p.write(
+        "src/u.anv",
+        "pub fn pick(x: i64) -> i64 {\n    return if x > 0 { x } else { -x };\n}\n\npub fn first(xs: [i64]) -> i64 {\n    let i: i64 = xs.len().checked_sub(1) else {\n        return 0;\n    };\n    return xs[i];\n}\n\npub fn capped(x: i64) -> i64 {\n    return if x > 100 { 100 } else { x };\n}\n\ntest \"capped\" {\n    assert(capped(3) == 3);\n}\n\ntest \"pick\" {\n    assert(pick(3) == 3);\n}\n\ntest \"first\" {\n    assert(first([4, 5]) == 5);\n}\n",
+    );
+    let all = p.json(&["verify"]).to_string();
+    assert!(all.contains("the `else` value of the `if` expression"), "{all}");
+    assert!(all.contains("the first value of the `if` expression"), "{all}");
+    assert!(all.contains("the `else` block of the `let ... else`"), "{all}");
+}
+
+#[test]
+fn a_file_that_does_not_compile_keeps_its_other_findings_open() {
+    let p = hello_project("record_keeps");
+    p.write(
+        "src/k.anv",
+        "pub fn f(x: i64) -> i64 {\n    return x + 1;\n}\n\ntest \"f\" {\n    assert(f(1) == 2);\n}\n",
+    );
+    let ids = |v: &serde_json::Value| -> Vec<i64> {
+        v["open"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["file"] == "src/k.anv" && f["check"] == "usage")
+            .map(|f| f["id"].as_i64().unwrap())
+            .collect()
+    };
+    let before = ids(&p.json(&["verify"]));
+    assert_eq!(before.len(), 1);
+    p.write("src/k.anv", "pub fn f(x: i64) -> i64 {\n    return x + ;\n}\n");
+    let _ = p.json(&["verify"]);
+    p.write(
+        "src/k.anv",
+        "pub fn f(x: i64) -> i64 {\n    return x + 1;\n}\n\ntest \"f\" {\n    assert(f(1) == 2);\n}\n",
+    );
+    assert_eq!(ids(&p.json(&["verify"])), before, "the usage finding came back under a new number");
+}

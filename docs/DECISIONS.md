@@ -860,6 +860,17 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M59 (v0.60)
+
+- **A literal alone in braces is an error, not a lint.** It cannot mean anything but text, so a
+  warning would only delay the fix; the mechanical fix doubles the braces.
+- **`golden check` runs every case even after one differs.** A case is a run of the interpreter,
+  cheap next to building and reading; seeing every changed case at once is what approving needs.
+- **No `assume` in property tests.** Discarding cases checks less while still passing; a sample fn
+  makes the inputs valid instead, and the specification now says how large inputs get.
+- **Findings a run cannot judge are kept, not resolved.** A record that shows a regression nobody
+  had is worse than one that shows a finding a little longer than it lasted.
+
 ## M58 (v0.59)
 
 - **Workers share frozen values rather than atomic counts everywhere.** Counting atomically always

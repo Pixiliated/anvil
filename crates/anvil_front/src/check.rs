@@ -1853,7 +1853,7 @@ impl<'a> Checker<'a> {
             ));
         }
         let variant = if is_result { "Err" } else { "None" };
-        let body = self.marked(b, at, BranchKind::Arm(variant.to_string()), body);
+        let body = self.marked(b, at, BranchKind::LetElse(variant.to_string()), body);
         self.close_scope(b, end);
         let held = self.hidden(b, e.ty.clone());
         let m = meta(name.span, Some(*kw_span), *mutable);
@@ -3534,8 +3534,8 @@ impl<'a> Checker<'a> {
                         "an `if` that gives a value needs one from each branch",
                     ));
                 }
-                let then_branch = self.branch_id(b, yes.span, BranchKind::Then);
-                let else_branch = self.branch_id(b, no.span, BranchKind::Else);
+                let then_branch = self.branch_id(b, yes.span, BranchKind::ThenValue);
+                let else_branch = self.branch_id(b, no.span, BranchKind::ElseValue);
                 let ty = then.ty.clone();
                 let kind = ExprKind::Cond {
                     cond: Box::new(cond),
@@ -4481,7 +4481,12 @@ impl<'a> Checker<'a> {
         ) {
             self.note_alloc(b, callee.span, &format!("`{name}`"));
         }
-        let vals: Vec<Expr> = args.iter().map(|a| self.expr(b, &a.value)).collect();
+        // A built-in's parameter gives its argument a type as a declared one does: `bytes_of([])`.
+        let hint = match name {
+            "bytes_of" => Some(Ty::Array(Box::new(Ty::I64))),
+            _ => None,
+        };
+        let vals: Vec<Expr> = args.iter().map(|a| self.expr_hint(b, &a.value, hint.as_ref())).collect();
         if vals.iter().any(|v| v.ty == Ty::Error) {
             return Self::err_expr();
         }
