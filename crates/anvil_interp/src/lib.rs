@@ -813,10 +813,24 @@ pub fn run_property(
     let test = &program.tests[index];
     let types: Vec<Ty> = test.inputs.iter().map(|l| test.locals[*l].ty.clone()).collect();
     let mut rng = gen::Rng::new(gen::test_seed(&test.name, seed));
+    // Over one or two integers, every pair of edge values is a case first: drawn at random, a
+    // pair like (-1, MIN) comes about once in 2,300 cases.
+    let edges = gen::EDGE_INTS;
+    let paired: u64 = match types.as_slice() {
+        [Ty::I64] => edges.len() as u64,
+        [Ty::I64, Ty::I64] => (edges.len() * edges.len()) as u64,
+        _ => 0,
+    };
     for case in 0..cases {
         // Small inputs first, larger as the cases go on.
         let size = 1 + case * 30 / cases.max(1);
-        let recipe: Vec<gen::Gen> = types.iter().map(|t| gen::generate(t, program, &mut rng, size)).collect();
+        let recipe: Vec<gen::Gen> = if case < paired {
+            let k = case as usize;
+            let picks = [edges[k % edges.len()], edges[k / edges.len()]];
+            (0..types.len()).map(|i| gen::Gen::Plain(Value::I64(picks[i]))).collect()
+        } else {
+            types.iter().map(|t| gen::generate(t, program, &mut rng, size)).collect()
+        };
         let inputs = match realize_all(program, &recipe, max_steps, rec.as_deref_mut(), host.reborrow()) {
             Ok(inputs) => inputs,
             Err(m) => return Property::Unmade(m),
@@ -2223,6 +2237,17 @@ impl<'p, 'h> Interp<'p, 'h> {
                     _ => a.saturating_mul(c),
                 })
             }
+            Builtin::CheckedNeg => option(x.as_i64().checked_neg().map(Value::I64)),
+            Builtin::CheckedAdd | Builtin::CheckedSub | Builtin::CheckedMul | Builtin::CheckedDiv => {
+                let (a, c) = (x.as_i64(), self.int(&args[1], frame)?);
+                let v = match b {
+                    Builtin::CheckedAdd => a.checked_add(c),
+                    Builtin::CheckedSub => a.checked_sub(c),
+                    Builtin::CheckedMul => a.checked_mul(c),
+                    _ => a.checked_div(c),
+                };
+                option(v.map(Value::I64))
+            }
             Builtin::SaturatingPow { site } => {
                 let (a, n) = (x.as_i64(), self.int(&args[1], frame)?);
                 if n < 0 {
@@ -2363,12 +2388,17 @@ impl<'p, 'h> Interp<'p, 'h> {
                 Value::Void
             }
             Builtin::PrintRaw => {
-                let text = x.as_str().to_string();
+                // Bytes go out as they are; a trace shows them as text, invalid UTF-8 replaced.
+                let raw: &[u8] = match &x {
+                    Value::Bytes(b) => b,
+                    other => other.as_str().as_bytes(),
+                };
                 if let Some(r) = &mut self.rec {
                     let (step, depth) = (self.taken, self.depth);
-                    r.event(None, || Event::Print { step, depth, text: text.clone(), stderr: false });
+                    let text = String::from_utf8_lossy(raw).into_owned();
+                    r.event(None, || Event::Print { step, depth, text, stderr: false });
                 }
-                self.out.write_all(text.as_bytes()).expect("stdout write failed");
+                self.out.write_all(raw).expect("stdout write failed");
                 Value::Void
             }
             Builtin::Panic { site } => return panic(format!("{} ({site})", x.as_str())),

@@ -589,10 +589,29 @@ pub fn run(
 
 pub fn build(root: &Path, file: &str, out: Option<&str>, asm: bool, release: bool) -> Report {
     let (_, program) = try_report!(with_main(root, file));
+    // `-o` always names the executable: a name for code is a mistake that would overwrite it with one.
+    if let Some(o) = out.filter(|_| asm) {
+        let ext = Path::new(o).extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ["c", "clif", "s", "asm", "txt"].contains(&ext) {
+            return Report::usage(format!(
+                "-o names the executable, and --asm prints the code to stdout; write `anvil build {file} --asm{} > {o}`",
+                if release { " --release" } else { "" }
+            ));
+        }
+    }
     let out: PathBuf = match out {
         Some(o) => root.join(o),
         None => root.join(file).with_extension(std::env::consts::EXE_EXTENSION),
     };
+    if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty() && !d.is_dir()) {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            return Report::failed(
+                json!({ "ok": false, "error": format!("cannot make {}: {e}", dir.display()) }),
+                format!("error: cannot make {}: {e}\n", dir.display()),
+                EXIT_FAILED,
+            );
+        }
+    }
     let work = std::env::temp_dir().join(format!("anvil_build_{}_{}", std::process::id(), unique()));
     let result = if release {
         anvil_codegen::build_exe_release(&program, &out, &work).and_then(|()| {

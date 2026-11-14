@@ -8,7 +8,7 @@
 
 use crate::ast::*;
 use crate::diag::{Diagnostic, FixKind};
-use crate::lexer;
+use crate::lexer::{self, Tok};
 use crate::span::{SourceFile, Span};
 use std::cell::RefCell;
 
@@ -89,7 +89,58 @@ pub fn format_file(src: &SourceFile, file: &File) -> Result<String, Diagnostic> 
         )
         .note("put it on its own line before the statement, or at the end of the line the statement ends on", None));
     }
+    // The layout must keep every token: a formatter that drops source text says so instead.
+    let (Ok(was), Ok(now)) = (lexer::lex(&src.text), lexer::lex(&p.out)) else { return Ok(p.out) };
+    // Counted, not in order: the layout puts an import's names in order, and that is all it moves.
+    let (was, now) = (token_words(&was), token_words(&now));
+    let mut left: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (w, _) in &now {
+        *left.entry(w.as_str()).or_default() += 1;
+    }
+    let lost = was.iter().find(|(w, _)| match left.get_mut(w.as_str()) {
+        Some(n) if *n > 0 => {
+            *n -= 1;
+            false
+        }
+        _ => true,
+    });
+    let added = left.values().any(|&n| n > 0);
+    if lost.is_some() || added {
+        let span = lost.or(was.last()).map_or(Span::new(0, 0), |w| w.1);
+        return Err(Diagnostic::new(
+            "E0111",
+            span,
+            "the layout has no place for this, so formatting would drop it; this is a bug in anvil fmt",
+        )
+        .note("write the code another way around it, and report the file", None));
+    }
     Ok(p.out)
+}
+
+/// Each token as text without its position, leaving out a comma that ends a list (the layout may
+/// add or remove one), with the span it came from.
+fn token_words(toks: &[lexer::Token]) -> Vec<(String, Span)> {
+    fn word(t: &Tok) -> String {
+        match t {
+            Tok::Interp(parts) => parts
+                .iter()
+                .map(|p| match p {
+                    lexer::LexPart::Lit(s) => format!("{s:?}"),
+                    lexer::LexPart::Code(code) => code.iter().map(|c| word(&c.tok)).collect::<Vec<_>>().join(" "),
+                })
+                .collect::<Vec<_>>()
+                .join(" | "),
+            t => format!("{t:?}"),
+        }
+    }
+    let mut out = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        let closes = matches!(toks.get(i + 1).map(|n| &n.tok), Some(Tok::RParen | Tok::RBracket | Tok::RBrace));
+        if !(t.tok == Tok::Comma && closes) {
+            out.push((word(&t.tok), t.span));
+        }
+    }
+    out
 }
 
 /// A comment between a function's `allow` lines and the function: its doc, which goes above them.
@@ -666,7 +717,8 @@ impl Printer<'_> {
         let head = format!("{pat} =>");
         let inner = Span::new(a.body.span.start + 1, a.body.span.end - 1);
         if let ([only], false) = (a.body.stmts.as_slice(), self.has_comments(inner.start, inner.end)) {
-            if let Some(t) = self.simple(only) {
+            // A statement with an `allow` before it keeps its lines: one line has no room for it.
+            if let (Some(t), true) = (self.simple(only), only.allows.is_empty()) {
                 let one = format!("{head} {{ {t} }}");
                 if self.depth * INDENT.len() + one.len() <= WIDTH && !one.contains('\n') {
                     self.line(&one);

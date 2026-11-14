@@ -114,3 +114,24 @@ fn a_long_let_else_puts_its_list_one_element_per_line() {
         "fn main() -> i64 {\n    let v: i64 = pick(a: 1, b: 2) else {\n        return 1;\n    };\n    return v;\n}\n";
     assert_eq!(anvil_front::fmt::format(&SourceFile::new("t.anv", short.to_string())).unwrap(), short);
 }
+
+#[test]
+fn an_allowed_statement_alone_in_an_arm_keeps_its_allow() {
+    let text = "enum E {
+    A,
+    B,
+}
+
+pub fn f(e: E) -> i64 {
+    match e {
+        A => {
+            allow mutants \"never B here\"
+            return 1;
+        }
+        B => { return 2; }
+    }
+}
+";
+    let out = anvil_front::fmt::format(&SourceFile::new("t.anv", text.to_string())).unwrap();
+    assert_eq!(out, text);
+}

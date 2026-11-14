@@ -52,7 +52,7 @@ pub const TYPE_NAMES: &[&str] = &["i64", "f64", "bool", "str", "bytes", "Option"
 /// CONSTRUCTORS; a test keeps them in step).
 pub const BUILTIN_SIGNATURES: &[(&str, &str)] = &[
     ("print", "print(x) uses io: writes an i64, f64, bool or str and a newline"),
-    ("print_raw", "print_raw(text: str) uses io: writes the text with no newline"),
+    ("print_raw", "print_raw(text: str) uses io: writes the text (or bytes, as they are) with no newline"),
     ("assert", "assert(cond: bool)"),
     ("panic", "panic(message: str): stops the program with the message; a branch that ends in it needs no test"),
     ("sqrt", "sqrt(x: f64) -> f64, halving the unit"),
@@ -115,6 +115,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("i64", "saturating_sub", "saturating_sub(other: i64) -> i64"),
     ("i64", "saturating_mul", "saturating_mul(other: i64) -> i64"),
     ("i64", "saturating_pow", "saturating_pow(n: i64) -> i64"),
+    ("i64", "checked_add", "checked_add(n: i64) -> Option[i64]"),
+    ("i64", "checked_sub", "checked_sub(n: i64) -> Option[i64]"),
+    ("i64", "checked_mul", "checked_mul(n: i64) -> Option[i64]"),
+    ("i64", "checked_div", "checked_div(n: i64) -> Option[i64]"),
+    ("i64", "checked_neg", "checked_neg() -> Option[i64]"),
     ("i64", "bit_len", "bit_len() -> i64"),
     ("i64", "leading_zeros", "leading_zeros() -> i64"),
     ("i64", "trailing_zeros", "trailing_zeros() -> i64"),
@@ -4577,8 +4582,8 @@ impl<'a> Checker<'a> {
                 Expr { kind: ExprKind::Builtin(Builtin::Panic { site }, vec![x]), ty: Ty::Void }
             }
             "print_raw" => {
-                if t != Ty::Str {
-                    return bad(self, "a str");
+                if t != Ty::Str && t != Ty::Bytes {
+                    return bad(self, "a str or bytes");
                 }
                 Expr { kind: ExprKind::Builtin(Builtin::PrintRaw, vec![x]), ty: Ty::Void }
             }
@@ -4924,11 +4929,11 @@ impl<'a> Checker<'a> {
         let want_args = match m {
             "pop" | "len" | "keys" | "values" | "trim" | "parse_i64" | "parse_f64" | "to_bytes" | "to_str" | "hex"
             | "to_array" | "to_upper" | "to_lower" | "chars" | "sorted" | "reversed" | "bit_len" | "leading_zeros"
-            | "trailing_zeros" => Some(0),
+            | "trailing_zeros" | "checked_neg" => Some(0),
             "push" | "remove" | "has" | "get" | "contains" | "find" | "starts_with" | "ends_with" | "split" | "xor"
             | "unsigned_shr" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
             | "saturating_sub" | "saturating_mul" | "saturating_pow" | "join" | "fixed" | "parallel_map"
-            | "word_at" | "word_bytes" => Some(1),
+            | "word_at" | "word_bytes" | "checked_add" | "checked_sub" | "checked_mul" | "checked_div" => Some(1),
             "replace" | "find_from" => Some(2),
             _ => None,
         };
@@ -5039,6 +5044,11 @@ impl<'a> Checker<'a> {
             ("saturating_sub", Ty::I64) => (Builtin::SaturatingSub, Ty::I64),
             ("saturating_mul", Ty::I64) => (Builtin::SaturatingMul, Ty::I64),
             ("saturating_pow", Ty::I64) => (Builtin::SaturatingPow { site: site.clone() }, Ty::I64),
+            ("checked_add", Ty::I64) => (Builtin::CheckedAdd, self.option_of(Ty::I64)),
+            ("checked_sub", Ty::I64) => (Builtin::CheckedSub, self.option_of(Ty::I64)),
+            ("checked_mul", Ty::I64) => (Builtin::CheckedMul, self.option_of(Ty::I64)),
+            ("checked_div", Ty::I64) => (Builtin::CheckedDiv, self.option_of(Ty::I64)),
+            ("checked_neg", Ty::I64) => (Builtin::CheckedNeg, self.option_of(Ty::I64)),
             ("bit_len", Ty::I64) => (Builtin::BitLen, Ty::I64),
             ("leading_zeros", Ty::I64) => (Builtin::LeadingZeros, Ty::I64),
             ("trailing_zeros", Ty::I64) => (Builtin::TrailingZeros, Ty::I64),
@@ -5077,7 +5087,8 @@ impl<'a> Checker<'a> {
                     }
                     Ty::I64 => {
                         "i64 has xor, unsigned_shr, wrapping_add, wrapping_sub, wrapping_mul, saturating_add, \
-                         saturating_sub, saturating_mul, saturating_pow, bit_len, leading_zeros and trailing_zeros"
+                         saturating_sub, saturating_mul, saturating_pow, checked_add, checked_sub, checked_mul, \
+                         checked_div, checked_neg, bit_len, leading_zeros and trailing_zeros"
                     }
                     Ty::Bytes => "bytes have len, to_str, hex, to_array and word_at",
                     Ty::Map(..) => "maps have len, has, get, set, remove, keys and values",

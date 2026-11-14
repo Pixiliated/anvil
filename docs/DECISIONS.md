@@ -860,6 +860,20 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M55 (v0.56)
+
+- **`print_raw` takes bytes rather than a new function.** It already writes without a newline and
+  bytes and text share one layout in the runtime, so the one builtin covers both. Goldens still hold
+  output as text: bytes that are not UTF-8 compare as U+FFFD on both sides, which is noted, not fixed.
+- **Checked arithmetic returns `Option`.** It is the value the operators would panic on, as a value;
+  saturating results compared with wrapping ones look like it and are wrong for `*`.
+- **`fmt` checks its own output's tokens.** A layout that loses a token is a bug in the formatter, and
+  writing the file anyway loses what someone wrote. It now refuses with E0111 and the place.
+- **Edge pairs only for one or two integers.** Every pair is 36 cases of the 100; three integers
+  would be 216, more than a run, and other types already mix edges in at random.
+- **`filled` is a library function, not a builtin.** It gives the one call agents wrote by hand;
+  reserving capacity for any element type would need a runtime allocator per layout.
+
 ## M54 (v0.55)
 
 - **A golden shows a hash of what a run wrote, not the bytes.** Programs write binary files and files

@@ -609,7 +609,8 @@ UTF-8.
 | `read_bytes(path)` | `Result[bytes, FileError]`: the whole file, any bytes; needs `uses fs` |
 | `write_bytes(path: p, data: d)` | like `write_file`; needs `uses fs` |
 
-Bytes cannot be changed in place (E0310) or printed: print `b.hex()`. Traces show them as
+Bytes cannot be changed in place (E0310). `print_raw(b)` writes them to stdout as they are, any
+byte values; `print` takes text, so show them there with `b.hex()`. Traces show them as
 `bytes_of([104, 105])`, and property tests generate them.
 
 ## Maps
@@ -636,7 +637,9 @@ for name in ages.keys() {
 - `set` and `remove` change the map in place, so they need a `var`; `set` names its arguments
   like any call with two parameters.
 - A literal `[k: v, ...]` that repeats a key panics. `[:]` needs an expected type.
-- Maps are values like arrays: assigning or passing one gives an independent copy.
+- Maps are values like arrays: assigning or passing one gives an independent copy. So does reading
+  a value out with `get` while the map still holds it: to change an array held in a map, take it
+  out with `remove`, change it, and `set` it back, and nothing is copied.
 
 ## Generics
 
@@ -746,7 +749,8 @@ match s {
 - Variants have named fields, or none. Construct with `Enum.Variant(...)`, which follows the
   call rules: one field positional, two or more named in order. A variant without fields is
   written `Enum.Variant`.
-- `match` is a statement. It lists **every variant exactly once**; there is no catch-all arm,
+- `match` is a statement, over any expression (`match stack.pop() { ... }`). It lists **every
+  variant exactly once**; there is no catch-all arm,
   so adding a variant makes every match that forgets it an error. One arm can name several:
   `Red | Green => { ... }`, with their fields ignored and nothing bound. A variant named alone,
   `Circle => { ... }`, ignores its fields likewise.
@@ -804,6 +808,11 @@ Rust.
   panicking, so a `steps` bound that grows too fast for i64 is one expression:
   `steps 1000.saturating_mul(250.saturating_pow(depth))`. `saturating_pow` with `n` below 0 panics;
   `x.saturating_pow(0)` is 1.
+- **Checked arithmetic**, for a program that reports overflow as a value: `a.checked_add(b)`,
+  `a.checked_sub(b)`, `a.checked_mul(b)`, `a.checked_div(b)` and `a.checked_neg()` are
+  `Option[i64]`: `Some` of the result, or `None` where the operator would panic (overflow, or a
+  zero divisor; `MIN / -1` overflows). Testing a saturating result against a wrapping one is not
+  the same: `69 * MIN` saturates and wraps to the same value.
 - `a.leading_zeros()` and `a.trailing_zeros()` count the zero bits above the highest set bit and below
   the lowest, `a` taken as unsigned: 64 for 0. Each is one machine instruction.
 - `a.bit_len()` is the number of bits it takes to write `a` taken as unsigned: 0 for 0, 8 for 255,
@@ -830,7 +839,7 @@ target's bounds are checked.
 | Call | Meaning |
 |---|---|
 | `print(x)` | writes the text of `x` (`i64`, `f64`, `bool` or `str`), then a newline; needs `uses io` |
-| `print_raw(text)` | writes the `str` with no newline; needs `uses io` |
+| `print_raw(text)` | writes the `str`, or `bytes` as they are, with no newline; needs `uses io` |
 | `eprint(x)` | the same as `print`, to stderr; needs `uses io` |
 | `panic(message)` | stops the program with `panic: <message> (<where>)`. It ends a path like `return`, and a branch that ends in it needs no test |
 | `exit(code)` | ends the program with the code (0..=255, else a panic); nothing after it runs, so it ends a function's path like `return`; in a test it is a failure; needs `uses io` |
@@ -929,7 +938,8 @@ test "sort keeps the length" for all xs: [i64] {
 
 It runs 100 cases (`--cases N`), small inputs first. The inputs come from a generator seeded by
 the test's name (and `--seed N`, default 0), so every run sees the same cases. Any type works:
-integers include 0, -1 and the extremes, floats are finite, text includes characters of two and
+integers include 0, -1 and the extremes (a test over one or two integers first runs every pair of
+0, 1, -1, 2, MAX and MIN), floats are finite, text includes characters of two and
 three bytes, and arrays, maps, structs and enums are built from their parts. A failing case is
 shrunk while it still fails, and reported with its smallest inputs: `for all: xs: [-1]`.
 
@@ -980,6 +990,7 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
 - Keep each table slot to two numbers, packing fields into one `i64` with shifts and masks. Copy what
   must be compared into one flat array rather than reaching back into the input.
 - Pick the top few by walking the table once rather than sorting everything.
+- Make a table of `n` zeros with `filled(x: 0, n: n)` from std.list.
 - Build output in one `str` with `s = s + ...`: interpolated numbers are written onto its end with no
   text of their own in between. Print it once.
 - Build binary output a word at a time: gather eight bytes into an `i64` and append
@@ -994,7 +1005,8 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
 anvil check   file.anv                 type-check
 anvil run     file.anv [--max-steps N] [--input FILE] [-- ARGS...]
                                        interpret (the reference semantics)
-anvil build   file.anv [-o out] [--asm] [--release]
+anvil build   file.anv [-o out] [--asm] [--release]  (-o names the executable; its directory is
+                                       made if missing; --asm prints the code to stdout)
                                        native executable via Cranelift, for the host:
                                        Windows x64 (MSVC), Linux or macOS (x86-64, ARM64);
                                        --release goes through C (see below)
@@ -1130,7 +1142,9 @@ written by hand: a line `arg: VALUE` per argument and `env: NAME=value` per vari
 have more goldens, one per **case**: `golden/<file>.<case>.in` (the case named with letters,
 digits, `_` and `-`, as in `golden/src/main.anv.no-args.in`) gives a run its input, and
 `golden/<file>.<case>.out` holds what it did, so an error path is approved beside the main one.
-`golden approve` approves every case of the file, `golden check` and `verify` check each and
+`golden approve` approves every case of the file (showing in full only what is new or changed, then a
+count of each), `golden check` and `verify` check each approved one, before naming those not
+approved yet, and
 name the first that differs, and coverage counts what every case ran. `golden check --native` also builds each program and
 requires the executable to match and to free every object. Only `golden approve` writes one,
 after the output has been read. The **record** (`anvil_record.db`, not checked in) keeps
@@ -1277,7 +1291,9 @@ test or sample fn uses (an oracle, an assert helper); a mutant there changes wha
 are listed (`test_helpers`). A function nothing uses at all is mutated, and its survivors say
 that nothing runs it.
 
-Some survivors change nothing a program can see, like `<` for `<=` in a `min`, where both pick
+Sentinel numbers breed survivors: where `-1` means none and only `< 0` is tested, `-2` does as
+well; an `Option` has no such neighbour. Some survivors change nothing a program can see, like
+`<` for `<=` in a `min`, where both pick
 the same value when the two are equal. Bit idioms make them too: in `x & (x - 1)` (drop the
 lowest set bit), `x - 2` drops the same bit when bit 0 is never set; `x - (x & -x)` says the same
 with nothing to spare. `allow mutants "reason"` before the function, before one

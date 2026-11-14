@@ -181,6 +181,16 @@ pub fn range(from: i64, to: i64) -> [i64] {
     return out;
 }
 
+// n copies of x, as a table of n zeros starts; none for n of 0 or less.
+// example: filled(x: 0, n: 3) == [0, 0, 0] && filled(x: "a", n: 0).len() == 0
+pub fn filled[T](x: T, n: i64) -> [T] {
+    var out: [T] = [];
+    for _i in 0..n {
+        out.push(x);
+    }
+    return out;
+}
+
 // a's elements, then b's.
 // example: concat(a: [1], b: [2, 3]) == [1, 2, 3]
 pub fn concat[T](a: [T], b: [T]) -> [T]

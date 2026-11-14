@@ -13,5 +13,6 @@ test "example 1 of all": 9 steps, 16 bytes, 0 copied
 test "example 1 of count": 15 steps, 24 bytes, 0 copied
 test "example 1 of contains": 15 steps, 32 bytes, 0 copied
 test "example 1 of sum": 10 steps, 24 bytes, 0 copied
+test "example 1 of filled": 13 steps, 48 bytes, 0 copied
 test "example 1 of concat": 8 steps, 64 bytes, 0 copied
 test "example 1 of flatten": 16 steps, 96 bytes, 0 copied

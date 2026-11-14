@@ -772,10 +772,9 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
                 let v = try_mutant(&project, &src, &file, m, &targets, max_steps);
                 let mut f = finished.lock().expect("a mutant's worker crashed");
                 f.1 += 1;
-                if show && matches!(&v, Ok(r) if r.status == "survived") {
+                // Survivors are counted here and listed once, at the end, on stdout.
+                if matches!(&v, Ok(r) if r.status == "survived") {
                     f.2 += 1;
-                    let (l, c) = src.line_col(m.start);
-                    eprintln!("mutate: {file}:{l}:{c} survived: `{}` to `{}` in `{}`", m.from, m.to, m.function);
                 }
                 if show && f.3.elapsed().as_secs() >= 15 {
                     f.3 = Instant::now();

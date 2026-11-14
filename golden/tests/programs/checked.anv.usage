@@ -1,0 +1,2 @@
+main: 142 steps, 1005 bytes, 0 copied
+test "checked arithmetic agrees with the operators where they do not panic": 400 steps, 0 bytes, 0 copied

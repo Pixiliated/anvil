@@ -174,6 +174,7 @@ pub fn golden_approve(root: &Path, file: &str, max_steps: Option<u64>) -> Report
     }
     // Every golden of the file: its first, then each case its inputs name.
     let mut approved = Vec::new();
+    let mut changed = Vec::new();
     let mut text = String::new();
     for name in golden::names(&project, &rel) {
         let input = try_or_usage!(golden::read_input(&project, &name));
@@ -193,14 +194,33 @@ pub fn golden_approve(root: &Path, file: &str, max_steps: Option<u64>) -> Report
         let mut json = out.to_json();
         json["golden"] = json!(path.display().to_string());
         json["change"] = json!(change);
-        match golden::case_of(&name, &rel) {
+        let which = match golden::case_of(&name, &rel) {
             Some(case) => {
                 json["case"] = json!(case);
-                text.push_str(&format!("approved {rel}, case `{case}` ({change}):\n{}", out.to_text()));
+                format!("{rel}, case `{case}`")
             }
-            None => text.push_str(&format!("approved {rel} ({change}):\n{}", out.to_text())),
+            None => rel.clone(),
+        };
+        // What is new or changed is shown in full, to be read; an unchanged one is a line.
+        if change == "unchanged" {
+            text.push_str(&format!("approved {which} (unchanged)\n"));
+        } else {
+            text.push_str(&format!("approved {which} ({change}):\n{}", out.to_text()));
+            if change != "new" {
+                changed.push(format!("  {which}: {change}\n"));
+            }
         }
         approved.push(json);
+    }
+    let count = |c: &str| approved.iter().filter(|j| j["change"] == c).count();
+    let (new, same) = (count("new"), count("unchanged"));
+    text.push_str(&format!(
+        "approved {} golden(s) of {rel}: {new} new, {} changed, {same} unchanged\n",
+        approved.len(),
+        changed.len()
+    ));
+    for c in &changed {
+        text.push_str(c);
     }
     let mut json = approved[0].clone();
     json["ok"] = json!(true);

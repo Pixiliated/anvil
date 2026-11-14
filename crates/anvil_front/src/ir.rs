@@ -404,7 +404,7 @@ pub enum CmpOp {
 pub enum Builtin {
     /// Prints each argument (unit-carrying floats with their unit) then a newline.
     Print,
-    /// The text with no newline.
+    /// The text, or bytes as they are, with no newline.
     PrintRaw,
     Assert {
         message: String,
@@ -494,6 +494,13 @@ pub enum Builtin {
     SaturatingAdd,
     SaturatingSub,
     SaturatingMul,
+    /// The receiver plus, minus, times or divided by the other as `Some`, or `None` where the
+    /// operator would panic (overflow, or a zero divisor); `CheckedNeg` takes no other.
+    CheckedAdd,
+    CheckedSub,
+    CheckedMul,
+    CheckedDiv,
+    CheckedNeg,
     /// The receiver to the power of the other, stopping at the ends of i64; a negative exponent
     /// panics naming `site` (`pow_message`).
     SaturatingPow {

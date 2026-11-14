@@ -3,6 +3,28 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.56.0
+- Fresh agents tried v0.55 on three tasks from the specification alone: a web log summary timed
+  against Rust and C++, a spreadsheet evaluator with cycles and error values, and new options for
+  round six's JSON tool, given to a maintainer who had not written it. 24 of 25, 32 of 33 and 38 of
+  38 hidden tests pass, and `verify` ends clean on all three. The log summary takes 0.75x Rust's
+  CPU time and 0.32x C++'s on a 3-million-line log: its own hash table and quickselect against the
+  references' standard map and sort. Its one failure is a gap: Anvil could not write bytes that are
+  not UTF-8 to stdout. The spreadsheet's one is the task's: it allowed two readings of a space.
+- `print_raw(b)` writes `bytes` to stdout as they are.
+- `checked_add`, `checked_sub`, `checked_mul`, `checked_div` and `checked_neg` on `i64` give
+  `Option[i64]`, `None` where the operator would panic, on every backend. The spreadsheet agent
+  built overflow detection from saturating and wrapping results, which `69 * MIN` defeats.
+- `fmt` dropped an `allow mutants` line that was the only statement of a match arm, with no layout
+  left that both checked and kept it. It keeps it now, and `fmt` refuses any layout that would
+  lose a token rather than writing it.
+- `golden check` checks every approved case before naming new ones, so a changed case is no longer
+  hidden behind a new one; `golden approve` shows in full only what is new or changed, then counts.
+- A property test over one or two integers first runs every pair of the edge values: (-1, MIN) came
+  about once in 2,300 cases.
+- `filled(x, n)` in std.list makes a table of `n` copies; `build -o` makes its directory, and refuses
+  a code file's name for the executable with `--asm`; `mutate` lists each survivor once.
+
 ## 0.55.0
 - What round six asked for and v0.54 left. A golden shows each file the run wrote, kept in memory,
   as `wrote: PATH (N bytes, fnv HASH)`, on all three backends: the compressor's goldens said only

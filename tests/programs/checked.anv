@@ -1,0 +1,48 @@
+// Checked arithmetic: the value as `Some`, or `None` where the operator would panic, so a
+// program can report overflow as a value. Bytes go to stdout as they are with `print_raw`.
+import std.list.{filled};
+
+const MAX: i64 = 9_223_372_036_854_775_807;
+
+const MIN: i64 = -MAX - 1;
+
+// The value, or `-` for none.
+fn shown(o: Option[i64]) -> str {
+    match o {
+        Some(value) => { return "{value}"; }
+        None => { return "-"; }
+    }
+}
+
+fn main() uses io {
+    let pairs: [[i64]] = [
+        [2, 3],
+        [MAX, 1],
+        [MIN, 1],
+        [MIN, -1],
+        [69, MIN],
+        [-1, MIN],
+        [7, 0],
+        [-7, 2],
+        [MAX, MAX],
+    ];
+    for p in pairs {
+        let a: i64 = p[0];
+        let b: i64 = p[1];
+        print("{a} {b}: {shown(a.checked_add(b))} {shown(a.checked_sub(b))} {shown(a.checked_mul(b))} {shown(a.checked_div(b))} {shown(a.checked_neg())}");
+    }
+    let zeros: [i64] = filled(x: 0, n: 4);
+    print(zeros.len());
+    print_raw(bytes_of([104, 105, 255, 10]));
+}
+
+test "checked arithmetic agrees with the operators where they do not panic" for all a: i64, b: i64 {
+    match a.checked_add(b) {
+        Some(value) => { assert(value - b == a); }
+        None => { assert(a.saturating_add(b) == MAX || a.saturating_add(b) == MIN); }
+    }
+    match a.checked_mul(b) {
+        Some(value) => { assert(b == 0 || value / b == a); }
+        None => { assert(a != 0 && b != 0); }
+    }
+}

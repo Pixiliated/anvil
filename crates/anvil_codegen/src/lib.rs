@@ -3263,6 +3263,37 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let end = self.b.ins().select(negative, min, max);
                 return vec![self.b.ins().select(of, end, sum)];
             }
+            Builtin::CheckedAdd | Builtin::CheckedSub | Builtin::CheckedMul => {
+                let Ty::Enum(eid) = ty else { unreachable!("checked arithmetic gives an Option") };
+                let a = self.expr(&bargs[0])[0];
+                let c = self.expr(&bargs[1])[0];
+                let (v, of) = match bi {
+                    Builtin::CheckedAdd => self.b.ins().sadd_overflow(a, c),
+                    Builtin::CheckedSub => self.b.ins().ssub_overflow(a, c),
+                    _ => self.b.ins().smul_overflow(a, c),
+                };
+                let fits = self.b.ins().icmp_imm_s(IntCC::Equal, of, 0);
+                return self.option(*eid, fits, |_| vec![v]);
+            }
+            Builtin::CheckedDiv => {
+                let Ty::Enum(eid) = ty else { unreachable!("checked arithmetic gives an Option") };
+                let a = self.expr(&bargs[0])[0];
+                let c = self.expr(&bargs[1])[0];
+                // Some unless the divisor is 0 or the quotient is MIN / -1; it is only computed then.
+                let zero = self.b.ins().icmp_imm_s(IntCC::Equal, c, 0);
+                let at_min = self.b.ins().icmp_imm_s(IntCC::Equal, a, i64::MIN);
+                let minus_one = self.b.ins().icmp_imm_s(IntCC::Equal, c, -1);
+                let past = self.b.ins().band(at_min, minus_one);
+                let bad = self.b.ins().bor(zero, past);
+                let fine = self.b.ins().icmp_imm_s(IntCC::Equal, bad, 0);
+                return self.option(*eid, fine, |g| vec![g.b.ins().sdiv(a, c)]);
+            }
+            Builtin::CheckedNeg => {
+                let Ty::Enum(eid) = ty else { unreachable!("checked arithmetic gives an Option") };
+                let a = self.expr(&bargs[0])[0];
+                let fits = self.b.ins().icmp_imm_s(IntCC::NotEqual, a, i64::MIN);
+                return self.option(*eid, fits, |g| vec![g.b.ins().ineg(a)]);
+            }
             Builtin::SaturatingPow { site } => {
                 let a = self.expr(&bargs[0])[0];
                 let n = self.expr(&bargs[1])[0];
@@ -3531,6 +3562,11 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::SaturatingSub
             | Builtin::SaturatingMul
             | Builtin::SaturatingPow { .. }
+            | Builtin::CheckedAdd
+            | Builtin::CheckedSub
+            | Builtin::CheckedMul
+            | Builtin::CheckedDiv
+            | Builtin::CheckedNeg
             | Builtin::BitLen
             | Builtin::LeadingZeros
             | Builtin::TrailingZeros

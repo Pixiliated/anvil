@@ -640,24 +640,14 @@ pub fn check_file(
     // Every case without an approved output is named at once, not one per run of verify.
     let unapproved: Vec<&str> =
         all.iter().filter(|n| !path(project, n).is_file()).filter_map(|n| case_of(n, &file)).collect();
+    let shown: Vec<String> = unapproved.iter().map(|c| format!("`{c}`")).collect();
     let mut first: Option<Checked> = None;
     for name in &all {
-        if first.is_some() && !unapproved.is_empty() {
-            let mut done = first.take().expect("checked just above");
-            let shown: Vec<String> = unapproved.iter().map(|c| format!("`{c}`")).collect();
-            for case in &unapproved {
-                let _ = preview(project, &format!("{file}.{case}"), program.clone(), max_steps);
-            }
-            done.status = "missing";
-            done.detail = Some(format!(
-                "{} case(s) have no approved output: {}; what each prints now is in out/golden/{file}.<case>.out; check it, then `anvil golden approve {file}`",
-                unapproved.len(),
-                shown.join(", ")
-            ));
-            done.cases.clear();
-            return done;
-        }
         let name = name.as_str();
+        // The approved cases are checked first, so one that changed is not hidden behind new ones.
+        if case_of(name, &file).is_some_and(|c| unapproved.contains(&c)) {
+            continue;
+        }
         let mut c = check_golden(project, &file, name, program.clone(), native_too, release, max_steps);
         let Some(case) = case_of(name, &file) else {
             if c.status == "missing" && !unapproved.is_empty() {
@@ -676,6 +666,14 @@ pub fn check_file(
                 ));
             }
             if c.failed() {
+                if c.status != "missing" && !unapproved.is_empty() {
+                    let detail = c.detail.take().unwrap_or_default();
+                    c.detail = Some(format!(
+                        "{detail}; and {} case(s) have no approved output yet: {}",
+                        unapproved.len(),
+                        shown.join(", ")
+                    ));
+                }
                 return c;
             }
             first = Some(c);
@@ -684,14 +682,34 @@ pub fn check_file(
         let mut done = first.take().expect("the first golden is checked first");
         if c.failed() {
             let detail = c.detail.take().unwrap_or_default();
+            let also = if unapproved.is_empty() {
+                String::new()
+            } else {
+                format!("; and {} case(s) have no approved output yet: {}", unapproved.len(), shown.join(", "))
+            };
             done.status = c.status;
-            done.detail = Some(format!("case `{case}` ({}): {detail}", rel(project, &input_path(project, name))));
+            done.detail = Some(format!("case `{case}` ({}): {detail}{also}", rel(project, &input_path(project, name))));
             return done;
         }
         done.cases.push((case.to_string(), c.counts.expect("a matching run was counted")));
         first = Some(done);
     }
-    first.expect("every file has a first golden")
+    let mut done = first.expect("every file has a first golden");
+    if !unapproved.is_empty() {
+        // Every case without an approved output is named at once, and run so it can be read first.
+        for case in &unapproved {
+            let _ = preview(project, &format!("{file}.{case}"), program.clone(), max_steps);
+        }
+        done.status = "missing";
+        done.detail = Some(format!(
+            "{} case(s) have no approved output: {}; what each prints now is in out/golden/{file}.<case>.out; check \
+             it, then `anvil golden approve {file}`",
+            unapproved.len(),
+            shown.join(", ")
+        ));
+        done.cases.clear();
+    }
+    done
 }
 
 /// Runs a golden that has no approved output yet and writes what it prints to out/golden, so it

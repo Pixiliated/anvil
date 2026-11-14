@@ -422,6 +422,15 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] What round two asked for and did not get: describing a valid struct to the contract lint, so it
   need not be switched off; several goldens per program (both in v0.51); tuples stay out (DECISIONS, M38)
 
+## M55: Proving ground, seventh round (v0.56)
+- [x] Fresh agents built a log summary and a spreadsheet evaluator, and extended round six's JSON
+  tool, from the specification alone; the log summary takes 0.75x Rust's time
+- [x] What they found: no way to write raw bytes; no checked arithmetic; `fmt` dropping an allow;
+  `golden check` hiding a changed case behind new ones; edge integers never paired
+- [x] Smaller: `filled`, `build -o` directories and code names, one line per survivor
+- [ ] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
+  twice); goldens of output that is not UTF-8 compare it as text
+
 ## M54: What round six asked for (v0.55)
 - [x] Goldens show the files a run wrote, on every backend, so a change to them fails
 - [x] `usage` names the functions whose counts moved, from parts the record keeps; renames are said

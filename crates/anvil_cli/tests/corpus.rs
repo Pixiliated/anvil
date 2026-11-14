@@ -4007,3 +4007,63 @@ test \"unused\" {
     let v = p.json(&["check", "src/clash.anv"]);
     assert!(v.to_string().contains("callers name it too"), "{v}");
 }
+
+#[test]
+fn golden_check_names_a_changed_case_beside_new_ones_and_approve_counts_them() {
+    let p = hello_project("golden_changed_and_new");
+    p.write("golden/src/hello.anv.in", "---\n");
+    p.write("golden/src/hello.anv.loud.in", "arg: x\n---\n");
+    assert!(p.anvil(&["golden", "approve", "src/hello.anv"]).status.success());
+    // An approved case changes, and a new case comes: the change is not hidden behind the new one.
+    p.write("src/hello.anv", "fn main() uses io {\n    print(\"hello there\");\n}\n");
+    p.write("golden/src/hello.anv.quiet.in", "---\n");
+    let out = p.anvil(&["golden", "check", "src/hello.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("DIFFERS") && text.contains("and 1 case(s) have no approved output yet: `quiet`"), "{text}");
+    let out = p.anvil(&["golden", "approve", "src/hello.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("approved 3 golden(s) of src/hello.anv: 1 new, 2 changed, 0 unchanged"), "{text}");
+    let out = p.anvil(&["golden", "approve", "src/hello.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("approved src/hello.anv, case `loud` (unchanged)\n"), "{text}");
+    assert!(!text.contains("---"), "unchanged goldens are not shown in full: {text}");
+}
+
+#[test]
+fn build_makes_its_directory_and_refuses_code_names_for_the_executable() {
+    let p = hello_project("build_dirs");
+    let out = p.anvil(&["build", "src/hello.anv", "-o", "out/bin/hello.exe"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(p.0.join("out/bin/hello.exe").is_file());
+    let out = p.anvil(&["build", "src/hello.anv", "--asm", "--release", "-o", "out/hello.c"]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("anvil build src/hello.anv --asm --release > out/hello.c"), "{err}");
+    assert!(!p.0.join("out/hello.c").exists());
+}
+
+#[test]
+fn mutate_lists_each_survivor_once() {
+    let p = hello_project("mutate_once");
+    p.write(
+        "src/weak.anv",
+        "pub fn f(x: i64) -> i64 {\n    return x + 1;\n}\n\ntest \"f\" {\n    assert(f(1) > 0);\n}\n",
+    );
+    let out = p.anvil(&["mutate", "src/weak.anv"]);
+    let all = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert_eq!(all.matches(" survived: `").count(), 1, "{all}");
+}
+
+#[test]
+fn property_tests_pair_the_edge_integers_first() {
+    let p = hello_project("edge_pairs");
+    p.write(
+        "src/pairs.anv",
+        "const MIN: i64 = -9_223_372_036_854_775_807 - 1;\n\npub fn odd_pair(a: i64, b: i64) -> bool {\n    return a == -1 && b == MIN;\n}\n\ntest \"the odd pair\" for all a: i64, b: i64 {\n    assert(!odd_pair(a: a, b: b));\n}\n",
+    );
+    // 36 cases are the edge pairs and nothing more: drawn at random, this pair would rarely come.
+    let out = p.anvil(&["test", "src/pairs.anv", "--cases", "36"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("a: -1, b: -9223372036854775808"), "{text}");
+}

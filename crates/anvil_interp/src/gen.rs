@@ -192,7 +192,8 @@ pub fn fit_lengths(inputs: &mut [Gen]) {
     level(inputs.iter_mut());
 }
 
-const EDGE_INTS: &[i64] = &[0, 1, -1, 2, i64::MAX, i64::MIN];
+/// The integers generated more often than the rest, where arithmetic goes wrong.
+pub const EDGE_INTS: &[i64] = &[0, 1, -1, 2, i64::MAX, i64::MIN];
 /// Characters of generated text: mostly ASCII, some that take two or three bytes.
 const CHARS: &[char] = &['a', 'b', 'c', 'x', 'y', 'z', 'A', 'Z', '0', '9', ' ', ',', '.', '-', 'é', '漢'];
 
