@@ -860,6 +860,19 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M57 (v0.58)
+
+- **Charged time for long runs, cycles only for short ones.** The cycle rate cannot be measured
+  reliably while the machine is busy, which is when `compare` is needed; half a second of charged
+  time is accurate to a few per cent, and each such run gives the true rate for the short ones.
+- **`mutate` leaves out only values the compiler sees are dead.** A starting value that every input
+  overwrites, but only because of what inputs look like, is beyond the compiler; the survivor says
+  what it is instead, and an allow with the reason stays the answer.
+- **No `x = e else { ... }`.** A new name is one line and the error says so; a second way to unwrap
+  would be one more form to read.
+- **Literals are named by order in their function**, like examples: an edit elsewhere keeps the
+  name, and a literal added before another renames it, which is a change to that function.
+
 ## M56 (v0.57)
 
 - **Each variant of an arm lists its own fields.** The rule that a pattern lists every field stays, so

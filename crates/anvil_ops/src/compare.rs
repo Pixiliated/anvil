@@ -106,6 +106,19 @@ mod os {
         })
     }
 
+    /// Charged seconds from which a run is timed by its charged time, not its cycles.
+    const LONG_RUN: f64 = 0.5;
+
+    /// The cycle rate learned from long runs (the latest), after recording `seen` if given.
+    fn learned_rate(seen: Option<f64>) -> Option<f64> {
+        static LEARNED: std::sync::Mutex<Option<f64>> = std::sync::Mutex::new(None);
+        let mut rate = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = seen.filter(|r| r.is_finite() && *r > 0.0) {
+            *rate = Some(r);
+        }
+        *rate
+    }
+
     /// The last core of the fastest class, by the processor records the system gives.
     pub fn place() -> Option<Place> {
         let mut length = 0u32;
@@ -162,12 +175,23 @@ mod os {
         }
         let ticks = |t: &FileTime| ((t.high as u64) << 32 | t.low as u64) as f64 / 1e7;
         let code = status.code().unwrap_or(-1);
+        let charged = ticks(&kernel) + ticks(&user);
         let mut cycles = 0u64;
         // SAFETY: the handle is the child's, and the pointer is to a u64.
-        let counted = unsafe { QueryProcessCycleTime(child.as_raw_handle(), &mut cycles) } != 0;
-        match cycle_rate() {
-            Some(rate) if counted && cycles > 0 => Ok(Some((code, cycles as f64 / rate))),
-            _ => Ok(Some((code, ticks(&kernel) + ticks(&user)))),
+        let counted = unsafe { QueryProcessCycleTime(child.as_raw_handle(), &mut cycles) } != 0 && cycles > 0;
+        // A run long enough that steps of 1/64 s hardly matter is timed by what it was charged, and
+        // tells the cycle rate better than spinning does: on a busy machine the spinning thread
+        // loses part of its moment and counts too few cycles a second, which once charged runs
+        // twice their time.
+        if charged >= LONG_RUN {
+            if counted {
+                learned_rate(Some(cycles as f64 / charged));
+            }
+            return Ok(Some((code, charged)));
+        }
+        match learned_rate(None).or_else(cycle_rate) {
+            Some(rate) if counted => Ok(Some((code, cycles as f64 / rate))),
+            _ => Ok(Some((code, charged))),
         }
     }
 

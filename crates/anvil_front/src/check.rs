@@ -354,6 +354,9 @@ struct LocalMeta {
 
 /// Per-function (or per-test) state while checking a body.
 struct Body {
+    /// Where each function literal in it starts, in the order met: a literal is named by its
+    /// place here, so lines added elsewhere keep its name.
+    literals: Vec<usize>,
     locals: Vec<Local>,
     meta: Vec<LocalMeta>,
     scopes: Vec<HashMap<String, LocalId>>,
@@ -530,6 +533,7 @@ pub fn analyze_modules<'a>(modules: &[Module<'a>], order: &[usize], keep_lines: 
         branches: c.branches.clone(),
         handed: Default::default(),
         lines: c.lines.clone(),
+        dead_inits: Vec::new(),
     };
     if c.diags.is_empty() {
         crate::moves::mark(&mut program);
@@ -1581,6 +1585,7 @@ impl<'a> Checker<'a> {
         noalloc: Option<Span>,
     ) -> Body {
         Body {
+            literals: Vec::new(),
             locals: Vec::new(),
             meta: Vec::new(),
             scopes: vec![HashMap::new()],
@@ -2284,10 +2289,17 @@ impl<'a> Checker<'a> {
             }
         }
         let mut ib = self.new_body(ret.clone(), effects, &d.uses, d.uses_span, d.uses_insert, d.noalloc);
-        let (line, col) = self.src.line_col(d.name.span.start);
+        let at = d.name.span.start;
+        let place = match b.literals.iter().position(|s| *s == at) {
+            Some(k) => k + 1,
+            None => {
+                b.literals.push(at);
+                b.literals.len()
+            }
+        };
         let module = &self.module_names[self.module];
         let owner = if module.is_empty() { b.name.clone() } else { format!("{module}.{}", b.name) };
-        ib.name = format!("{owner}/fn@{line}:{col}");
+        ib.name = format!("{owner}/fn#{place}");
         ib.enclosing = Some(names);
         ib.owner = b.owner;
         let mut own = Vec::new();

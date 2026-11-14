@@ -294,9 +294,13 @@ impl Checked {
     pub fn findings(&self) -> Vec<String> {
         let f = &self.file;
         match self.status {
-            // A run that cannot be measured (a failing test) is a finding of its own; usage is
-            // approved once everything runs.
-            "missing" if !self.measured.skipped.is_empty() => Vec::new(),
+            // A run that cannot be measured (a failing test, a golden not yet approved) is a
+            // finding of its own, and usage is approved once everything runs; said now, so the
+            // first `verify` lists all that stands in the way.
+            "missing" if !self.measured.skipped.is_empty() => vec![format!(
+                "{f} has no approved usage; once its tests and goldens pass, check it with `anvil usage {f}`, then \
+                 `anvil usage approve {f}`"
+            )],
             "missing" => vec![format!(
                 "{f} has no approved usage; check it with `anvil usage {f}`, then `anvil usage approve {f}`"
             )],

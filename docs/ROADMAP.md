@@ -431,6 +431,15 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M57: Proving ground, eighth round (v0.58)
+- [x] Fresh agents built a shortest-route summary and a big-integer calculator, and added ranges to
+  round seven's spreadsheet, from the specification alone; the routes program takes 0.63x Rust's time
+- [x] What they found: `compare` overcharging on a busy machine; release code silent on which loops
+  and checks stayed; `mutate` changing values no path reads; literals named by line
+- [ ] Left for next: `parallel_map` copies what its function captures into every worker (766 MB
+  for a 48 MB graph); the contract check needs a steps bound in the API to stop huge inputs; a
+  widening multiply; a property test's approved usage moves when Anvil changes what it generates
+
 ## M56: What round seven asked for (v0.57)
 - [x] An arm of several variants binds the names they all bind; `+` joins arrays, in place when it can
 - [x] Goldens compare output byte for byte, so output that is not UTF-8 is checked too

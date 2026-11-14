@@ -248,6 +248,10 @@ pub struct Program {
     /// `file:line` of each source line a statement is on, when compiled with its lines
     /// (`compile_lines`); empty otherwise.
     pub lines: Vec<String>,
+    /// `let` and `var` statements whose literal value no path reads, as (local name, index in
+    /// `lines`): every path writes the local before reading it. Found only with `lines`;
+    /// `mutate` leaves such a value alone, as changing it changes nothing.
+    pub dead_inits: Vec<(String, usize)>,
 }
 
 /// An argument read from a variable or a place in one (see `moves`).

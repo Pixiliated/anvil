@@ -598,7 +598,7 @@ fn variant_field_range(program: &Program, eid: EnumId, variant: usize, field: us
     (1 + before + within, flat_len(program, &fields[field].1))
 }
 
-/// A name as part of a symbol: letters, digits and `_` (literals are named `main/fn@3:17`).
+/// A name as part of a symbol: letters, digits and `_` (literals are named `main/fn#2`).
 fn symbol_part(name: &str) -> String {
     name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
 }
@@ -855,6 +855,8 @@ struct Gen<'a, 'b> {
     /// In a loop that was cleared before it started: the index expressions known to be in bounds
     /// and free of overflow, and each array's storage, which the loop cannot move.
     cleared: HashSet<*const Expr>,
+    /// How many loops the statement being written is in, for the release build's notes.
+    loops_in: usize,
     storage: HashMap<unique::Key, Variable>,
     /// What a release build knows each `i64` local can be anywhere (see range::of_locals).
     ranges: HashMap<LocalId, range::Range>,
@@ -909,6 +911,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             counts,
             function: String::new(),
             cleared: HashSet::new(),
+            loops_in: 0,
             storage: HashMap::new(),
             ranges: HashMap::new(),
             held: HashMap::new(),
@@ -1389,6 +1392,33 @@ impl<'a, 'b> Gen<'a, 'b> {
     }
 
     fn stmt(&mut self, s: &Stmt) {
+        let looping = matches!(s, Stmt::While(..) | Stmt::For(..) | Stmt::ForEach { .. });
+        self.loops_in += usize::from(looping);
+        self.stmt_in(s);
+        self.loops_in -= usize::from(looping);
+    }
+
+    /// Notes an integer operator in a loop for the release build's code: whether it kept its check.
+    fn note_check(&mut self, e: &Expr, checked: bool) {
+        let ExprKind::IArith { overflow, .. } = &e.kind else { return };
+        if self.loops_in == 0 {
+            return;
+        }
+        let Some(c) = self.be.c.as_mut() else { return };
+        // The message names the operator and the place: "integer overflow in `*` at f.anv:3:9".
+        let Some((op, site)) = overflow.strip_prefix("integer overflow in `").and_then(|r| r.split_once("` at "))
+        else {
+            return;
+        };
+        let key = (op.to_string(), site.to_string());
+        if checked {
+            c.checked_in_loops.insert(key);
+        } else {
+            c.unchecked.insert(key);
+        }
+    }
+
+    fn stmt_in(&mut self, s: &Stmt) {
         if let Stmt::Line(_) | Stmt::Reached(_) = s {
             return;
         }
@@ -1933,7 +1963,15 @@ impl<'a, 'b> Gen<'a, 'b> {
 
     /// Enters a cleared loop: its accesses need no tests, and its arrays' storage cannot move.
     fn hold_cleared(&mut self, plan: &[unique::Access]) {
-        self.be.c.as_mut().expect("only a release build clears loops").cleared_loops += 1;
+        let c = self.be.c.as_mut().expect("only a release build clears loops");
+        c.cleared_loops += 1;
+        let mut sites: Vec<String> = Vec::new();
+        for a in plan {
+            if !sites.iter().any(|s| s == a.site) {
+                sites.push(a.site.to_string());
+            }
+        }
+        c.cleared_at.push(sites);
         for a in plan {
             self.cleared.insert(a.index as *const Expr);
             if a.write {
@@ -2554,8 +2592,12 @@ impl<'a, 'b> Gen<'a, 'b> {
                 vals
             }
             // A counter plus 1 is at most its limit, and minus a number at least its start less it.
-            ExprKind::IArith { .. } if self.is_cleared(e) => vec![self.unchecked(e)],
+            ExprKind::IArith { .. } if self.is_cleared(e) => {
+                self.note_check(e, false);
+                vec![self.unchecked(e)]
+            }
             ExprKind::IArith { op: op @ (IOp::Add | IOp::Sub | IOp::Mul), l, r, .. } if self.surely_fits(*op, l, r) => {
+                self.note_check(e, false);
                 let a = self.expr(l)[0];
                 let c = self.expr(r)[0];
                 self.be.c.as_mut().expect("only a release build knows ranges").proved_sums += 1;
@@ -2569,6 +2611,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 if unique::local_of(l).is_some_and(|i| self.known.counters.contains(&i))
                     && matches!((&r.kind, op), (ExprKind::Int(1), IOp::Add) | (ExprKind::Int(0..), IOp::Sub)) =>
             {
+                self.note_check(e, false);
                 let a = self.expr(l)[0];
                 let ExprKind::Int(c) = r.kind else { unreachable!() };
                 let c = if *op == IOp::Add { c } else { -c };
@@ -2578,6 +2621,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             // which takes one compare-and-branch.
             ExprKind::IArith { op: op @ (IOp::Add | IOp::Sub), l, r, overflow, .. } if matches!(r.kind, ExprKind::Int(c) if c != i64::MIN) =>
             {
+                self.note_check(e, true);
                 let a = self.expr(l)[0];
                 let ExprKind::Int(c) = r.kind else { unreachable!() };
                 let c = if *op == IOp::Add { c } else { -c };
@@ -2588,6 +2632,9 @@ impl<'a, 'b> Gen<'a, 'b> {
                 vec![v]
             }
             ExprKind::IArith { op, l, r, overflow, div_zero } => {
+                if matches!(op, IOp::Add | IOp::Sub | IOp::Mul) {
+                    self.note_check(e, true);
+                }
                 let a = self.expr(l)[0];
                 let c = self.expr(r)[0];
                 let v = match op {

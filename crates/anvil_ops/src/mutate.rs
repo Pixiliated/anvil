@@ -34,6 +34,8 @@ struct Mutant {
     /// The line of the statement it is in, as `Stmt::Line` has it. `EVERYWHERE` for a constant,
     /// which any run may read.
     line: usize,
+    /// The variable whose starting value it is in, if any.
+    starting: Option<String>,
 }
 
 const EVERYWHERE: usize = 0;
@@ -71,12 +73,24 @@ struct Sites<'a> {
     out: Vec<Mutant>,
     /// The statements with an `allow mutants`, as the spans of what they excuse.
     excused: Vec<(usize, usize)>,
+    /// The variable whose starting value is being visited.
+    starting: Option<String>,
 }
 
 impl Sites<'_> {
     fn add(&mut self, start: usize, end: usize, text: String, from: &str, to: &str) {
         let function = self.function.clone();
-        self.out.push(Mutant { start, end, text, from: from.into(), to: to.into(), function, line: self.line });
+        let starting = self.starting.clone();
+        self.out.push(Mutant {
+            start,
+            end,
+            text,
+            from: from.into(),
+            to: to.into(),
+            function,
+            line: self.line,
+            starting,
+        });
     }
 
     fn block(&mut self, b: &ast::Block) {
@@ -94,8 +108,10 @@ impl Sites<'_> {
             self.excused.push((s.span.start, s.span.end));
         }
         match &s.kind {
-            StmtKind::Let { init, otherwise, .. } => {
+            StmtKind::Let { init, otherwise, name, mutable, .. } => {
+                self.starting = mutable.then(|| name.name.clone());
                 self.expr(init);
+                self.starting = None;
                 if let Some(other) = otherwise {
                     self.block(&other.body);
                 }
@@ -341,8 +357,15 @@ fn test_helpers(src: &SourceFile, file: &ast::File) -> Vec<String> {
 /// The mutants of the file's functions and constants (of those in `only`), and the functions left
 /// alone as test helpers.
 fn mutants(src: &SourceFile, file: &ast::File, only: Option<&[String]>) -> Found {
-    let mut sites =
-        Sites { src, text: &src.text, function: String::new(), line: EVERYWHERE, out: Vec::new(), excused: Vec::new() };
+    let mut sites = Sites {
+        src,
+        text: &src.text,
+        function: String::new(),
+        line: EVERYWHERE,
+        out: Vec::new(),
+        excused: Vec::new(),
+        starting: None,
+    };
     let mut allowed = Vec::new();
     let helpers = test_helpers(src, file);
     let mut left_alone = Vec::new();
@@ -382,6 +405,65 @@ fn mutants(src: &SourceFile, file: &ast::File, only: Option<&[String]>) -> Found
     }
     sites.out.sort_by_key(|m| (m.start, m.end));
     Found { list: sites.out, allowed, excused: sites.excused, helpers: left_alone }
+}
+
+/// The spans of the values of `let` and `var` statements in `file` that no path reads, by what
+/// the compiler found (`Program::dead_inits`, with the program's lines).
+fn dead_values(src: &SourceFile, file: &ast::File, program: &Program, name: &str) -> Vec<(usize, usize)> {
+    let mut found: HashSet<(String, usize)> = HashSet::new();
+    for (local, id) in &program.dead_inits {
+        if let Some(line) = program.lines.get(*id).and_then(|l| l.strip_prefix(name)?.strip_prefix(':')?.parse().ok()) {
+            found.insert((local.clone(), line));
+        }
+    }
+    fn block(b: &ast::Block, src: &SourceFile, found: &HashSet<(String, usize)>, out: &mut Vec<(usize, usize)>) {
+        for s in &b.stmts {
+            match &s.kind {
+                StmtKind::Let { name, init, otherwise, .. } => {
+                    if found.contains(&(name.name.clone(), src.line_col(s.span.start).0)) {
+                        out.push((init.span.start, init.span.end));
+                    }
+                    if let Some(o) = otherwise {
+                        block(&o.body, src, found, out);
+                    }
+                }
+                StmtKind::If { then, else_, .. } => {
+                    block(then, src, found, out);
+                    let mut rest = else_.as_deref();
+                    while let Some(e) = rest {
+                        match e {
+                            Else::Block(b) => {
+                                block(b, src, found, out);
+                                rest = None;
+                            }
+                            Else::If(st) => match &st.kind {
+                                StmtKind::If { then, else_, .. } => {
+                                    block(then, src, found, out);
+                                    rest = else_.as_deref();
+                                }
+                                _ => rest = None,
+                            },
+                        }
+                    }
+                }
+                StmtKind::While { body, .. } | StmtKind::For { body, .. } | StmtKind::ForEach { body, .. } => {
+                    block(body, src, found, out)
+                }
+                StmtKind::Match { arms, .. } => arms.iter().for_each(|a| block(&a.body, src, found, out)),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if found.is_empty() {
+        return out;
+    }
+    for item in &file.items {
+        if let Item::Fn(d) = item {
+            block(&d.body, src, &found, &mut out);
+        }
+    }
+    out
 }
 
 /// One run of a program, as it went unchanged: a test, or one of its goldens (an index into
@@ -628,6 +710,8 @@ struct Verdict {
     by_usage: bool,
     /// Whether any run runs the statement it is in.
     reached: bool,
+    /// Runs that run it and have no approved usage, so taking more steps there goes unnoticed.
+    unmeasured: usize,
 }
 
 /// Runs one mutant against the targets that can see it.
@@ -648,6 +732,8 @@ fn try_mutant(
         changed = t;
     }
     let reached = targets.iter().any(|t| t.runs.iter().any(|r| r.sees(file, m.line)));
+    let unmeasured =
+        targets.iter().flat_map(|t| t.runs.iter()).filter(|r| r.sees(file, m.line) && r.approved.is_none()).count();
     let open: HashMap<String, String> = [(file.to_string(), changed)].into();
     let files = Files { root: &project.root, open: Some(&open) };
     let mut passed = Vec::new();
@@ -658,7 +744,9 @@ fn try_mutant(
         }
         let program = match compile(files, &t.file) {
             Ok(p) => p,
-            Err(_) if t.file == file => return Ok(Verdict { status: "invalid", by: None, by_usage: false, reached }),
+            Err(_) if t.file == file => {
+                return Ok(Verdict { status: "invalid", by: None, by_usage: false, reached, unmeasured })
+            }
             // It compiles alone but breaks an importer: that importer noticed.
             Err(e) => {
                 return Ok(Verdict {
@@ -666,21 +754,22 @@ fn try_mutant(
                     by: Some(format!("{} no longer compiles ({e})", t.file)),
                     by_usage: false,
                     reached,
+                    unmeasured,
                 })
             }
         };
         match judge(project, t, &program, file, m.line, max_steps)? {
-            Err(by) => return Ok(Verdict { status: "killed", by: Some(by), by_usage: false, reached }),
+            Err(by) => return Ok(Verdict { status: "killed", by: Some(by), by_usage: false, reached, unmeasured }),
             Ok(took) => passed.push((t, program, took)),
         }
     }
     // Nothing failed anywhere; only then is what the runs took asked.
     for (t, program, took) in passed {
         if let Some(by) = over_usage(project, t, program, file, m.line, took, max_steps)? {
-            return Ok(Verdict { status: "killed", by: Some(by), by_usage: true, reached });
+            return Ok(Verdict { status: "killed", by: Some(by), by_usage: true, reached, unmeasured });
         }
     }
-    Ok(Verdict { status: "survived", by: None, by_usage: false, reached })
+    Ok(Verdict { status: "survived", by: None, by_usage: false, reached, unmeasured })
 }
 
 /// Workers for the mutants: `ANVIL_THREADS` or the machine's cores, at most 8 (each may hold what
@@ -745,7 +834,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
             }
         }
     }
-    let mut programs = Vec::new();
+    let mut programs: Vec<Program> = Vec::new();
     for f in &names {
         let program = match compile_lines(disk, f) {
             Ok(p) => p,
@@ -757,6 +846,16 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
             Err(e) => return Report::usage(e),
         }
     }
+    // A value no path reads (every path writes the local first) cannot be told from another.
+    let dead = dead_values(&src, &ast, &programs[0], &file);
+    let before = list.len();
+    let list: Vec<Mutant> =
+        list.into_iter().filter(|m| !dead.iter().any(|(s, e)| *s <= m.start && m.end <= *e)).collect();
+    let unread = before - list.len();
+    // Survivors an allow excuses are not survivors, in the running count either.
+    let excuses = |m: &Mutant| {
+        excused.iter().any(|(s, e)| *s <= m.start && m.end <= *e) || allowed.iter().any(|(f, _)| *f == m.function)
+    };
     // Mutants run side by side and report as they end; their results keep source order.
     let threads = workers(&programs, list.len());
     drop(programs);
@@ -776,7 +875,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
                 let mut f = finished.lock().expect("a mutant's worker crashed");
                 f.1 += 1;
                 // Survivors are counted here and listed once, at the end, on stdout.
-                if matches!(&v, Ok(r) if r.status == "survived") {
+                if matches!(&v, Ok(r) if r.status == "survived") && !excuses(m) {
                     f.2 += 1;
                 }
                 if show && f.3.elapsed().as_secs() >= 15 {
@@ -788,6 +887,8 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         }
     });
     let verdicts = finished.into_inner().expect("a mutant's worker crashed").0;
+    // A mutant that only makes code slower is noticed by the approved usage; without one it is not.
+    let measured = targets.iter().any(|t| t.file == file && t.runs.iter().any(|r| r.approved.is_some()));
     let mut results = Vec::new();
     let mut text = String::new();
     let (mut killed, mut survived, mut invalid, mut allowed_to_survive, mut by_usage) = (0, 0, 0, 0, 0);
@@ -825,7 +926,23 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
             "allowed" => allowed_to_survive += 1,
             _ => {
                 survived += 1;
-                let why = if v.reached { "no test or golden noticed" } else { "no test or golden runs this statement" };
+                let mut why =
+                    if v.reached { "no test or golden noticed" } else { "no test or golden runs this statement" }
+                        .to_string();
+                if let (Some(var), true) = (&m.starting, v.reached) {
+                    why.push_str(&format!(
+                        "; it is the starting value of `{var}`: if every input writes `{var}` before reading it, no \
+                         test can tell (allow it, saying so); otherwise a test is missing"
+                    ));
+                }
+                // Usage notices a mutant that only makes code slower, but not in a run it has no numbers for.
+                if v.unmeasured > 0 && measured {
+                    why.push_str(&format!(
+                        "; {} run(s) reaching it have no approved usage yet, so one that only makes them slower \
+                         is noticed once `anvil usage approve {file}` approves them",
+                        v.unmeasured
+                    ));
+                }
                 text.push_str(&format!(
                     "{file}:{l}:{c} survived: `{}` to `{}` in `{}`; {why}\n",
                     m.from, m.to, m.function
@@ -859,12 +976,15 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
     for n in &nothing {
         text.push_str(&format!("{file}: `{n}` has nothing to mutate (a sample fn, or no operator, literal or call)\n"));
     }
+    if unread > 0 {
+        text.push_str(&format!(
+            "{file}: {unread} mutant(s) of values no path reads left out (every path writes the variable first)\n"
+        ));
+    }
     if !helpers.is_empty() {
         let shown: Vec<String> = helpers.iter().map(|h| format!("`{h}`")).collect();
         text.push_str(&format!("{file}: left alone, as only tests use them: {}\n", shown.join(", ")));
     }
-    // A mutant that only makes code slower is noticed by the approved usage; without one it is not.
-    let measured = targets.iter().any(|t| t.file == file && t.runs.iter().any(|r| r.approved.is_some()));
     if survived > 0 && !measured {
         text.push_str(&format!(
             "{file}: has no approved usage, so a mutant that only makes it slower survives; `anvil usage approve {file}`\n"
@@ -883,7 +1003,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
     let json = json!({
         "ok": passed, "file": file, "mutants": results, "killed": killed, "survived": survived,
         "allowed": allowed_to_survive, "invalid": invalid, "score": score, "against": names, "stale_allows": stale,
-        "nothing_to_mutate": nothing, "killed_by_usage": by_usage, "test_helpers": helpers,
+        "nothing_to_mutate": nothing, "killed_by_usage": by_usage, "test_helpers": helpers, "unread_values": unread,
     });
     let exit = if passed { EXIT_OK } else { EXIT_FAILED };
     Report { json, stdout: text, stderr: String::new(), exit, failed: !passed }

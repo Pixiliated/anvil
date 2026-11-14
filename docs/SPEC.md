@@ -86,7 +86,7 @@ your own). `anvil std` lists them with their pub items; `anvil std list` prints 
 | Module | Has |
 |---|---|
 | `std.expect` | `expect(o: option, why: text)` and `expect_ok(r: result, why: text)`: the value, or a panic with `why` |
-| `std.list` | `map`, `keep`, `fold`, `any`, `all`, `count`, `first_where`, `index_of`, `contains`, `sort_by` (stable), `sort_by_key`, `min_by_key`, `max_by_key`, `sum`, `range`, `concat`, `flatten`, `unique`, `chunks` |
+| `std.list` | `map`, `keep`, `fold`, `any`, `all`, `count`, `first_where`, `index_of`, `contains`, `sort_by` (stable), `sort_by_key`, `min_by_key`, `max_by_key`, `sum`, `range`, `filled`, `concat`, `flatten`, `unique`, `chunks` |
 | `std.set` | `Set[T: key]` with `has`, `add`, `remove`, `len`, `items`, `union`, `intersection`, `difference`; `set_of` |
 | `std.text` | `pad_left`, `pad_right`, `repeat`, `lines`, `words` |
 | `std.math` | `min`, `max`, `clamp`, `pow`, `gcd`, `sign`, `floor`, `ceil`, `round` (halves to even) |
@@ -306,7 +306,8 @@ let b: i64 = apply(f: adder(1), x: 41);        // a closure made by a function l
   compared either.
 - A literal that captures values allocates its closure (E0333 in a noalloc function); one that
   captures nothing, and a declared function, do not. Traces show a function value by name:
-  `fn double`, or `fn main/fn@12:9` for the literal at line 12, column 9 of `main`.
+  `fn double`, or `fn main/fn#2` for the second literal in `main` (named by place, not line, so
+  an edit elsewhere keeps the name).
 
 ### Effects
 
@@ -1209,8 +1210,9 @@ other work and cores of different speeds, where separate timings can move by 2x.
 runs each once untimed, to compare what they print and how they exit, then times them in turn on one
 logical processor of a fast core, at high priority on Windows, with the core's other one kept idle and
 one worker (`ANVIL_THREADS=1`), `--rounds` times (7 unless asked, at least 3). The time is what the system
-charged the process: on Windows the processor cycles it used, at the rate measured when `compare` starts,
-since its charged time moves in steps of about 16 ms. A program is named as faster only when its best and
+charged the process. On Windows that time moves in steps of about 16 ms, so a run under half a second is
+timed by the processor cycles it used, at the rate learned from longer runs (or measured when `compare`
+starts, when none was longer). A program is named as faster only when its best and
 its typical run both beat the other's by more than these runs move on their own, which is reported: at
 least 2%, and more for runs under a few tenths of a second. A run past `--limit` seconds (600 unless asked) is stopped, as an error. Output or exit codes that
 differ are a failure, with the times still shown, as the two are then not doing the same work.
@@ -1302,6 +1304,11 @@ test or sample fn uses (an oracle, an assert helper); a mutant there changes wha
 are listed (`test_helpers`). A function nothing uses at all is mutated, and its survivors say
 that nothing runs it.
 
+A value no path reads, as in `var s: i64 = 0;` when every branch then sets `s`, is not mutated: no
+test could tell. A survivor in a variable's starting value says so, since the starting value of a
+variable every input sets before reading it (which the compiler cannot see) is also beyond any test;
+and a survivor in code whose runs have no approved usage yet says that approving it may kill it.
+
 Sentinel numbers breed survivors: where `-1` means none and only `< 0` is tested, `-2` does as
 well; an `Option` has no such neighbour. Some survivors change nothing a program can see, like
 `<` for `<=` in a `min`, where both pick
@@ -1330,7 +1337,9 @@ which lets the C compiler vectorize it; if one could, it runs as written and sto
 with the same message. A sum, difference or product also goes unchecked where what its operands can
 be, from comparisons just passed, indices just checked, lengths, bytes and masks, shows it fits; a sum
 that could overflow is still checked and still stops the program. `--asm` with `--release` gives the
-C, which says how many loops were cleared and how many sums were proved to fit.
+C, which begins by saying which loops were cleared (by where each indexes its arrays), how many sums
+were proved to fit, and each `+`, `-` or `*` in a loop that is still checked for overflow, by place: where
+to look when a loop is slower than it should be.
 `golden check --release`, `fuzz --release` and `compare --release` run release builds too.
 
 The interpreter and the native compiler must agree exactly: same stdout, same panic message,

@@ -3,6 +3,29 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.58.0
+- Fresh agents tried v0.57 on three tasks from the specification alone: shortest routes on graphs of
+  millions of edges, timed against Rust and C++; a calculator for integers of any size; and ranges
+  (`SUM`, `MIN`, `MAX`) added to round seven's spreadsheet by a maintainer who had not written it.
+  39 of 39, 22 of 22 and 43 of 44 hidden tests pass, and `verify` ends clean on all three. The
+  routes program takes 0.63x Rust's CPU time on one core (a radix heap against the references'
+  binary heap); the calculator answers lines of 60,000 digits in 30 to 50 ms. The spreadsheet's one
+  failure is the hidden test's: it repeated round seven's ambiguous double space.
+- `compare` charged runs up to twice their time on a busy machine: it turned cycles into seconds at a
+  rate it measured by spinning, and a spinning thread that loses part of its moment counts too few.
+  A run of half a second or more is now timed by what the system charged it, and teaches the rate
+  used for shorter ones.
+- `--asm --release` says which loops were cleared, by where each indexes its arrays, and each `+`,
+  `-` or `*` in a loop that still checks for overflow, by place: the routes agent read 12,000 lines
+  of C to find which.
+- `mutate` no longer changes a value no path reads (every branch sets the variable first), says of a
+  survivor in a starting value what it is, says when a survivor's runs have no approved usage yet
+  (approving it may kill it), and no longer counts allowed survivors as survivors while it runs.
+- A function literal is named by its place in its function (`main/fn#2`), not its line: lines added
+  above it no longer show in `usage` as one function gone and another come.
+- `verify` names a file's missing usage with the first findings, not only once its goldens pass;
+  the specification's table of the standard library lists `filled`, and a test keeps it complete.
+
 ## 0.57.0
 - What round seven asked for and v0.56 left. An arm of several variants binds the names every one
   of them binds, each of one type: `Key(name: _, end) | Index(n: _, end) => { ... }`. The JSON

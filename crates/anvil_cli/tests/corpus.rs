@@ -1481,7 +1481,8 @@ test "twice" {
         .collect();
     assert_eq!(failing, ["example 1 of half"], "{t}");
 
-    // verify: the failing example, Pair without a doc, half's stale allow.
+    // verify: the failing example, Pair without a doc, half's stale allow, and the usage to approve
+    // once the tests pass (named with the rest since v0.58).
     assert!(p.anvil(&["api", "approve", "src/maths.anv"]).status.success());
     let v = json_of(&p.anvil(&["verify", "--json"]));
     let found: Vec<(&str, &str)> = v["open"]
@@ -1491,7 +1492,7 @@ test "twice" {
         .filter(|f| f["file"] == "src/maths.anv")
         .map(|f| (f["check"].as_str().unwrap(), f["at"].as_str().unwrap()))
         .collect();
-    assert_eq!(found, [("test", ""), ("undocumented", "7:12"), ("allow", "15:8")], "{v}");
+    assert_eq!(found, [("test", ""), ("undocumented", "7:12"), ("allow", "15:8"), ("usage", "")], "{v}");
     assert!(String::from_utf8(anvil(&["explain", "undocumented"]).stdout).unwrap().starts_with("undocumented: "));
 
     // A broken example is a syntax error where it is written.
@@ -4145,4 +4146,124 @@ fn arrays_join_with_plus_but_only_arrays_of_one_type() {
     p.write("src/quiet.anv", "fn f(xs: [i64]) -> [i64]\n    noalloc\n{\n    return xs + xs;\n}\n");
     let text = String::from_utf8_lossy(&p.anvil(&["check", "src/quiet.anv"]).stderr).to_string();
     assert!(text.contains("joining arrays may allocate, but this function is noalloc"), "{text}");
+}
+
+#[test]
+fn the_spec_names_every_pub_function_of_the_standard_library() {
+    let spec = std::fs::read_to_string(root().join("docs/SPEC.md")).unwrap();
+    let listing = String::from_utf8_lossy(&anvil(&["std"]).stdout).to_string();
+    let mut module = String::new();
+    let mut missing = Vec::new();
+    for line in listing.lines() {
+        if let Some(m) = line.strip_prefix("import ").and_then(|l| l.strip_suffix(".{...}")) {
+            module = m.to_string();
+        } else if let Some(f) = line.trim_start().strip_prefix("pub fn ") {
+            // `Set[T: key].has` is listed as `has`; `map[T, U]` as `map`.
+            let name = f.split('(').next().unwrap().rsplit('.').next().unwrap().split('[').next().unwrap();
+            let row = spec.lines().find(|l| l.starts_with(&format!("| `{module}` |"))).unwrap_or("");
+            if !row.contains(&format!("`{name}`")) && !row.contains(&format!("`{name}(")) {
+                missing.push(format!("{module}.{name}"));
+            }
+        }
+    }
+    assert!(!module.is_empty(), "{listing}");
+    assert!(missing.is_empty(), "the spec's table of the standard library leaves out {missing:?}");
+}
+
+#[test]
+fn mutate_leaves_values_no_path_reads_and_names_starting_values() {
+    let p = hello_project("mutate_unread");
+    // Every branch sets `s`, so its starting 7 is read by nothing: no mutant of it.
+    p.write(
+        "src/sign.anv",
+        "pub fn sign(x: i64) -> i64 {\n    var s: i64 = 7;\n    if x < 0 {\n        s = -1;\n    } else {\n        s = 1;\n    }\n    return s;\n}\n\npub fn last(xs: [i64]) -> i64 {\n    var x: i64 = 0;\n    for v in xs {\n        x = v;\n    }\n    return x;\n}\n\ntest \"sign\" {\n    assert(sign(-3) == -1);\n    assert(sign(0) == 1);\n    assert(sign(4) == 1);\n}\n\ntest \"last\" {\n    assert(last([1, 2, 3]) == 3);\n}\n",
+    );
+    let v = p.json(&["mutate", "src/sign.anv"]);
+    assert_eq!(v["unread_values"], 1, "{v}");
+    let out = p.anvil(&["mutate", "src/sign.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("1 mutant(s) of values no path reads left out"), "{text}");
+    // `last`'s 0 is read when xs is empty, which no test tries: a survivor, told for what it is.
+    assert!(
+        text.contains("survived: `0` to `1` in `last`") && text.contains("it is the starting value of `x`"),
+        "{text}"
+    );
+}
+
+#[test]
+fn mutate_says_when_approving_usage_could_kill_a_survivor() {
+    let p = hello_project("mutate_unmeasured");
+    p.write(
+        "src/two.anv",
+        "pub fn f(x: i64) -> i64 {\n    return x * 2;\n}\n\ntest \"f\" {\n    assert(f(2) == 4);\n}\n",
+    );
+    assert!(p.anvil(&["usage", "approve", "src/two.anv"]).status.success());
+    // A new function and a weak test whose run has no approved usage yet.
+    p.write(
+        "src/two.anv",
+        "pub fn f(x: i64) -> i64 {\n    return x * 2;\n}\n\npub fn g(x: i64) -> i64 {\n    return x + 1;\n}\n\ntest \"f\" {\n    assert(f(2) == 4);\n}\n\ntest \"g\" {\n    assert(g(1) > 0);\n}\n",
+    );
+    let text = String::from_utf8_lossy(&p.anvil(&["mutate", "src/two.anv"]).stdout).to_string();
+    assert!(text.contains("survived: `1` to `2` in `g`"), "{text}");
+    assert!(text.contains("1 run(s) reaching it have no approved usage yet"), "{text}");
+}
+
+#[test]
+fn function_literals_are_named_by_place_not_line() {
+    let p = hello_project("literal_names");
+    let program = |above: &str| {
+        format!("fn main() uses io {{\n{above}    let twice: fn(i64) -> i64 = fn(x: i64) -> i64 {{\n        return x * 2;\n    }};\n    print(\"{{twice(4)}}\");\n}}\n")
+    };
+    p.write("src/lit.anv", &program(""));
+    let first = String::from_utf8_lossy(&p.anvil(&["profile", "src/lit.anv"]).stdout).to_string();
+    assert!(first.contains("main/fn#1"), "{first}");
+    // Lines added above keep the name, so usage does not see one function go and another come.
+    p.write("src/lit.anv", &program("    print(\"a\");\n    print(\"b\");\n"));
+    let moved = String::from_utf8_lossy(&p.anvil(&["profile", "src/lit.anv"]).stdout).to_string();
+    assert!(moved.contains("main/fn#1"), "{moved}");
+}
+
+#[test]
+fn verify_lists_missing_usage_with_the_first_findings() {
+    let p = hello_project("usage_up_front");
+    p.write(
+        "src/hello.anv",
+        "fn main() uses io {
+    print(\"hi\");
+}
+
+test \"t\" {
+    assert(1 + 1 == 2);
+}
+",
+    );
+    // No golden approved yet, so main is not measured; usage is named now, not after approval.
+    let v = p.json(&["verify"]);
+    let all = v.to_string();
+    assert!(all.contains("src/hello.anv has no approved usage; once its tests and goldens pass"), "{all}");
+}
+
+#[test]
+fn release_code_says_which_loops_were_cleared_and_what_stays_checked() {
+    let p = hello_project("release_notes");
+    p.write(
+        "src/l.anv",
+        "fn main() uses io {\n    let a: [i64] = [1, 2, 3, 4];\n    var s: i64 = 0;\n    for i in 0..4 {\n        s = s + a[i];\n    }\n    print(\"{s}\");\n}\n",
+    );
+    let exe = p.0.join(format!("l{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/l.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap().to_string();
+    assert!(c.contains("/*   the loop indexing at src/l.anv:5:17 */"), "{}", &c[..c.len().min(3000)]);
+    // `s + a[i]` can overflow, so it keeps its check, and says where; the counter's `+ 1` does not.
+    assert!(c.contains("/* operators in loops still checked for overflow: 1 */"), "{}", &c[..c.len().min(3000)]);
+    assert!(c.contains("/*   `+` at src/l.anv:5:13 */"), "{}", &c[..c.len().min(3000)]);
+    // A counter stepped by hand within its limit is unchecked, and not listed.
+    p.write(
+        "src/l.anv",
+        "fn main() uses io {\n    let a: [i64] = [1, 2, 3, 4];\n    var s: i64 = 0;\n    var i: i64 = 0;\n    while i < 4 {\n        s = s + a[i];\n        i = i + 1;\n    }\n    print(\"{s}\");\n}\n",
+    );
+    let v = json_of(&p.anvil(&["build", "src/l.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap().to_string();
+    assert!(c.contains("/* operators in loops still checked for overflow: 1 */"), "{}", &c[..c.len().min(3000)]);
+    assert!(!c.contains("at src/l.anv:7:13"), "{}", &c[..c.len().min(3000)]);
 }

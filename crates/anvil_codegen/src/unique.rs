@@ -321,6 +321,8 @@ pub(crate) struct Access<'e> {
     pub elem: Option<Ty>,
     pub index: &'e Expr,
     pub write: bool,
+    /// Where it is (`file:line:col`), for the notes of a release build's code.
+    pub site: &'e str,
 }
 
 /// Locals a loop's body empties, or whose array it grows or shortens, however that shows.
@@ -519,7 +521,7 @@ struct Find<'p, 'e, 'f> {
 }
 
 impl<'e> Find<'_, 'e, '_> {
-    fn add(&mut self, key: Option<Key>, array: &Ty, index: &'e Expr, write: bool) {
+    fn add(&mut self, key: Option<Key>, array: &Ty, index: &'e Expr, write: bool, site: &'e str) {
         let elem = match array {
             Ty::Array(t) => Some((**t).clone()),
             Ty::Bytes => None,
@@ -527,13 +529,13 @@ impl<'e> Find<'_, 'e, '_> {
         };
         let Some(key) = key.filter(|k| (self.fixed)(k.0)) else { return };
         if straight(index, self.counter, self.fixed).is_some() {
-            self.out.push(Access { key, elem, index, write });
+            self.out.push(Access { key, elem, index, write, site });
         }
     }
 
     fn expr(&mut self, e: &'e Expr) {
-        if let ExprKind::Index { base, index, .. } = &e.kind {
-            self.add(key_of(self.program, base), &base.ty, index, false);
+        if let ExprKind::Index { base, index, site, .. } = &e.kind {
+            self.add(key_of(self.program, base), &base.ty, index, false, site);
         }
         for c in children(e) {
             self.expr(c);
@@ -552,9 +554,9 @@ impl<'e> Find<'_, 'e, '_> {
                     ty = self.program.structs[sid].fields[*i].1.clone();
                 }
                 Step::Field(_) => {}
-                Step::Index { index, .. } => {
+                Step::Index { index, site } => {
                     if first {
-                        self.add(Some((l, start)), &ty, index, true);
+                        self.add(Some((l, start)), &ty, index, true, site);
                         first = false;
                     }
                     self.expr(index);

@@ -41,7 +41,7 @@ const ELEMENT: &str = "an element is moved only when the statement writes it bac
 /// Marks the moves in every function and test of `program`, and lists the arguments of calls
 /// and whether each moves (`Program::handed`).
 pub fn mark(program: &mut Program) {
-    let Program { funcs, tests, structs, handed, .. } = program;
+    let Program { funcs, tests, structs, handed, dead_inits, .. } = program;
     let mut bodies: Vec<(Live, &[Local], &mut Vec<Stmt>)> = Vec::new();
     for f in funcs.iter_mut() {
         let mut pinned = Live::new();
@@ -54,8 +54,14 @@ pub fn mark(program: &mut Program) {
         bodies.push((Live::new(), &t.locals, &mut t.body));
     }
     for (pinned, locals, body) in bodies {
-        let walk = Walk { locals, pinned, handed: RefCell::new(Vec::new()) };
+        let walk = Walk { locals, pinned, handed: RefCell::new(Vec::new()), dead: RefCell::new(Vec::new()) };
         walk.block(body, &Live::new(), None, true);
+        for d in walk.dead.into_inner() {
+            // A generic's instances share their lines.
+            if !dead_inits.contains(&d) {
+                dead_inits.push(d);
+            }
+        }
         for (site, local, path, kept) in walk.handed.into_inner() {
             let what = describe(locals, structs, local, &path);
             let list = handed.entry(site).or_default();
@@ -395,6 +401,17 @@ struct Walk<'a> {
     locals: &'a [Local],
     pinned: Live,
     handed: RefCell<Vec<HandedArg>>,
+    /// `let`s whose literal value is never read (see `Program::dead_inits`).
+    dead: RefCell<Vec<(String, usize)>>,
+}
+
+/// A value that cannot panic and holds nothing: changing it is seen only where it is read.
+fn literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
+        ExprKind::ArrayLit(items) => items.iter().all(literal),
+        _ => false,
+    }
 }
 
 impl Walk<'_> {
@@ -409,7 +426,14 @@ impl Walk<'_> {
             return live;
         }
         let mut out = Vec::with_capacity(stmts.len());
+        // Dead values seen, waiting for the line marker before them (met next, going backwards).
+        let mut unlined: Vec<String> = Vec::new();
         for mut s in std::mem::take(stmts).into_iter().rev() {
+            match &s {
+                Stmt::Let(l, e) if !live.contains(l) && literal(e) => unlined.push(self.locals[*l].name.clone()),
+                Stmt::Line(id) => self.dead.borrow_mut().extend(unlined.drain(..).map(|n| (n, *id))),
+                _ => {}
+            }
             let before = self.stmt(&mut s, &live, lp, true);
             let held = holding_after(&s, &before);
             out.extend(self.drops(&held, &live).into_iter().rev());
