@@ -3,6 +3,22 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.59.0
+- What round eight asked for and v0.58 left. `parallel_map`'s workers share what the function
+  captures and the input's elements instead of each copying them: the routes program peaked at
+  766 MB on the agent's largest graph, eight copies of a 48 MB graph; on the timing graph its peak
+  falls from 270 MB to 110 MB, with the same output and time. While the workers run, what they
+  share is frozen: its counts change atomically, in the runtime, and copy-on-write copies it as
+  shared, so value semantics holds.
+- `a.mul_hi(b)`: the high 64 bits of the exact 128-bit product, beside `wrapping_mul`'s low ones,
+  on every backend (MSVC's `__mulh`, `__int128` elsewhere), for big numbers in wider limbs than
+  the calculator agent could use.
+- Approved usage says which inputs its property tests were given (`inputs: 2`), and a property
+  test whose counts move under a newer generator says so: round seven's spreadsheet came out of an
+  upgrade with a usage regression no edit had made. Approving stamps unchanged files too.
+- `hot` ranks the arrays a loop keeps checking for a second owner by their function's share of the
+  time, and says when there is little to gain.
+
 ## 0.58.0
 - Fresh agents tried v0.57 on three tasks from the specification alone: shortest routes on graphs of
   millions of edges, timed against Rust and C++; a calculator for integers of any size; and ranges

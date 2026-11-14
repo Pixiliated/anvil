@@ -1,3 +1,4 @@
+inputs: 2
 test "map, keep and fold": 51 steps, 132 bytes, 0 copied
 test "any, all, count and first_where": 62 steps, 112 bytes, 0 copied
 test "index_of, contains and unique": 71 steps, 152 bytes, 0 copied

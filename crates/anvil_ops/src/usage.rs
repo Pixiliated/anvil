@@ -20,7 +20,12 @@ pub(crate) struct Usage {
     /// Where they went: each function's own counts, and a test's own body; empty when read from
     /// the approved file, which keeps only the totals.
     pub parts: Vec<(String, [u64; 3])>,
+    /// A property test, whose inputs Anvil generates (unknown when read from the approved file).
+    pub property: bool,
 }
+
+/// The line of an approved usage file that says which inputs its property tests were given.
+const INPUTS: &str = "inputs: ";
 
 /// The part of a test run that is the test's own body.
 const TEST_BODY: &str = "the test's own body";
@@ -68,7 +73,7 @@ impl Usage {
             }
             *c = n.parse().ok()?;
         }
-        parts.next().is_none().then(|| Usage { run: run.to_string(), counts, parts: Vec::new() })
+        parts.next().is_none().then(|| Usage { run: run.to_string(), counts, parts: Vec::new(), property: false })
     }
 }
 
@@ -94,12 +99,14 @@ pub(crate) fn measured(
                 run: "main".into(),
                 counts: [c.steps, c.bytes, c.copied],
                 parts: golden_parts(names, c),
+                property: false,
             });
             for (case, c) in cases {
                 runs.push(Usage {
                     run: format!("main `{case}`"),
                     counts: [c.steps, c.bytes, c.copied],
                     parts: golden_parts(names, c),
+                    property: false,
                 });
             }
         }
@@ -109,7 +116,12 @@ pub(crate) fn measured(
     for t in tests {
         let run = format!("test \"{}\"", t.name);
         match &t.failure {
-            None => runs.push(Usage { run, counts: t.usage, parts: parts_of(names, &t.parts, t.usage, TEST_BODY) }),
+            None => runs.push(Usage {
+                run,
+                counts: t.usage,
+                parts: parts_of(names, &t.parts, t.usage, TEST_BODY),
+                property: t.property,
+            }),
             Some(_) => skipped.push((run, "it fails".into())),
         }
     }
@@ -140,8 +152,21 @@ impl Change {
     }
 }
 
-fn changes(approved: &[Usage], now: &Measured) -> Vec<Change> {
+fn changes(approved: &[Usage], now: &Measured, inputs: u64) -> Vec<Change> {
     let mut out = Vec::new();
+    // A property test approved with other inputs than Anvil now gives it can move with no change
+    // to the program: said, so it is checked as that, though still approved by hand.
+    let other_inputs = |u: &Usage| {
+        if u.property && inputs < anvil_interp::INPUTS_VERSION {
+            format!(
+                "; its inputs are not those it was approved with (Anvil now generates others: inputs {inputs} \
+                 -> {}), which can move its counts with no change here",
+                anvil_interp::INPUTS_VERSION
+            )
+        } else {
+            String::new()
+        }
+    };
     for u in &now.runs {
         let Some(a) = approved.iter().find(|a| a.run == u.run) else {
             out.push(Change {
@@ -167,7 +192,7 @@ fn changes(approved: &[Usage], now: &Measured) -> Vec<Change> {
             };
             out.push(Change {
                 kind,
-                text: format!("{}: {old} -> {new} {unit} ({sign}{d}{pct})", u.run),
+                text: format!("{}: {old} -> {new} {unit} ({sign}{d}{pct}){}", u.run, other_inputs(u)),
                 run: u.run.clone(),
                 grew,
                 unit: Some(k),
@@ -225,6 +250,9 @@ pub(crate) fn approved(project: &Project, file: &str) -> Result<Option<Vec<Usage
     };
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
+        if n == 0 && line.strip_prefix(INPUTS).is_some_and(|v| v.parse::<u64>().is_ok()) {
+            continue;
+        }
         match Usage::parse(line) {
             Some(u) => out.push(u),
             None => {
@@ -248,12 +276,19 @@ pub(crate) struct Checked {
     pub changes: Vec<Change>,
 }
 
+/// Which inputs the approved file's property tests were given: its first line says, and a file
+/// from before it did says nothing (1).
+fn approved_inputs(project: &Project, file: &str) -> u64 {
+    let text = std::fs::read_to_string(path(project, file)).unwrap_or_default();
+    text.lines().next().and_then(|l| l.strip_prefix(INPUTS)).and_then(|v| v.parse().ok()).unwrap_or(1)
+}
+
 pub(crate) fn check(project: &Project, file: &str, measured: Measured) -> Result<Checked, String> {
     let (status, changes) = match approved(project, file)? {
         None if measured.runs.is_empty() => ("none", Vec::new()),
         None => ("missing", Vec::new()),
         Some(a) => {
-            let c = changes(&a, &measured);
+            let c = changes(&a, &measured, approved_inputs(project, file));
             let status = match (c.is_empty(), c.iter().any(Change::regression)) {
                 (true, _) => "ok",
                 (false, false) => "less",
@@ -501,7 +536,14 @@ pub fn usage_approve(root: &Path, file: Option<&str>, max_steps: Option<u64>) ->
             ("none", _) if file.is_some() => {
                 return Report::usage(format!("{f} has no tests and no golden-checked main, so no usage to approve"))
             }
-            ("none" | "ok", _) => continue,
+            ("none", _) => continue,
+            // Unchanged, but approved with older inputs: the counts hold for today's, so say so.
+            ("ok", _)
+                if !(c.measured.runs.iter().any(|u| u.property)
+                    && approved_inputs(&project, f) < anvil_interp::INPUTS_VERSION) =>
+            {
+                continue
+            }
             (_, true) => {
                 if let Err(e) = std::fs::remove_file(&p) {
                     return Report::error(format!("cannot remove {}: {e}", p.display()));
@@ -509,15 +551,18 @@ pub fn usage_approve(root: &Path, file: Option<&str>, max_steps: Option<u64>) ->
                 "removed: nothing runs any more"
             }
             _ => {
-                let body: String = c.measured.runs.iter().map(|u| format!("{}\n", u.line())).collect();
+                let mut body: String = c.measured.runs.iter().map(|u| format!("{}\n", u.line())).collect();
+                if c.measured.runs.iter().any(|u| u.property) {
+                    body.insert_str(0, &format!("{INPUTS}{}\n", anvil_interp::INPUTS_VERSION));
+                }
                 let written = p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&p, body));
                 if let Err(e) = written {
                     return Report::error(format!("cannot write {}: {e}", p.display()));
                 }
-                if c.status == "missing" {
-                    "new"
-                } else {
-                    "changed"
+                match c.status {
+                    "missing" => "new",
+                    "ok" => "unchanged, now noted as measured with today's inputs",
+                    _ => "changed",
                 }
             }
         };

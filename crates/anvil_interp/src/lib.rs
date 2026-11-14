@@ -799,6 +799,11 @@ pub enum Property {
 /// Shrinking stops after this many tries, whatever it has reached.
 pub const MAX_SHRINKS: u64 = 1000;
 
+/// Which inputs property tests are given: one more whenever a change to Anvil gives them others
+/// (2: edge pairs first, in v0.56). Approved usage keeps it, so counts that move with the inputs
+/// are not taken for a change to the program.
+pub const INPUTS_VERSION: u64 = 2;
+
 /// Runs property test `index` on `cases` generated inputs (seeded by its name and `seed`, so
 /// every run sees the same cases); a failing case is shrunk while it keeps failing.
 pub fn run_property(
@@ -2220,11 +2225,12 @@ impl<'p, 'h> Interp<'p, 'h> {
                 };
                 file_result(self.write_file(x.as_str(), data))
             }
-            Builtin::WrappingAdd | Builtin::WrappingSub | Builtin::WrappingMul => {
+            Builtin::WrappingAdd | Builtin::WrappingSub | Builtin::WrappingMul | Builtin::MulHi => {
                 let (a, c) = (x.as_i64(), self.int(&args[1], frame)?);
                 Value::I64(match b {
                     Builtin::WrappingAdd => a.wrapping_add(c),
                     Builtin::WrappingSub => a.wrapping_sub(c),
+                    Builtin::MulHi => ((a as i128 * c as i128) >> 64) as i64,
                     _ => a.wrapping_mul(c),
                 })
             }

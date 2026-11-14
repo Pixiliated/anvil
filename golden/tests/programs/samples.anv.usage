@@ -1,3 +1,4 @@
+inputs: 2
 main: 26 steps, 107 bytes, 0 copied
 test "every dealt hand is in order and in range": 2316 steps, 5328 bytes, 0 copied
 test "cards score within bounds": 2868 steps, 0 bytes, 0 copied

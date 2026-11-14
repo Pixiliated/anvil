@@ -539,8 +539,10 @@ let shouted: [str] = words.parallel_map(fn(w: str) -> str { return w.to_upper();
 - If `f` panics on some elements, the program panics with the panic of the **first** of them,
   as the loop would: elements after it may have run, but nothing they did can be seen.
 - Elements and results can be of any type, `f` can capture values, and `f` can itself use
-  `parallel_map`. Native code gives every worker its own copies of `f` and of its share of
-  `xs`, so workers share nothing.
+  `parallel_map`. Native workers share what `f` captures and the elements of `xs`, copying
+  nothing: while they run, those values cannot change (a worker that changes one changes its own
+  copy, as value semantics says), so a large table captured once costs no more memory with 64
+  workers than with one.
 - Native executables start at most one worker per processor (at most 64); the environment
   variable `ANVIL_THREADS` (1 to 64) sets the number instead. Anything else there is a runtime
   error.
@@ -810,6 +812,9 @@ Rust.
   units, and `x ^ 2` would be read both ways.
 - **Wrapping arithmetic**, for hashes and generators: `a.wrapping_add(b)`, `a.wrapping_sub(b)`
   and `a.wrapping_mul(b)` wrap around at the ends of i64 instead of panicking.
+  `a.mul_hi(b)` is the high 64 bits of the exact 128-bit product, whose low 64 bits
+  `a.wrapping_mul(b)` gives: for big numbers in limbs of 62 bits, or 10^18, with no division to
+  split each product (the high word is 0 or -1, the sign, exactly when the product fits).
 - **Saturating arithmetic**, for bounds: `a.saturating_add(b)`, `a.saturating_sub(b)`,
   `a.saturating_mul(b)` and `a.saturating_pow(n)` stop at the end of i64 they pass instead of
   panicking, so a `steps` bound that grows too fast for i64 is one expression:
@@ -1191,7 +1196,10 @@ without a file it does so for every file whose usage changed, skipping those tha
 measured. Approving, and every `usage` or `verify` that finds a file as approved, keeps in the
 record where each run's counts went, by function (callees apart) and a test's own body; a
 later change then says where it moved (`where: arity +63`). An approved run gone and a new
-one with the same counts are told as a rename.
+one with the same counts are told as a rename. A file with property tests begins `inputs: N`, which inputs Anvil
+gave them when approved: a version of Anvil that generates others (as v0.56 did, pairing edge
+values first) has a higher N, and a property test's change then says its inputs moved, so it is
+not taken for a change to the program (approving notes today's inputs even when nothing moved).
 
 `anvil hot FILE` shows where a compiled program's time really goes. It builds the program and runs
 it natively (writes stay in memory), under its golden's input or the `--input` and arguments it is

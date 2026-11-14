@@ -31,6 +31,10 @@ fn main() uses io {
         let b: i64 = p[1];
         print("{a} {b}: {shown(a.checked_add(b))} {shown(a.checked_sub(b))} {shown(a.checked_mul(b))} {shown(a.checked_div(b))} {shown(a.checked_neg())}");
     }
+    // The high and low words of each exact product.
+    for p in pairs {
+        print("{p[0]} * {p[1]}: high {p[0].mul_hi(p[1])} low {p[0].wrapping_mul(p[1])}");
+    }
     let zeros: [i64] = filled(x: 0, n: 4);
     print(zeros.len());
     print_raw(bytes_of([104, 105, 255, 10]));
@@ -44,5 +48,17 @@ test "checked arithmetic agrees with the operators where they do not panic" for 
     match a.checked_mul(b) {
         Some(value) => { assert(b == 0 || value / b == a); }
         None => { assert(a != 0 && b != 0); }
+    }
+}
+
+test "mul_hi is the sign of a product that fits, and the low word wraps" for all a: i64, b: i64 {
+    match a.checked_mul(b) {
+        Some(value) => {
+            assert(a.mul_hi(b) == if value < 0 { -1 } else { 0 });
+            assert(a.wrapping_mul(b) == value);
+        }
+        None => {
+            assert(a.mul_hi(b) != 0 && a.mul_hi(b) != -1 || (a.mul_hi(b) < 0) != (a.wrapping_mul(b) < 0));
+        }
     }
 }

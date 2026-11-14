@@ -860,6 +860,19 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M58 (v0.59)
+
+- **Workers share frozen values rather than atomic counts everywhere.** Counting atomically always
+  would slow every program for the few that use `parallel_map`; freezing marks only what workers
+  can reach, for as long as they run, and the generated code already hands every count of one or
+  less to the runtime, so it needed no change.
+- **`mul_hi` is signed**, like every `i64`: the high word of the signed product. Limbs below 2^63
+  never see the sign, and the low word is `wrapping_mul`'s.
+- **The contract check still stops at 1,000,000 steps.** An endless loop and a slow input look the
+  same from outside; the finding names three ways out, and one agent in eight rounds met it.
+- **The inputs stamp is a version, not a hash of the generator.** It changes when what property
+  tests are given changes, by hand, as `EDGE_INTS` did; a hash would change with every refactor.
+
 ## M57 (v0.58)
 
 - **Charged time for long runs, cycles only for short ones.** The cycle rate cannot be measured

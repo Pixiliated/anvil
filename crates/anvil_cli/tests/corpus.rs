@@ -105,7 +105,7 @@ fn native_build_is_deterministic() {
     let a = dir.join(format!("a{}", std::env::consts::EXE_SUFFIX));
     let b = dir.join(format!("b{}", std::env::consts::EXE_SUFFIX));
     // The second program links a C file, compiled in a fresh directory each time.
-    for program in ["examples/projectile.anv", "tests/programs/ffi.anv"] {
+    for program in ["examples/projectile.anv", "tests/programs/ffi.anv", "tests/programs/checked.anv"] {
         for exe in [&a, &b] {
             let out = anvil(&["build", program, "-o", exe.to_str().unwrap()]);
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -121,7 +121,7 @@ fn release_builds_are_deterministic_and_do_what_native_builds_do() {
     let dir = std::env::temp_dir().join(format!("anvil_release_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let exe = |name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    for program in ["examples/projectile.anv", "tests/programs/ffi.anv"] {
+    for program in ["examples/projectile.anv", "tests/programs/ffi.anv", "tests/programs/checked.anv"] {
         for name in ["a", "b"] {
             let out = anvil(&["build", program, "--release", "-o", exe(name).to_str().unwrap()]);
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -4266,4 +4266,57 @@ fn release_code_says_which_loops_were_cleared_and_what_stays_checked() {
     let c = v["asm"].as_str().unwrap().to_string();
     assert!(c.contains("/* operators in loops still checked for overflow: 1 */"), "{}", &c[..c.len().min(3000)]);
     assert!(!c.contains("at src/l.anv:7:13"), "{}", &c[..c.len().min(3000)]);
+}
+
+#[test]
+fn parallel_workers_share_what_they_capture() {
+    let p = hello_project("parallel_share");
+    // A table of 200,000 numbers (1.6 MB) read by 8 workers: copied for each, the peak would be
+    // eight tables; shared, it stays near one.
+    p.write(
+        "src/share.anv",
+        "import std.list.{filled};\n\nfn main() uses io {\n    let table: [i64] = filled(x: 3, n: 200000);\n    let picks: [i64] = filled(x: 7, n: 64);\n    let got: [i64] = picks.parallel_map(fn(i: i64) -> i64 {\n        return table[i] + table.len();\n    });\n    print(\"{got[0]} {got.len()}\");\n}\n",
+    );
+    let exe = p.0.join(format!("share{}", std::env::consts::EXE_SUFFIX));
+    assert!(p.anvil(&["build", "src/share.anv", "-o", exe.to_str().unwrap()]).status.success());
+    let report = p.0.join("heap.txt");
+    let out = Command::new(&exe)
+        .env("ANVIL_THREADS", "8")
+        .env("ANVIL_MEASURE", &report)
+        .env("ANVIL_CHECK_LEAKS", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "200003 64\n");
+    let heap = std::fs::read_to_string(&report).unwrap();
+    let peak: i64 = heap.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert!(peak < 3 * 1_600_000, "peak heap {peak} bytes: the workers copied the table");
+}
+
+#[test]
+fn approved_usage_says_which_inputs_its_property_tests_had() {
+    let p = hello_project("usage_inputs");
+    p.write(
+        "src/prop.anv",
+        "pub fn twice(x: i64) -> i64 {\n    return x.wrapping_mul(2);\n}\n\ntest \"twice is even\" for all x: i64 {\n    assert(twice(x) % 2 == 0);\n}\n",
+    );
+    assert!(p.anvil(&["usage", "approve", "src/prop.anv"]).status.success());
+    let file = p.0.join("golden/src/prop.anv.usage");
+    let approved = std::fs::read_to_string(&file).unwrap();
+    assert!(approved.starts_with("inputs: 2\n"), "{approved}");
+    // As approved by an older Anvil: no stamp, and counts its other inputs gave.
+    let old = approved.replace("inputs: 2\n", "");
+    let line = old.lines().next().unwrap().to_string();
+    let steps: u64 = line.split(": ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+    std::fs::write(&file, old.replace(&format!(": {steps} steps"), &format!(": {} steps", steps - 5))).unwrap();
+    let text = String::from_utf8_lossy(&p.anvil(&["usage", "src/prop.anv"]).stdout).to_string();
+    assert!(
+        text.contains("its inputs are not those it was approved with (Anvil now generates others: inputs 1 -> 2)"),
+        "{text}"
+    );
+    // Unchanged but unstamped: approving notes today's inputs.
+    std::fs::write(&file, approved.replace("inputs: 2\n", "")).unwrap();
+    let text = String::from_utf8_lossy(&p.anvil(&["usage", "approve", "src/prop.anv"]).stdout).to_string();
+    assert!(text.contains("unchanged, now noted as measured with today's inputs"), "{text}");
+    assert!(std::fs::read_to_string(&file).unwrap().starts_with("inputs: 2\n"));
 }

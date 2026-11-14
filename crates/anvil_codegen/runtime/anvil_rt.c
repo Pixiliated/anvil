@@ -344,13 +344,22 @@ static void *pool_resize(void *block, size_t old, size_t new_size) {
 static int64_t text_room(int64_t len);
 
 void anvil_retain(AnvObj *o) {
-    if (!o || o->rc < 0) return;
+    if (!o) return;
+    /* -1 is static data's; below it, an object parallel_map's workers share (see `freeze`). */
+    if (o->rc < 0) {
+        if (o->rc < -1) ATOMIC_ADD(&o->rc, -1);
+        return;
+    }
     if (o->rc == 0) runtime_error("retain of a freed object");
     o->rc++;
 }
 
 void anvil_release(AnvObj *o) {
-    if (!o || o->rc < 0) return;
+    if (!o) return;
+    if (o->rc < 0) {
+        if (o->rc < -1) ATOMIC_ADD(&o->rc, 1);
+        return;
+    }
     if (o->rc == 0) runtime_error("release of a freed object");
     if (--o->rc > 0) return;
     COUNT_OBJECTS(-1);
@@ -608,8 +617,8 @@ void anvil_print_f64(double v, const AnvStr *unit, int64_t stream) {
 
 typedef void (*AnvWorker)(void *f, AnvArr *in, AnvArr *out, int64_t base);
 
-/* One worker's share: its own deep copies of the function and of elements base.., and where a
- * panic it met is kept. */
+/* One worker's share: the function and elements base.. (shared, frozen while the workers run),
+ * and where a panic it met is kept. */
 typedef struct {
     AnvWorker work;
     void *f;
@@ -997,7 +1006,8 @@ AnvArr *anvil_arr_unique(AnvArr *a) {
     b->len = a->len;
     if (a->len) memcpy(b->data, a->data, (size_t)(a->len * a->ti->elem_size));
     retain_elements(b);
-    a->rc--;
+    /* Gives up its reference: one of several, a shared one (atomically), or static data's. */
+    anvil_release((AnvObj *)a);
     return b;
 }
 
@@ -2040,49 +2050,59 @@ AnvArr *anvil_arr_sorted(const AnvArr *a, int64_t kind, const AnvStr *message) {
 
 /* ---- parallel_map: a map on worker threads, with the result of a map in order ---- */
 
-/* A copy sharing nothing with `o` (static objects are shared: they never change). */
-static AnvObj *deep_copy(AnvObj *o) {
-    if (!o || o->rc < 0) return o;
-    if (o->kind == KIND_STR || o->kind == KIND_TEXT) {
-        const AnvStr *s = (const AnvStr *)o;
-        return (AnvObj *)str_from(s->bytes, s->len);
+/* What the workers share is frozen while they run, not copied for each: a count c is kept as
+ * -(1 + c). The generated code changes only positive counts itself and hands the rest to the
+ * runtime, which changes a frozen count atomically (-1 stays static data's). Copy-on-write sees
+ * such an object shared, as it is, so no worker changes it in place. Afterwards each count is
+ * put back, with the references the workers kept or gave up. */
+typedef struct {
+    AnvObj **items;
+    int64_t len, cap;
+} Frozen;
+
+static void freeze_one(AnvObj *o, Frozen *fz) {
+    if (!o || o->rc <= 0) return; /* static, or frozen already */
+    o->rc = -1 - o->rc;
+    if (fz->len == fz->cap) {
+        fz->cap = fz->cap ? fz->cap * 2 : 64;
+        AnvObj **grown = realloc(fz->items, sizeof(AnvObj *) * (size_t)fz->cap);
+        if (!grown) runtime_error("out of memory");
+        fz->items = grown;
     }
-    if (KIND_OF(o) == KIND_ARR || KIND_OF(o) == KIND_MAP) {
-        const AnvArr *a = (const AnvArr *)o;
-        AnvArr *b = KIND_OF(o) == KIND_MAP ? &map_clone((const AnvMap *)a)->a : anvil_arr_new(a->ti, a->len);
-        b->len = a->len;
-        if (b->len) memcpy(b->data, a->data, (size_t)(b->len * a->ti->elem_size));
-        for (int64_t i = 0; i < b->len; i++) {
-            char *elem = b->data + i * b->ti->elem_size;
-            for (int64_t k = 0; k < b->ti->nptrs; k++) {
-                AnvObj **slot = (AnvObj **)(elem + b->ti->offsets[k]);
-                *slot = deep_copy(*slot);
-            }
-        }
-        return (AnvObj *)b;
-    }
-    const AnvFn *f = (const AnvFn *)o;
-    AnvFn *g = anvil_fn_new(f->ti, f->code);
-    memcpy(g->env, f->env, (size_t)f->ti->elem_size);
-    for (int64_t k = 0; k < f->ti->nptrs; k++) {
-        AnvObj **slot = (AnvObj **)(g->env + f->ti->offsets[k]);
-        *slot = deep_copy(*slot);
-    }
-    return (AnvObj *)g;
+    fz->items[fz->len++] = o;
 }
 
-/* Elements from..to of `a`, deep-copied. */
-static AnvArr *slice_copy(const AnvArr *a, int64_t from, int64_t to) {
+/* Freezes `o` and everything it holds, by a list rather than recursion, which deep values
+ * would run out of stack for. */
+static void freeze(AnvObj *o, Frozen *fz) {
+    int64_t from = fz->len;
+    freeze_one(o, fz);
+    for (int64_t at = from; at < fz->len; at++) {
+        AnvObj *x = fz->items[at];
+        if (KIND_OF(x) == KIND_ARR || KIND_OF(x) == KIND_MAP) {
+            const AnvArr *a = (const AnvArr *)x;
+            for (int64_t i = 0; a->ti->nptrs && i < a->len; i++) {
+                char *elem = a->data + i * a->ti->elem_size;
+                for (int64_t k = 0; k < a->ti->nptrs; k++) freeze_one(*(AnvObj **)(elem + a->ti->offsets[k]), fz);
+            }
+        } else if (x->kind == KIND_FN) {
+            const AnvFn *f = (const AnvFn *)x;
+            for (int64_t k = 0; k < f->ti->nptrs; k++) freeze_one(*(AnvObj **)(f->env + f->ti->offsets[k]), fz);
+        }
+    }
+}
+
+static void thaw(Frozen *fz) {
+    for (int64_t i = 0; i < fz->len; i++) fz->items[i]->rc = -1 - fz->items[i]->rc;
+    free(fz->items);
+}
+
+/* Elements from..to of `a`, sharing them (one more reference each). */
+static AnvArr *slice_shared(const AnvArr *a, int64_t from, int64_t to) {
     AnvArr *part = anvil_arr_new(a->ti, to - from);
     part->len = to - from;
     if (part->len) memcpy(part->data, a->data + from * a->ti->elem_size, (size_t)(part->len * a->ti->elem_size));
-    for (int64_t i = 0; i < part->len; i++) {
-        char *elem = part->data + i * part->ti->elem_size;
-        for (int64_t k = 0; k < part->ti->nptrs; k++) {
-            AnvObj **slot = (AnvObj **)(elem + part->ti->offsets[k]);
-            *slot = deep_copy(*slot);
-        }
-    }
+    retain_elements(part);
     return part;
 }
 
@@ -2141,9 +2161,16 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
     /* A worker can itself call parallel_map: it waits here like the main thread does. */
     Job *outer = current_job;
     current_job = NULL;
+    Frozen frozen = {NULL, 0, 0};
+    freeze((AnvObj *)f, &frozen);
+    for (int64_t i = 0; in->ti->nptrs && i < n; i++) {
+        char *elem = in->data + i * in->ti->elem_size;
+        for (int64_t k = 0; k < in->ti->nptrs; k++) freeze(*(AnvObj **)(elem + in->ti->offsets[k]), &frozen);
+    }
     for (int64_t k = 0; k < workers; k++) {
         int64_t lo = n * k / workers, hi = n * (k + 1) / workers;
-        Job job = {work, deep_copy((AnvObj *)f), slice_copy(in, lo, hi), out, lo, lo, 0, -1, NULL, 0, &first_panic};
+        anvil_retain((AnvObj *)f);
+        Job job = {work, f, slice_shared(in, lo, hi), out, lo, lo, 0, -1, NULL, 0, &first_panic};
         jobs[k] = job;
     }
     for (int64_t k = 0; k < workers; k++) {
@@ -2176,6 +2203,8 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
 #endif
     }
     current_job = outer;
+    /* Every worker is finished, or parked past a panic that ends the program below. */
+    thaw(&frozen);
     const Job *failed = NULL;
     for (int64_t k = 0; k < workers; k++)
         if (jobs[k].panic_index >= 0 && (!failed || jobs[k].panic_index < failed->panic_index)) failed = &jobs[k];

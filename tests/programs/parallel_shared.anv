@@ -1,0 +1,65 @@
+// parallel_map's workers share what the function captures and the input's elements (frozen while
+// they run), rather than each copying them: references they keep, copies they change, and maps
+// inside maps must all come out counted right on every backend.
+
+struct Table {
+    names: [str],
+    rows: [[i64]],
+}
+
+fn make_table(n: i64) -> Table {
+    var names: [str] = [];
+    var rows: [[i64]] = [];
+    for i in 0..n {
+        names.push("name{i}");
+        var row: [i64] = [];
+        for j in 0..4 {
+            row.push(i * 10 + j);
+        }
+        rows.push(row);
+    }
+    return Table { names: names, rows: rows };
+}
+
+fn main() uses io {
+    let t: Table = make_table(64);
+    let picks: [i64] = [3, 17, 40, 63, 0, 5, 9, 12, 33, 48, 51, 60];
+    // Workers keep references to what they share: a name and a whole row each.
+    let named: [str] = picks.parallel_map(fn(i: i64) -> str {
+        return t.names[i];
+    });
+    let rows: [[i64]] = picks.parallel_map(fn(i: i64) -> [i64] {
+        return t.rows[i];
+    });
+    print(named.join(",") + " {rows[3][2]} {rows.len()}");
+    // A worker changes its own copy; what it shares stays as it was.
+    let grown: [i64] = picks.parallel_map(fn(i: i64) -> i64 {
+        var mine: [i64] = t.rows[i];
+        mine.push(i);
+        mine[0] = -1;
+        return mine.len() * 1000 + mine[4];
+    });
+    print("{grown[0]} {grown[3]} {t.rows[3][0]} {t.rows[3].len()}");
+    // A map inside a worker's map, reading what the outer one shares.
+    let sums: [i64] = picks.parallel_map(fn(i: i64) -> i64 {
+        let inner: [i64] = t.rows[i].parallel_map(fn(x: i64) -> i64 {
+            return x + t.rows[0][1];
+        });
+        var s: i64 = 0;
+        for v in inner {
+            s = s + v;
+        }
+        return s;
+    });
+    print("{sums[0]} {sums[11]}");
+    // Elements that hold text, handed back as they are and joined.
+    let words: [str] = t.names[0..10];
+    let echoed: [str] = words.parallel_map(fn(w: str) -> str {
+        return w + "!";
+    });
+    let same: [str] = words.parallel_map(fn(w: str) -> str {
+        return w;
+    });
+    print(echoed.join(" ") + " " + same.join(""));
+    print("{t.names.len()} {t.rows[63][3]}");
+}

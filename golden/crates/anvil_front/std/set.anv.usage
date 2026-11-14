@@ -1,3 +1,4 @@
+inputs: 2
 test "a set holds each value once, in order": 42 steps, 288 bytes, 96 copied
 test "union, intersection and difference": 56 steps, 440 bytes, 48 copied
 test "a set of an array has its distinct values": 2580 steps, 5712 bytes, 0 copied

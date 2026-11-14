@@ -3383,12 +3383,13 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let s = self.str_obj(site);
                 return vec![self.call_rt("anvil_saturating_pow", &[a, n, s]).unwrap()];
             }
-            Builtin::WrappingAdd | Builtin::WrappingSub | Builtin::WrappingMul => {
+            Builtin::WrappingAdd | Builtin::WrappingSub | Builtin::WrappingMul | Builtin::MulHi => {
                 let a = self.expr(&bargs[0])[0];
                 let c = self.expr(&bargs[1])[0];
                 return vec![match bi {
                     Builtin::WrappingAdd => self.b.ins().iadd(a, c),
                     Builtin::WrappingSub => self.b.ins().isub(a, c),
+                    Builtin::MulHi => self.b.ins().smulhi(a, c),
                     _ => self.b.ins().imul(a, c),
                 }];
             }
@@ -3647,6 +3648,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::WrappingAdd
             | Builtin::WrappingSub
             | Builtin::WrappingMul
+            | Builtin::MulHi
             | Builtin::SaturatingAdd
             | Builtin::SaturatingSub
             | Builtin::SaturatingMul

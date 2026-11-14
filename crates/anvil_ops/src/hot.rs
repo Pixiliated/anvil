@@ -281,13 +281,32 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
     }
     let unproved = v["unproved"].as_array().unwrap();
     if !unproved.is_empty() {
-        text.push_str("\nArrays checked for a second owner on every round of a loop:\n");
-        for n in unproved {
+        // Each one's function's share of the time, so the ones worth a change come first.
+        let share = |function: &str| -> f64 {
+            v["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|r| r["symbols"].as_array().into_iter().flatten())
+                .filter(|s| s["symbol"].as_str() == Some(function))
+                .filter_map(|s| s["percent"].as_f64())
+                .sum::<f64>()
+                // An empty sum is -0.0.
+                + 0.0
+        };
+        let mut listed: Vec<(&Value, f64)> =
+            unproved.iter().map(|n| (n, share(n["function"].as_str().unwrap_or("")))).collect();
+        listed.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        text.push_str(
+            "\nArrays checked for a second owner on every round of a loop, by their function's share of the time:\n",
+        );
+        for (n, pct) in listed {
             text.push_str(&format!(
-                "  {}  `{}` in {}\n",
+                "  {}  `{}` in {} ({pct:.1}% of the time{})\n",
                 n["at"].as_str().unwrap_or(""),
                 n["local"].as_str().unwrap_or(""),
-                n["function"].as_str().unwrap_or("")
+                n["function"].as_str().unwrap_or(""),
+                if pct < 5.0 { ", little to gain" } else { "" }
             ));
         }
         text.push_str("  An array made in the function, or returned new by a call, has one owner from the start;\n  a parameter or a copy of one does not until its first write, so write one element of it\n  before the loop (a write copies it only when it is shared).\n");

@@ -516,6 +516,9 @@ pub enum Builtin {
     WrappingAdd,
     WrappingSub,
     WrappingMul,
+    /// The high 64 bits of the exact 128-bit product of the receiver and the other; with
+    /// `WrappingMul`'s low 64 bits it is the whole product.
+    MulHi,
     /// i64 arithmetic that stops at i64::MIN or i64::MAX instead of panicking, for bounds; args:
     /// the receiver and the other.
     SaturatingAdd,

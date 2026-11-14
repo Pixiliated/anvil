@@ -1,3 +1,4 @@
+inputs: 2
 main: 45 steps, 129 bytes, 0 copied
 test "reverse twice gives back the input": 3096 steps, 5856 bytes, 0 copied
 test "sort orders and keeps the length": 11311 steps, 16560 bytes, 0 copied

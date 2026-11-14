@@ -171,6 +171,7 @@ impl Gen {
                         "wrapping_add",
                         "wrapping_sub",
                         "wrapping_mul",
+                        "mul_hi",
                         "saturating_add",
                         "saturating_sub",
                         "saturating_mul",
