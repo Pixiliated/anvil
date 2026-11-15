@@ -4455,3 +4455,121 @@ fn compare_times_a_change_against_the_verified_version_and_an_executable() {
     let err = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(err.contains("src/maths.anv has no verified version yet") || err.contains("no main"), "{err}");
 }
+
+// Wall time: run alone (`--include-ignored`), as the break harness does; beside the whole
+// suite the machine is too busy to time anything.
+#[test]
+#[ignore = "timing: run alone"]
+fn parallel_map_does_not_wait_a_timer_tick_per_call() {
+    let p = hello_project("parallel_wake");
+    p.write(
+        "src/pm.anv",
+        "import std.list.{range};\n\nfn main() uses io {\n    let ids: [i64] = range(from: 0, to: 4);\n    var total: i64 = 0;\n    for round in 0..60 {\n        let out: [i64] = ids.parallel_map(fn(x: i64) -> i64 {\n            return x * 2;\n        });\n        total = total + out[round % 4];\n    }\n    print(total);\n}\n",
+    );
+    let exe = p.0.join(format!("pm{}", std::env::consts::EXE_SUFFIX));
+    assert!(p.anvil(&["build", "src/pm.anv", "-o", exe.to_str().unwrap()]).status.success());
+    // Polling with a sleep of one tick cost about 16 ms a call on Windows: 60 calls, about a second.
+    let started = std::time::Instant::now();
+    let out = Command::new(&exe).env("ANVIL_THREADS", "4").output().unwrap();
+    let took = started.elapsed();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "180\n");
+    assert!(took < std::time::Duration::from_millis(700), "60 parallel maps took {took:?}");
+}
+
+#[test]
+fn a_ranged_input_draws_across_its_range_and_shrinks_to_its_edge() {
+    let p = hello_project("ranged_inputs");
+    p.write(
+        "src/r.anv",
+        "const TOP: i64 = 10000;\n\ntest \"below five thousand\" for all y: i64 in 1..TOP {\n    assert(y < 5000);\n}\n\ntest \"not in the middle\" for all y: i64 in 1..TOP {\n    assert(y < 4000 || y > 6000);\n}\n\ntest \"ends\" for all a: i64 in -3..8, b: i64 in 100..200 {\n    assert(a < 7 || b < 199);\n}\n",
+    );
+    let text = String::from_utf8_lossy(&p.anvil(&["test", "src/r.anv", "--cases", "30"]).stdout).to_string();
+    assert!(text.contains("for all: y: 5000"), "{text}");
+    // Only a draw from the middle of the range fails this one, and it shrinks to 4000.
+    assert!(text.contains("for all: y: 4000"), "{text}");
+    assert!(text.contains("for all: a: 7, b: 199"), "{text}");
+    // A range's last value is tried first, where 30 draws from a million would miss it; and no
+    // value outside the range is tried at all.
+    p.write(
+        "src/e.anv",
+        "test \"top\" for all n: i64 in 0..1000000 {\n    assert(n != 999999);\n}\n\ntest \"inside\" for all n: i64 in 5..10 {\n    assert(n >= 5 && n < 10);\n}\n",
+    );
+    let text = String::from_utf8_lossy(&p.anvil(&["test", "src/e.anv", "--cases", "30"]).stdout).to_string();
+    assert!(text.contains("for all: n: 999999") && text.contains("1 passed, 1 failed"), "{text}");
+    p.write("src/bad.anv", "test \"t\" for all s: str in 1..3, n: i64 in 5..5 {\n    assert(s == s && n == n);\n}\n");
+    let err = String::from_utf8_lossy(&p.anvil(&["check", "src/bad.anv"]).stderr).to_string();
+    assert!(err.contains("a range draws i64 inputs, not str") && err.contains("the range has no values"), "{err}");
+}
+
+#[test]
+fn compare_reaches_the_verified_version_before_the_last() {
+    let p = hello_project("verified_versions");
+    p.write("src/hello.anv", "fn main() uses io {\n    print(\"one\");\n}\n");
+    assert!(p.anvil(&["golden", "approve", "src/hello.anv"]).status.success());
+    assert!(p.anvil(&["usage", "approve"]).status.success());
+    assert!(p.anvil(&["verify"]).status.success());
+    // A second version verifies clean too: the first is still there, one back.
+    p.write("src/hello.anv", "fn main() uses io {\n    print(\"o\" + \"ne\");\n}\n");
+    assert!(p.anvil(&["usage", "approve"]).status.success());
+    assert!(p.anvil(&["verify"]).status.success());
+    let v = p.json(&["compare", "src/hello.anv@verified~1", "src/hello.anv@verified", "--rounds", "3"]);
+    assert_eq!(v["ok"], true, "{v}");
+    let out = p.anvil(&["compare", "src/hello.anv@verified~5", "src/hello.anv"]);
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(err.contains("has no verified version 5 before the last"), "{err}");
+}
+
+#[test]
+fn layout_errors_say_what_differs() {
+    let p = hello_project("layout_says_what");
+    let note = |text: &str| {
+        p.write("src/l.anv", text);
+        String::from_utf8_lossy(&p.anvil(&["check", "src/l.anv"]).stderr).to_string()
+    };
+    let t = note("fn main() uses io {\n    print(\"a\");\n}");
+    assert!(t.contains("the file does not end with a line break"), "{t}");
+    let t = note("fn main() uses io {  \n    print(\"a\");\n}\n");
+    assert!(t.contains("the line ends in spaces"), "{t}");
+    let t = note("import std.list.{\n    range,\n    sum\n};\n\nfn main() uses io {\n    print(sum(range(from: 1, to: 4)));\n}\n");
+    assert!(t.contains("an import is written on one line") && !t.contains("byte order"), "{t}");
+    let t = note("import std.list.{sum, range};\n\nfn main() uses io {\n    print(sum(range(from: 1, to: 4)));\n}\n");
+    assert!(t.contains("imported names are listed in byte order"), "{t}");
+}
+
+#[test]
+fn unreached_leaves_a_test_helpers_failure_path_alone() {
+    let p = hello_project("helper_unreached");
+    p.write(
+        "src/h.anv",
+        "// Half of x, toward zero.\npub fn half(x: i64) -> i64 {\n    return x / 2;\n}\n\nfn agrees(xs: [i64]) -> bool {\n    for x in xs {\n        if half(x) * 2 + x % 2 != x {\n            return false;\n        }\n    }\n    return true;\n}\n\ntest \"half\" for all xs: [i64] {\n    assert(agrees(xs));\n}\n",
+    );
+    let v = p.json(&["verify"]);
+    let all = v.to_string();
+    // The tests pass, so coverage is judged: the helper's `return false` is left alone.
+    assert_eq!(v["coverage_judged"], true, "{all}");
+    assert!(!all.contains("in `agrees` never runs"), "{all}");
+}
+
+#[test]
+fn a_golden_input_without_stdin_needs_no_separator() {
+    let p = hello_project("golden_no_separator");
+    p.write("src/hello.anv", "fn main() uses io {\n    print(\"{args().len()} {args()[0]}\");\n}\n");
+    p.write("golden/src/hello.anv.in", "arg: x\narg: y\n");
+    assert!(p.anvil(&["golden", "approve", "src/hello.anv"]).status.success());
+    let golden = std::fs::read_to_string(p.0.join("golden/src/hello.anv.out")).unwrap();
+    assert!(golden.ends_with("---\n2 x\n"), "{golden}");
+}
+
+#[test]
+fn usage_sums_where_many_runs_moved_by_function() {
+    let p = hello_project("usage_summary");
+    let tests: String = (1..=6).map(|k| format!("test \"t{k}\" {{\n    assert(work({k}) >= 0);\n}}\n\n")).collect();
+    let body = |extra: &str| {
+        format!("pub fn work(n: i64) -> i64 {{\n    var s: i64 = 0;\n    for i in 0..n {{\n        s = s + i;\n{extra}    }}\n    return s;\n}}\n\n{}", tests.trim_end().to_string() + "\n")
+    };
+    p.write("src/w.anv", &body(""));
+    assert!(p.anvil(&["usage", "approve", "src/w.anv"]).status.success());
+    p.write("src/w.anv", &body("        s = s + 0;\n"));
+    let text = String::from_utf8_lossy(&p.anvil(&["usage", "src/w.anv"]).stdout).to_string();
+    assert!(text.contains("steps, summed over the runs that moved: work +21 in 6 run(s)"), "{text}");
+}

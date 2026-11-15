@@ -2583,8 +2583,55 @@ impl<'a> Checker<'a> {
         let mut b = self.new_body(Ty::Void, effects, &t.uses, t.uses_span, t.uses_insert, None);
         b.name = format!("test {:?}", t.name);
         let mut inputs = Vec::new();
-        for p in &t.inputs {
+        let mut ranges = Vec::new();
+        for (p, range) in t.inputs.iter().zip(&t.ranges) {
             let mut ty = self.resolve_type(&p.ty);
+            ranges.push(match range {
+                None => None,
+                Some((lo, hi)) => {
+                    let (a, c) = (self.expr(&mut b, lo), self.expr(&mut b, hi));
+                    // A number, a constant, or either negated.
+                    fn known(e: &Expr) -> Option<i64> {
+                        match &e.kind {
+                            ExprKind::Int(v) => Some(*v),
+                            ExprKind::INeg { e, .. } => known(e)?.checked_neg(),
+                            _ => None,
+                        }
+                    }
+                    match (&ty, known(&a), known(&c)) {
+                        (Ty::I64, Some(a), Some(c)) if a < c => Some((a, c)),
+                        (Ty::I64, Some(_), Some(_)) => {
+                            let at = lo.span.to(hi.span);
+                            self.err(Diagnostic::new(
+                                "E0300",
+                                at,
+                                "the range has no values: its end must be above its start",
+                            ));
+                            None
+                        }
+                        (Ty::I64, ..) => {
+                            let at = lo.span.to(hi.span);
+                            self.err(
+                                Diagnostic::new(
+                                    "E0300",
+                                    at,
+                                    "the ends of an input's range are whole numbers known before it runs",
+                                )
+                                .note("write numbers or constants: for all year: i64 in 1..10000", None),
+                            );
+                            None
+                        }
+                        _ => {
+                            let shown = self.show(&ty);
+                            self.err(
+                                Diagnostic::new("E0300", p.ty.span, format!("a range draws i64 inputs, not {shown}"))
+                                    .note("for other types, a sample fn makes the values: see Tests", None),
+                            );
+                            None
+                        }
+                    }
+                }
+            });
             if self.has_fn(&ty) {
                 let shown = self.show(&ty);
                 self.err(
@@ -2609,7 +2656,7 @@ impl<'a> Checker<'a> {
         self.close_scope(&mut b, t.body.span.end);
         self.finish_locals(&b);
         self.check_effect_usage(&b);
-        Test { name: t.name.clone(), inputs, effects, locals: b.locals, body }
+        Test { name: t.name.clone(), inputs, ranges, effects, locals: b.locals, body }
     }
 
     fn block(&mut self, b: &mut Body, block: &ast::Block) -> Vec<Stmt> {

@@ -293,7 +293,7 @@ fn words(text: &str) -> HashSet<&str> {
 ///
 /// Only a file with a `main` or `pub` items says what its program is: in one without, what the
 /// tests call is the code under test, and nothing is a helper.
-fn test_helpers(src: &SourceFile, file: &ast::File) -> Vec<String> {
+pub(crate) fn test_helpers(src: &SourceFile, file: &ast::File) -> Vec<String> {
     let surface = file.items.iter().any(|i| match i {
         Item::Fn(d) => d.public || d.name.name == "main",
         Item::Const(c) => c.public,

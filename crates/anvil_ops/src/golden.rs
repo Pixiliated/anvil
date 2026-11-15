@@ -55,10 +55,13 @@ impl Input {
         let mut env = Vec::new();
         let mut rest = bytes;
         loop {
-            let end =
-                rest.iter().position(|&b| b == b'\n').ok_or("no `---` line separating the arguments from the input")?;
+            // Without a `---` line, the arguments and environment are all there is: no stdin.
+            if rest.is_empty() {
+                return Ok(Input { args, stdin: Vec::new(), env });
+            }
+            let end = rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
             let line = std::str::from_utf8(&rest[..end]).map_err(|_| "a line before `---` is not UTF-8")?;
-            rest = &rest[end + 1..];
+            rest = &rest[(end + 1).min(rest.len())..];
             if line == "---" {
                 return Ok(Input { args, stdin: rest.to_vec(), env });
             }

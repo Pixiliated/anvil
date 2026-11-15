@@ -421,6 +421,32 @@ fn show(c: &Checked, text: &mut String, all: bool) {
             text.push_str(&format!("    where: {}{more}\n", shown.join(", ")));
         }
     }
+    // One edit often moves many runs a little: summed by function, it reads in a few lines.
+    let located: Vec<&Change> = c.changes.iter().filter(|ch| !ch.moved.is_empty()).collect();
+    if located.len() > 5 {
+        for (k, unit) in UNITS.iter().enumerate() {
+            let mut by_part: Vec<(String, i64, usize)> = Vec::new();
+            for ch in located.iter().filter(|ch| ch.unit == Some(k)) {
+                for (part, d) in &ch.moved {
+                    match by_part.iter_mut().find(|(p, _, _)| p == part) {
+                        Some(e) => {
+                            e.1 += d;
+                            e.2 += 1;
+                        }
+                        None => by_part.push((part.clone(), *d, 1)),
+                    }
+                }
+            }
+            if by_part.is_empty() {
+                continue;
+            }
+            by_part.sort_by_key(|(p, d, _)| (std::cmp::Reverse(d.unsigned_abs()), p.clone()));
+            let shown: Vec<String> =
+                by_part.iter().take(6).map(|(p, d, n)| format!("{p} {d:+} in {n} run(s)")).collect();
+            let more = if by_part.len() > 6 { format!(" and {} more", by_part.len() - 6) } else { String::new() };
+            text.push_str(&format!("  {unit}, summed over the runs that moved: {}{more}\n", shown.join(", ")));
+        }
+    }
     if c.status == "missing" {
         text.push_str(&format!("  no approved usage; check these, then `anvil usage approve {}`\n", c.file));
     }

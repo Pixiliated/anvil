@@ -265,7 +265,7 @@ pub const COMMANDS: &[Command] = &[
             ("release", "", "compare release builds (through C), as a program ships"),
             INPUT,
         ],
-        summary: "which of two programs runs faster: in turn, on one fast core, and only called a difference when it is more than the runs move on their own; output must match. Each is an Anvil file, FILE@verified (the file as verify last found it clean), or an executable built elsewhere",
+        summary: "which of two programs runs faster: in turn, on one fast core, and only called a difference when it is more than the runs move on their own; output must match. Each is an Anvil file, FILE@verified (the file as verify last found it clean; FILE@verified~1 the clean version before), or an executable built elsewhere",
     },
     Command {
         name: "golden check",

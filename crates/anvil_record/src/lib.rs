@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub mod roadmap;
 
 pub const FILE: &str = "anvil_record.db";
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 pub const MILESTONE_STATUSES: [&str; 4] = ["open", "active", "done", "dropped"];
 pub const KINDS: [&str; 4] = ["milestones", "decisions", "findings", "runs"];
 
@@ -38,6 +38,19 @@ CREATE TABLE verified (
     at   TEXT NOT NULL
 );
 "#;
+
+/// What version 4 added: each verified version of a file, not only the last (the newest
+/// `VERSIONS_KEPT` distinct ones), so `compare FILE@verified~1` reaches the one before.
+const VERSIONS: &str = r#"
+CREATE TABLE verified_versions (
+    file TEXT NOT NULL,
+    text TEXT NOT NULL,
+    at   TEXT NOT NULL
+);
+"#;
+
+/// How many distinct verified versions of a file the record keeps.
+const VERSIONS_KEPT: i64 = 20;
 
 const SCHEMA: &str = r#"
 CREATE TABLE milestones (
@@ -115,6 +128,7 @@ impl Record {
             sql(conn.execute_batch(SCHEMA))?;
             sql(conn.execute_batch(USAGE_PARTS))?;
             sql(conn.execute_batch(VERIFIED))?;
+            sql(conn.execute_batch(VERSIONS))?;
             sql(conn.pragma_update(None, "user_version", SCHEMA_VERSION))?;
         } else {
             let mut v: i64 = sql(conn.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
@@ -129,6 +143,15 @@ impl Record {
                 sql(conn.execute_batch(VERIFIED))?;
                 sql(conn.pragma_update(None, "user_version", 3))?;
                 v = 3;
+            }
+            if v == 3 {
+                // Version 4 keeps every verified version: the one version 3 kept is the first.
+                sql(conn.execute_batch(VERSIONS))?;
+                sql(conn.execute_batch(
+                    "INSERT INTO verified_versions (file, text, at) SELECT file, text, at FROM verified",
+                ))?;
+                sql(conn.pragma_update(None, "user_version", 4))?;
+                v = 4;
             }
             if v != SCHEMA_VERSION {
                 return Err(format!(
@@ -296,21 +319,46 @@ impl Record {
         Ok(report)
     }
 
-    /// Keeps `text` as `file` when `verify` found nothing wrong with it, replacing the last.
+    /// Keeps `text` as `file` when `verify` found nothing wrong with it: a new version when it
+    /// differs from the last one kept, the newest `VERSIONS_KEPT` of them.
     pub fn set_verified(&mut self, file: &str, text: &str, at: &str) -> R<()> {
-        sql(self.conn.execute(
-            "INSERT INTO verified (file, text, at) VALUES (?1, ?2, ?3) \
-             ON CONFLICT(file) DO UPDATE SET text = excluded.text, at = excluded.at",
-            params![file, text, at],
-        ))
-        .map(|_| ())
+        let tx = sql(self.conn.transaction())?;
+        let last: Option<(i64, String)> = sql(tx
+            .query_row(
+                "SELECT rowid, text FROM verified_versions WHERE file = ?1 ORDER BY rowid DESC LIMIT 1",
+                params![file],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional())?;
+        match last {
+            Some((id, t)) if t == text => {
+                sql(tx.execute("UPDATE verified_versions SET at = ?2 WHERE rowid = ?1", params![id, at]))?;
+            }
+            _ => {
+                sql(tx.execute(
+                    "INSERT INTO verified_versions (file, text, at) VALUES (?1, ?2, ?3)",
+                    params![file, text, at],
+                ))?;
+                sql(tx.execute(
+                    "DELETE FROM verified_versions WHERE file = ?1 AND rowid NOT IN \
+                     (SELECT rowid FROM verified_versions WHERE file = ?1 ORDER BY rowid DESC LIMIT ?2)",
+                    params![file, VERSIONS_KEPT],
+                ))?;
+            }
+        }
+        sql(tx.commit())
     }
 
-    /// `file` as it was when `verify` last found nothing wrong with it, and when: (text, at).
-    pub fn verified(&self, file: &str) -> R<Option<(String, String)>> {
+    /// `file` as it was when `verify` last found nothing wrong with it (`back` 0), or the
+    /// version before that (1), and so on, and when: (text, at).
+    pub fn verified(&self, file: &str, back: usize) -> R<Option<(String, String)>> {
         sql(self
             .conn
-            .query_row("SELECT text, at FROM verified WHERE file = ?1", params![file], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT text, at FROM verified_versions WHERE file = ?1 ORDER BY rowid DESC LIMIT 1 OFFSET ?2",
+                params![file, back as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional())
     }
 
@@ -550,10 +598,18 @@ mod tests {
         r.set_usage_parts("a.anv", &[("main".into(), Vec::new())]).unwrap();
         assert!(r.usage_parts("a.anv", "main").unwrap().is_empty(), "approving again replaces them");
         // Moved through version 3 too: it keeps verified files.
-        assert_eq!(r.verified("a.anv").unwrap(), None);
+        assert_eq!(r.verified("a.anv", 0).unwrap(), None);
         r.set_verified("a.anv", "fn main() {}", "t1").unwrap();
         r.set_verified("a.anv", "fn main() { }", "t2").unwrap();
-        assert_eq!(r.verified("a.anv").unwrap(), Some(("fn main() { }".to_string(), "t2".to_string())));
+        r.set_verified("a.anv", "fn main() { }", "t3").unwrap();
+        assert_eq!(r.verified("a.anv", 0).unwrap(), Some(("fn main() { }".to_string(), "t3".to_string())));
+        assert_eq!(r.verified("a.anv", 1).unwrap(), Some(("fn main() {}".to_string(), "t1".to_string())));
+        assert_eq!(r.verified("a.anv", 2).unwrap(), None);
+        for k in 0..25 {
+            r.set_verified("a.anv", &format!("v{k}"), "t").unwrap();
+        }
+        assert_eq!(r.verified("a.anv", 19).unwrap().map(|v| v.0), Some("v5".to_string()));
+        assert_eq!(r.verified("a.anv", 20).unwrap(), None);
         drop(r);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -571,7 +627,7 @@ mod tests {
         }
         let mut r = Record::open(&dir).unwrap();
         r.set_verified("b.anv", "x", "t").unwrap();
-        assert!(r.verified("b.anv").unwrap().is_some());
+        assert!(r.verified("b.anv", 0).unwrap().is_some());
         drop(r);
         let _ = std::fs::remove_dir_all(&dir);
     }

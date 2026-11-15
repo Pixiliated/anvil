@@ -49,6 +49,8 @@ __declspec(dllimport) int __stdcall GetThreadContext(void *thread, void *context
 __declspec(dllimport) void *__stdcall CreateWaitableTimerExW(void *attributes, const wchar_t *name, unsigned long flags, unsigned long access);
 __declspec(dllimport) int __stdcall SetWaitableTimer(void *timer, const int64_t *due, long period, void *routine, void *arg, int resume);
 __declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void *handle, unsigned long ms);
+__declspec(dllimport) void *__stdcall CreateEventA(void *attributes, int manual_reset, int initial, const char *name);
+__declspec(dllimport) int __stdcall SetEvent(void *event);
 __declspec(dllimport) int __stdcall SetThreadStackGuarantee(unsigned long *size);
 #define ATOMIC_ADD(p, v) _InterlockedExchangeAdd64((volatile long long *)(p), (v))
 #define ATOMIC_CAS(p, expected, desired) _InterlockedCompareExchange64((volatile long long *)(p), (desired), (expected))
@@ -617,6 +619,83 @@ void anvil_print_f64(double v, const AnvStr *unit, int64_t stream) {
 
 typedef void (*AnvWorker)(void *f, AnvArr *in, AnvArr *out, int64_t base);
 
+/* How a worker tells the thread waiting for it that it finished or panicked, so that thread
+ * sleeps until then rather than polling: a `Sleep(1)` on Windows sleeps a whole timer tick, about
+ * 16 ms, which once cost every parallel_map that much however little it did. */
+typedef struct {
+#ifdef _WIN32
+    void *event; /* auto-reset */
+#else
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    int64_t signals;
+#endif
+} Wake;
+
+static void wake_init(Wake *w) {
+#ifdef _WIN32
+    w->event = CreateEventA(NULL, 0, 0, NULL);
+    if (!w->event) runtime_error("cannot make an event for the workers");
+#else
+    pthread_mutex_init(&w->lock, NULL);
+    pthread_cond_init(&w->cond, NULL);
+    w->signals = 0;
+#endif
+}
+
+static void wake_signal(Wake *w) {
+#ifdef _WIN32
+    SetEvent(w->event);
+#else
+    pthread_mutex_lock(&w->lock);
+    w->signals++;
+    pthread_cond_signal(&w->cond);
+    pthread_mutex_unlock(&w->lock);
+#endif
+}
+
+/* Waits until a worker signals after `*seen` (a count taken before the caller last looked), or
+ * `ms` pass, which only guards against a signal lost some other way. */
+static void wake_wait(Wake *w, int64_t *seen, int ms) {
+#ifdef _WIN32
+    (void)seen;
+    WaitForSingleObject(w->event, (unsigned long)ms);
+#else
+    pthread_mutex_lock(&w->lock);
+    if (w->signals == *seen) {
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += (long)ms * 1000000L;
+        until.tv_sec += until.tv_nsec / 1000000000L;
+        until.tv_nsec %= 1000000000L;
+        pthread_cond_timedwait(&w->cond, &w->lock, &until);
+    }
+    *seen = w->signals;
+    pthread_mutex_unlock(&w->lock);
+#endif
+}
+
+static int64_t wake_seen(Wake *w) {
+#ifdef _WIN32
+    (void)w;
+    return 0;
+#else
+    pthread_mutex_lock(&w->lock);
+    int64_t n = w->signals;
+    pthread_mutex_unlock(&w->lock);
+    return n;
+#endif
+}
+
+static void wake_free(Wake *w) {
+#ifdef _WIN32
+    CloseHandle(w->event);
+#else
+    pthread_cond_destroy(&w->cond);
+    pthread_mutex_destroy(&w->lock);
+#endif
+}
+
 /* One worker's share: the function and elements base.. (shared, frozen while the workers run),
  * and where a panic it met is kept. */
 typedef struct {
@@ -631,6 +710,7 @@ typedef struct {
     char *message;
     int64_t message_len;
     int64_t *first_panic; /* the smallest index that panicked so far */
+    Wake *wake;           /* signalled once finished or parked */
 } Job;
 
 static THREAD_LOCAL Job *current_job = NULL;
@@ -669,6 +749,7 @@ static void worker_panic(const char *p, int64_t len) {
     }
     current_job = NULL;
     ATOMIC_SET(&job->done, 1);
+    wake_signal(job->wake);
     park();
 }
 
@@ -2127,7 +2208,9 @@ static void *job_main(void *arg) {
     job->work(job->f, job->in, job->out, job->base);
     current_job = NULL;
     pool_give_back();
+    Wake *wake = job->wake;
     ATOMIC_SET(&job->done, 1);
+    wake_signal(wake);
     return 0;
 }
 
@@ -2158,6 +2241,8 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
     if (workers > n) workers = n;
     Job *jobs = xmalloc(sizeof(Job) * (size_t)workers);
     int64_t first_panic = INT64_MAX;
+    Wake wake;
+    wake_init(&wake);
     /* A worker can itself call parallel_map: it waits here like the main thread does. */
     Job *outer = current_job;
     current_job = NULL;
@@ -2170,7 +2255,7 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
     for (int64_t k = 0; k < workers; k++) {
         int64_t lo = n * k / workers, hi = n * (k + 1) / workers;
         anvil_retain((AnvObj *)f);
-        Job job = {work, f, slice_shared(in, lo, hi), out, lo, lo, 0, -1, NULL, 0, &first_panic};
+        Job job = {work, f, slice_shared(in, lo, hi), out, lo, lo, 0, -1, NULL, 0, &first_panic, &wake};
         jobs[k] = job;
     }
     for (int64_t k = 0; k < workers; k++) {
@@ -2190,17 +2275,25 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
     }
     /* Wait until every worker is finished or parked, or works past an element that panicked
      * (what it would do no longer counts: a loop would have stopped at that panic). */
+    int64_t seen = wake_seen(&wake);
     for (;;) {
         int64_t panicked = ATOMIC_ADD(&first_panic, 0), waiting = 0;
         for (int64_t k = 0; k < workers; k++)
             if (!ATOMIC_ADD(&jobs[k].done, 0) && ATOMIC_ADD(&jobs[k].current, 0) <= panicked) waiting++;
         if (waiting == 0) break;
+        if (panicked == INT64_MAX) {
+            /* Until a panic, only a worker finishing changes anything: sleep until one does. */
+            wake_wait(&wake, &seen, 50);
+        } else {
+            /* After one, a worker moving past the panicked element counts too, which nothing
+             * signals: look again shortly. */
 #ifdef _WIN32
-        Sleep(1);
+            Sleep(1);
 #else
-        struct timespec ms = {0, 1000000};
-        nanosleep(&ms, NULL);
+            struct timespec ms = {0, 1000000};
+            nanosleep(&ms, NULL);
 #endif
+        }
     }
     current_job = outer;
     /* Every worker is finished, or parked past a panic that ends the program below. */
@@ -2208,8 +2301,9 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
     const Job *failed = NULL;
     for (int64_t k = 0; k < workers; k++)
         if (jobs[k].panic_index >= 0 && (!failed || jobs[k].panic_index < failed->panic_index)) failed = &jobs[k];
-    /* Workers past the panic may still run; exit ends them. */
+    /* Workers past the panic may still run; exit ends them (and its Wake with them). */
     if (failed) panic_bytes(failed->message, failed->message_len);
+    wake_free(&wake);
     for (int64_t k = 0; k < workers; k++) {
         anvil_release((AnvObj *)jobs[k].in);
         anvil_release((AnvObj *)jobs[k].f);

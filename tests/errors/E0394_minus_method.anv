@@ -1,0 +1,4 @@
+// expect: E0394
+fn main() uses io {
+    print(-1.unsigned_shr(60));
+}

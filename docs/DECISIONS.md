@@ -860,6 +860,19 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M61 (v0.62)
+
+- **Workers signal; the panic path still polls.** Until an element panics only a worker
+  finishing changes anything, which it can signal; after one, a worker moving past the panicked
+  element counts too, and signalling every element would cost every map that never panics.
+- **A range is part of the input, not a requires.** `for all y: i64 in 1..10000` says where the
+  values come from, so the generator draws from all of it; a requires would only throw away the
+  small numbers the generator makes.
+- **The record keeps 20 verified versions of a file.** Enough to reach back past a change and its
+  fixes, few enough that a record of a long project stays small.
+- **`-1.m()` is an error, not a warning.** Both readings are plausible and they differ in value;
+  the parentheses say which, and either fix is one keystroke.
+
 ## M60 (v0.61)
 
 - **The verified version of a file lives in the record, not in git.** Not every project is a

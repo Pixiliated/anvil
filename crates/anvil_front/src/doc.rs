@@ -87,6 +87,7 @@ pub fn examples(src: &SourceFile, file: &ast::File) -> (Vec<TestDecl>, Vec<Diagn
                 name: format!("example {nth} of {name}"),
                 name_span: span,
                 inputs: Vec::new(),
+                ranges: Vec::new(),
                 uses: Vec::new(),
                 uses_span: None,
                 uses_insert: span.at_end(),

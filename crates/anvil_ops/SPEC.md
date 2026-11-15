@@ -962,6 +962,11 @@ integers include 0, -1 and the extremes (a test over one or two integers first r
 three bytes, and arrays, maps, structs and enums are built from their parts. A failing case is
 shrunk while it still fails, and reported with its smallest inputs: `for all: xs: [-1]`.
 
+An `i64` input can name its range: `for all year: i64 in 1..10000` (the end not included, the ends
+numbers or constants) draws each case from anywhere in it, and its edge cases are the range's own
+ends and their neighbours rather than MIN and MAX; a failing case shrinks toward the range's start.
+Use it where the domain is wider than the small numbers below would reach: years, days, sizes.
+
 The inputs stay small, so cases are quick: case k of n has a size of 1 + 30k/n, and an array holds
 at most 8 elements (a map 6), text and bytes at most the size, and an integer is an edge value or
 within ten times the size of 0; a nested value gets half its parent's size. Code that only runs
@@ -1169,7 +1174,8 @@ program that reads arguments, the environment or stdin is given them by `golden/
 (the file's path from the project root, so `golden/src/main.anv.in` for `src/main.anv`; `verify` and
 `golden approve` report a file there that belongs to no program, and where it should be),
 written by hand: a line `arg: VALUE` per argument and `env: NAME=value` per variable, then
-`---`, then the stdin byte for byte. Without one, it runs with none of them. A program can
+`---`, then the stdin byte for byte (with no stdin, the `---` line may be left out). Without one,
+it runs with none of them. A program can
 have more goldens, one per **case**: `golden/<file>.<case>.in` (the case named with letters,
 digits, `_` and `-`, as in `golden/src/main.anv.no-args.in`) gives a run its input, and
 `golden/<file>.<case>.out` holds what it did, so an error path is approved beside the main one.
@@ -1216,7 +1222,8 @@ own). `anvil usage approve FILE` stores the current numbers after the changes ha
 without a file it does so for every file whose usage changed, skipping those that cannot be
 measured. Approving, and every `usage` or `verify` that finds a file as approved, keeps in the
 record where each run's counts went, by function (callees apart) and a test's own body; a
-later change then says where it moved (`where: arity +63`). An approved run gone and a new
+later change then says where it moved (`where: arity +63`), and when more than five runs moved,
+`anvil usage` also sums the moves by function over all of them (`work +33 in 6 run(s)`). An approved run gone and a new
 one with the same counts are told as a rename. A file with property tests begins `inputs: N`, which inputs Anvil
 gave them when approved: a version of Anvil that generates others (as v0.56 did, pairing edge
 values first) has a higher N, and a property test's change then says its inputs moved, so it is
@@ -1238,7 +1245,9 @@ they are what costs.
 other work and cores of different speeds, where separate timings can move by 2x. Each of A and B is
 an Anvil file; or `FILE@verified`, the file as it was when `verify` last found nothing wrong with it
 (the record keeps it; the files it imports are read as they are now), to time a change against what
-came before it; or a file not ending in `.anv`, an executable built elsewhere (a reference program in
+came before it, or `FILE@verified~1` for the clean version before that one, `~2` before that, and so
+on (the record keeps the 20 newest distinct ones, so the version a change started from is still
+there after the change itself verifies clean); or a file not ending in `.anv`, an executable built elsewhere (a reference program in
 another language), which is run as it is. It builds the Anvil ones and
 runs each once untimed, to compare what they print and how they exit, then times them in turn on one
 logical processor of a fast core, at high priority on Windows, with the core's other one kept idle and
@@ -1269,7 +1278,8 @@ covered by the files that import it):
 - **`unreached`**: a branch of a function that does run, which none of them takes: an `if`
   block whose condition is never true, an `else` block, a match arm, or a loop body that never
   runs. An empty block is no branch (it has nothing to test, like `None => {}` where no value
-  is missing), nor is one that ends in `panic(...)` (it says it must not run), and an `else if`
+  is missing), nor is one that ends in `panic(...)` (it says it must not run), nor one in a test
+  helper (whose failure paths run only when a test fails; see Mutation testing), and an `else if`
   is not a branch of its own; its blocks are. A function
   literal's branches belong to the function it is written in, and a generic's are counted over
   all its instances. `&&`, `||` and `?` are not branches.

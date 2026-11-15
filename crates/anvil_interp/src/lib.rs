@@ -817,24 +817,35 @@ pub fn run_property(
 ) -> Property {
     let test = &program.tests[index];
     let types: Vec<Ty> = test.inputs.iter().map(|l| test.locals[*l].ty.clone()).collect();
+    let ranges: Vec<Option<(i64, i64)>> = (0..types.len()).map(|i| test.ranges.get(i).copied().flatten()).collect();
     let mut rng = gen::Rng::new(gen::test_seed(&test.name, seed));
     // Over one or two integers, every pair of edge values is a case first: drawn at random, a
-    // pair like (-1, MIN) comes about once in 2,300 cases.
-    let edges = gen::EDGE_INTS;
+    // pair like (-1, MIN) comes about once in 2,300 cases. A ranged input's edges are its range's.
+    let edges: Vec<Vec<i64>> = ranges.iter().map(|r| range_edges(*r)).collect();
     let paired: u64 = match types.as_slice() {
-        [Ty::I64] => edges.len() as u64,
-        [Ty::I64, Ty::I64] => (edges.len() * edges.len()) as u64,
+        [Ty::I64] => edges[0].len() as u64,
+        [Ty::I64, Ty::I64] => (edges[0].len() * edges[1].len()) as u64,
         _ => 0,
     };
     for case in 0..cases {
-        // Small inputs first, larger as the cases go on.
+        // Small inputs first, larger as the cases go on; a ranged input anywhere in its range.
         let size = 1 + case * 30 / cases.max(1);
         let recipe: Vec<gen::Gen> = if case < paired {
             let k = case as usize;
-            let picks = [edges[k % edges.len()], edges[k / edges.len()]];
+            let first = edges[0].len();
+            let picks = [edges[0][k % first], edges.get(1).map_or(0, |e| e[(k / first) % e.len().max(1)])];
             (0..types.len()).map(|i| gen::Gen::Plain(Value::I64(picks[i]))).collect()
         } else {
-            types.iter().map(|t| gen::generate(t, program, &mut rng, size)).collect()
+            types
+                .iter()
+                .zip(&ranges)
+                .map(|(t, r)| match r {
+                    Some((lo, hi)) => {
+                        gen::Gen::Plain(Value::I64(lo.wrapping_add(rng.below(hi.wrapping_sub(*lo) as u64) as i64)))
+                    }
+                    None => gen::generate(t, program, &mut rng, size),
+                })
+                .collect()
         };
         let inputs = match realize_all(program, &recipe, max_steps, rec.as_deref_mut(), host.reborrow()) {
             Ok(inputs) => inputs,
@@ -846,7 +857,7 @@ pub fn run_property(
             Err(TestFail::Stopped(m)) => return Property::Stopped(m),
             Err(TestFail::Panic(message, _)) => {
                 let (inputs, message, output, shrinks) =
-                    shrink_failure(program, index, &types, (recipe, inputs, message, out), max_steps, host);
+                    shrink_failure(program, index, (&types, &ranges), (recipe, inputs, message, out), max_steps, host);
                 return Property::Failed { case, inputs, message, output, shrinks };
             }
         }
@@ -856,10 +867,48 @@ pub fn run_property(
 
 /// Greedily replaces one input at a time with a smaller one that still fails. A smaller recipe
 /// whose value cannot be made is passed over.
+/// A property test input's range, `lo..hi`, when it names one.
+type InputRange = Option<(i64, i64)>;
+
+/// The values a test over `range` tries first: its ends and their neighbours, and 0, 1 and -1
+/// when they are in it; without a range, the edge integers.
+fn range_edges(range: Option<(i64, i64)>) -> Vec<i64> {
+    let Some((lo, hi)) = range else { return gen::EDGE_INTS.to_vec() };
+    let mut out: Vec<i64> = Vec::new();
+    for v in [Some(lo), lo.checked_add(1), hi.checked_sub(2), hi.checked_sub(1), Some(0), Some(1), Some(-1)]
+        .into_iter()
+        .flatten()
+    {
+        if lo <= v && v < hi && !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// Smaller values of a ranged input, toward the start of its range rather than toward 0.
+fn range_shrinks(v: i64, lo: i64) -> Vec<gen::Gen> {
+    if v <= lo {
+        return Vec::new();
+    }
+    // v less the whole distance to lo, then half of it, a quarter, ... down to 1: the first that
+    // still fails is kept, so the smallest failing value is found in a few rounds.
+    let mut out = Vec::new();
+    let mut d = (v as i128 - lo as i128) as u128;
+    while d > 0 {
+        let c = (v as i128 - d as i128) as i64;
+        if out.last() != Some(&c) {
+            out.push(c);
+        }
+        d /= 2;
+    }
+    out.into_iter().map(|c| gen::Gen::Plain(Value::I64(c))).collect()
+}
+
 fn shrink_failure(
     program: &Program,
     index: usize,
-    types: &[Ty],
+    (types, ranges): (&[Ty], &[InputRange]),
     (mut recipe, mut inputs, mut message, out): (Vec<gen::Gen>, Vec<Value>, String, Vec<u8>),
     max_steps: Option<u64>,
     mut host: Host,
@@ -869,7 +918,11 @@ fn shrink_failure(
     let mut kept = 0;
     'smaller: loop {
         for i in 0..recipe.len() {
-            for c in gen::shrink(&recipe[i], &types[i], program) {
+            let candidates = match (ranges.get(i).copied().flatten(), &recipe[i]) {
+                (Some((lo, _)), gen::Gen::Plain(Value::I64(v))) => range_shrinks(*v, lo),
+                _ => gen::shrink(&recipe[i], &types[i], program),
+            };
+            for c in candidates {
                 if tries == MAX_SHRINKS {
                     break 'smaller;
                 }

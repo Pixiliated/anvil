@@ -50,13 +50,29 @@ pub fn check_layout(src: &SourceFile, file: &File) -> Option<Diagnostic> {
     let wanted = formatted[formatted.len().min(offset)..].lines().next().unwrap_or("").trim_end().to_string();
     let mut d =
         Diagnostic::new("E0110", span, format!("not in canonical layout; the first difference is on line {line}"));
+    let here = &src.text[offset..end];
     if src.text[offset..].split_inclusive('\n').next().is_some_and(|l| l.ends_with("\r\n")) {
         d = d.note("its lines end in CRLF; Anvil files end each line in LF alone", None);
+    } else if here == wanted && end == src.text.len() {
+        // The line reads as it should: what differs is the line break after it.
+        d = d.note("the file does not end with a line break; every line ends in LF", None);
+    } else if here.trim_end() == wanted && here != wanted {
+        d = d.note("the line ends in spaces; no line does", None);
     } else if !wanted.trim().is_empty() {
         d = d.note(format!("laid out, line {line} reads: {}", wanted.trim_start()), None);
         // Only when the line itself differs: a CRLF line is reported as that alone.
         if wanted.trim_start().starts_with("import ") {
-            d = d.note("imported names are listed in byte order: capitals before lowercase", None);
+            // The names as written (the import may run over several lines) against as laid out.
+            let names = |text: &str| -> Vec<String> {
+                let inner = text.split_once('{').map_or("", |(_, r)| r.split_once('}').map_or(r, |(n, _)| n));
+                inner.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()
+            };
+            let (written, laid) = (names(&src.text[offset..]), names(&wanted));
+            if written != laid {
+                d = d.note("imported names are listed in byte order: capitals before lowercase", None);
+            } else {
+                d = d.note("an import is written on one line, however long", None);
+            }
         }
     }
     Some(d.note("the rest of the file checks: this is reported last", None).fix1(
@@ -388,8 +404,17 @@ impl Printer<'_> {
                 let inputs = if t.inputs.is_empty() {
                     String::new()
                 } else {
-                    let ps: Vec<String> =
-                        t.inputs.iter().map(|p| format!("{}: {}", p.name.name, self.ty(&p.ty))).collect();
+                    let ps: Vec<String> = t
+                        .inputs
+                        .iter()
+                        .zip(&t.ranges)
+                        .map(|(p, r)| match r {
+                            Some((lo, hi)) => {
+                                format!("{}: {} in {}..{}", p.name.name, self.ty(&p.ty), self.expr(lo), self.expr(hi))
+                            }
+                            None => format!("{}: {}", p.name.name, self.ty(&p.ty)),
+                        })
+                        .collect();
                     format!(" for all {}", ps.join(", "))
                 };
                 let head = format!("test {}{inputs}{}", self.slice(t.name_span), uses(&t.uses));

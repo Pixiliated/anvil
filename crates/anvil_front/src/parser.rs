@@ -733,6 +733,7 @@ impl Parser {
             _ => return Err(self.unexpected("a test name in quotes")),
         };
         let mut inputs = Vec::new();
+        let mut ranges = Vec::new();
         if self.eat(&Tok::For) {
             match self.peek().clone() {
                 Tok::Ident(w) if w == "all" => {
@@ -749,6 +750,14 @@ impl Parser {
                 self.expect(Tok::Colon)?;
                 let ty = self.type_expr()?;
                 inputs.push(Param { name: pname, ty });
+                ranges.push(if self.eat(&Tok::In) {
+                    let lo = self.bit_or(false)?;
+                    self.expect(Tok::DotDot)?;
+                    let hi = self.bit_or(false)?;
+                    Some((lo, hi))
+                } else {
+                    None
+                });
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -758,7 +767,7 @@ impl Parser {
         let (uses, uses_span) = self.uses_clause()?;
         let body = self.block()?;
         let span = start.to(body.span);
-        Ok(TestDecl { name, name_span, inputs, uses, uses_span, uses_insert, body, span })
+        Ok(TestDecl { name, name_span, inputs, ranges, uses, uses_span, uses_insert, body, span })
     }
 
     fn block(&mut self) -> PResult<Block> {
@@ -1150,6 +1159,35 @@ impl Parser {
         let start = self.bump().span;
         let e = self.unary(s)?;
         let span = start.to(e.span);
+        // `-1.abs()` negates what the call gives, as the call binds tighter; written next to the
+        // number, the minus reads as part of it, so the two readings are told apart.
+        if let (UnOp::Neg, ExprKind::Method { receiver, method, .. }) = (op, &e.kind) {
+            if matches!(receiver.kind, ExprKind::Int(_) | ExprKind::Float(..)) && start.end == receiver.span.start {
+                let number = Span::new(start.start, receiver.span.end);
+                return Err(Diagnostic::new(
+                    "E0394",
+                    span,
+                    format!("`-` here negates what `.{}(...)` gives, not the number before it", method.name),
+                )
+                .note("a call binds tighter than `-`: parenthesise the reading you mean", None)
+                .fix(
+                    FixKind::ChangesMeaning,
+                    "call it on the negative number",
+                    vec![
+                        Edit { span: Span::new(number.start, number.start), text: "(".into() },
+                        Edit { span: number.at_end(), text: ")".into() },
+                    ],
+                )
+                .fix(
+                    FixKind::ChangesMeaning,
+                    "negate the result",
+                    vec![
+                        Edit { span: Span::new(start.end, start.end), text: "(".into() },
+                        Edit { span: span.at_end(), text: ")".into() },
+                    ],
+                ));
+            }
+        }
         Ok(Expr { kind: ExprKind::Unary(op, Box::new(e)), span })
     }
 

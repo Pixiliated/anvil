@@ -405,18 +405,31 @@ enum Side {
     Exe(std::path::PathBuf),
 }
 
+/// `FILE@verified` (0) or `FILE@verified~N`: the file, and how many verified versions back.
+fn verified_of(arg: &str) -> Option<(&str, usize)> {
+    let (file, rest) = arg.split_once("@verified")?;
+    match rest {
+        "" => Some((file, 0)),
+        _ => rest.strip_prefix('~')?.parse().ok().map(|n| (file, n)),
+    }
+}
+
 /// What `arg` names: `FILE@verified` (the file as `verify` last found it clean), a file that is
 /// not `.anv` (an executable), or an Anvil program.
 fn side_of(root: &Path, arg: &str) -> Result<Side, Report> {
-    if let Some(file) = arg.strip_suffix("@verified") {
+    if let Some((file, back)) = verified_of(arg) {
         let file = file.replace('\\', "/");
         let project =
             Project::discover(root).map_err(|e| Report::usage(format!("{e}; @verified reads the project record")))?;
         let record = anvil_record::Record::open(&project.root).map_err(Report::error)?;
-        let Some((text, _)) = record.verified(&file).map_err(Report::error)? else {
-            return Err(Report::usage(format!(
-                "{file} has no verified version yet: `anvil verify` keeps each file it finds nothing wrong with"
-            )));
+        let Some((text, _)) = record.verified(&file, back).map_err(Report::error)? else {
+            return Err(Report::usage(if back == 0 {
+                format!(
+                    "{file} has no verified version yet: `anvil verify` keeps each file it finds nothing wrong with"
+                )
+            } else {
+                format!("{file} has no verified version {back} before the last: the record keeps the 20 newest")
+            }));
         };
         let open: std::collections::HashMap<String, String> = [(file.clone(), text.clone())].into();
         let files = crate::Files { root, open: Some(&open) };
@@ -461,7 +474,7 @@ pub fn compare(
         Input { args: input.args.clone(), stdin: stdin.unwrap_or_default(), env: Vec::new() }
     } else {
         // The golden input of the first Anvil program named, if any.
-        let first = [a, b].into_iter().map(|f| f.strip_suffix("@verified").unwrap_or(f)).find(|f| f.ends_with(".anv"));
+        let first = [a, b].into_iter().map(|f| verified_of(f).map_or(f, |(f, _)| f)).find(|f| f.ends_with(".anv"));
         match (first, Project::discover(root)) {
             (Some(f), Ok(p)) => match golden::read_input(&p, f) {
                 Ok(i) => i,

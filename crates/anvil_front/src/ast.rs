@@ -204,6 +204,8 @@ pub struct TestDecl {
     pub name_span: Span,
     /// `for all xs: [i64], n: i64`: a property test over generated inputs; empty otherwise.
     pub inputs: Vec<Param>,
+    /// For each input, `in lo..hi` when given: an `i64` drawn from that range.
+    pub ranges: Vec<Option<(Expr, Expr)>>,
     pub uses: Vec<Ident>,
     pub uses_span: Option<Span>,
     pub uses_insert: Span,

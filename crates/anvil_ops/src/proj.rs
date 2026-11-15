@@ -260,6 +260,8 @@ struct Own {
     at: String,
     allows_untested: bool,
     allows_unreached: bool,
+    /// A test helper, whose failure paths only run when a test fails.
+    helper: bool,
 }
 
 /// A branch: its key, its function's key, line:col of its `{`, and what it is.
@@ -389,6 +391,10 @@ fn verify_file(
     // main runs only under its golden, and a missing golden is already a finding.
     let main = g.status != "no_main";
     let key = |f: &anvil_front::ir::Func| (modules[f.module].clone(), f.span.start);
+    // Test helpers (an oracle, an assert helper) only fail when a test does: their failure paths
+    // are no branch a test should take, as `mutate` leaves them alone too.
+    let helpers: Vec<String> =
+        anvil_front::parse(&src).map(|ast| crate::mutate::test_helpers(&src, &ast)).unwrap_or_default();
     let mut own = Vec::new();
     for (i, f) in funcs.iter().enumerate() {
         // An instance runs for its generic, which is listed below; a function literal is part
@@ -403,6 +409,7 @@ fn verify_file(
             at: format!("{l}:{c}"),
             allows_untested: allows(&f.allows, "untested"),
             allows_unreached: allows(&f.allows, "unreached"),
+            helper: helpers.contains(&f.name),
         });
     }
     // Generic functions, called or not: one that no test or main instantiates and runs is untested.
@@ -414,6 +421,7 @@ fn verify_file(
             at: format!("{l}:{c}"),
             allows_untested: allows(&g.allows, "untested"),
             allows_unreached: allows(&g.allows, "unreached"),
+            helper: helpers.contains(&g.name),
         });
     }
     let ran = funcs.iter().zip(&ran).filter(|(_, r)| **r).map(|(f, _)| key(f)).collect();
@@ -608,7 +616,7 @@ fn unreached(coverage: &[Coverage], files: &mut [Value], seen: &mut Vec<Seen>) {
     let reached: HashSet<&Key> = coverage.iter().flat_map(|c| &c.reached).collect();
     for c in coverage {
         let mut list = Vec::new();
-        for f in c.own.iter().filter(|f| ran.contains(&f.key)) {
+        for f in c.own.iter().filter(|f| ran.contains(&f.key) && !f.helper) {
             let missed: Vec<&Site> =
                 c.branches.iter().filter(|b| b.owner == f.key && !reached.contains(&b.key)).collect();
             if f.allows_unreached {

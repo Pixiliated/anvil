@@ -3,6 +3,31 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.62.0
+- Fresh agents tried v0.61 on three tasks from the specification alone: Conway's game of life on
+  grids of 2000 by 2000, timed against Rust and C++, with a billion generations on small grids; a
+  date calculator (differences, months, ISO weeks, Easter); and case-insensitive keys and chosen
+  columns added to round nine's CSV sorter by a maintainer who had not written it. 34 of 34, 22 of
+  22 and 39 of 39 hidden tests pass, and `verify` ends clean on all three. The life program packs
+  64 cells to a word and takes 0.02x the CPU time of the byte-per-cell references; the sorter's
+  change cost nothing (0.60x Rust against the original's 0.63x).
+- `parallel_map` waited for its workers by polling with a sleep of one timer tick: about 16 ms a
+  call on Windows, however little the work. The life agent's parallel version took 15.9 s where
+  the plain one took 0.7 s. Workers now signal when they finish; 100 small maps take 0.3 s, not 1.8 s.
+- A property test's `i64` input can name its range: `for all year: i64 in 1..10000` draws from all
+  of it, tries its ends first and shrinks toward its start. The date agent's years stayed under
+  310 with the small generated numbers, and nothing said so.
+- `compare FILE@verified~1` reaches the verified version before the last (the record keeps 20,
+  schema version 4): the CSV maintainer's first clean verify had replaced the version they started
+  from.
+- Layout errors say when the difference is a missing final line break or trailing spaces, and give
+  the byte-order note for imports only when the names are out of order.
+- `-1.unsigned_shr(n)` is an error (E0394) with both readings as fixes: it meant
+  `-(1.unsigned_shr(n))`, which the life agent's tests caught.
+- `unreached` leaves a test helper's failure path alone, as `mutate` leaves the helper; `usage`
+  sums the moves by function when more than five runs moved; a golden input with no stdin needs no
+  `---` line.
+
 ## 0.61.0
 - What round nine asked for and v0.60 left. `compare` takes `FILE@verified`, the file as `verify`
   last found it clean (the record now keeps that, schema version 3; older records move forward),
