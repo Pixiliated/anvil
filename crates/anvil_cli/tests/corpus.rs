@@ -4371,6 +4371,88 @@ fn mutate_says_where_a_survivor_differs_or_that_it_never_does() {
 }
 
 #[test]
+fn mutate_says_where_paths_part_and_whether_they_join_again() {
+    let p = hello_project("survivor_paths");
+    p.write(
+        "src/i.anv",
+        "fn full_eq(x: i64, y: i64) -> bool {\n    let d: bool = x == y;\n    return d;\n}\n\n// Whether x and y are equal, checking their low digits first.\npub fn same(x: i64, y: i64) -> bool {\n    let quick: bool = x % 1000 == y % 1000 && full_eq(x: x, y: y);\n    return quick;\n}\n\n// The larger of x and y, plus one.\npub fn bigger(x: i64, y: i64) -> i64 {\n    var m: i64 = y;\n    if x > y {\n        m = x;\n    }\n    return m + 1;\n}\n\ntest \"same\" for all x: i64 in 0..1000, y: i64 in 0..1000 {\n    assert(same(x: x, y: y) == (x == y));\n}\n\ntest \"bigger\" {\n    assert(bigger(x: 5, y: 3) > 0);\n}\n",
+    );
+    let text = String::from_utf8_lossy(&p.anvil(&["mutate", "src/i.anv"]).stdout).to_string();
+    let line =
+        |at: &str| text.lines().find(|l| l.starts_with(&format!("src/i.anv:{at} survived"))).unwrap_or("").to_string();
+    // `||` skips the full check: the runs part ways, though the first value each goes on to is
+    // a `true` in a `let`; they are told apart by where they are, and join again.
+    let skip = line("8:44");
+    assert!(
+        skip.contains("there the paths part: the original goes on to src/i.anv:2, the mutant to src/i.anv:8"),
+        "{text}"
+    );
+    assert!(skip.contains("but they join again and nothing computed after differs"), "{text}");
+    // A different value the statement returns leaves it: it is not lost, whatever comes after.
+    assert!(line("18:14").contains("it returns 4 where the original's is 6, which its caller is given"), "{text}");
+}
+
+#[test]
+fn a_test_that_loops_forever_is_stopped_and_named() {
+    let p = hello_project("test_limit");
+    p.write(
+        "src/l.anv",
+        "test \"loops\" {\n    var i: i64 = 0;\n    while i < 10 {\n        i = i * 1;\n    }\n}\n\ntest \"ends\" {\n    assert(1 + 1 == 2);\n}\n",
+    );
+    // No --max-steps: the test stops at the default limit and says how to raise it; the rest run.
+    let out = p.anvil(&["test", "src/l.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        text.contains("FAIL \"loops\": stopped after 100000000 steps (the step limit)")
+            && text.contains("a test runs at most 100000000 steps unless --max-steps gives another limit")
+            && text.contains("1 passed, 1 failed"),
+        "{text}"
+    );
+    // A limit given is the limit, with nothing added.
+    let text = String::from_utf8_lossy(&p.anvil(&["test", "src/l.anv", "--max-steps", "5000"]).stdout).to_string();
+    assert!(text.contains("stopped after 5000 steps") && !text.contains("unless --max-steps"), "{text}");
+}
+
+#[test]
+fn golden_add_writes_a_case_and_compare_times_a_second_mode() {
+    let p = hello_project("golden_add");
+    p.write("src/hello.anv", "fn main() uses io {\n    print(\"{args().len()}\");\n}\n");
+    assert!(p.anvil(&["golden", "add", "src/hello.anv", "two", "--", "a", "b c"]).status.success());
+    let written = std::fs::read_to_string(p.0.join("golden/src/hello.anv.two.in")).unwrap();
+    assert_eq!(written, "arg: a\narg: b c\n");
+    // It is never written over, and a case is a name.
+    let again = p.anvil(&["golden", "add", "src/hello.anv", "two", "--", "x"]);
+    assert!(String::from_utf8_lossy(&again.stderr).contains("golden/src/hello.anv.two.in is already there"));
+    let bad = p.anvil(&["golden", "add", "src/hello.anv", "a b", "--", "x"]);
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("a case is named with letters, digits"));
+    assert!(p.anvil(&["golden", "approve", "src/hello.anv"]).status.success());
+    let out = std::fs::read_to_string(p.0.join("golden/src/hello.anv.two.out")).unwrap();
+    assert!(out.ends_with("2\n"), "{out}");
+    // One program in two modes: a second `--` gives the second side its own arguments, and the
+    // outputs, which differ, are not compared.
+    let v = json_of(&p.anvil(&[
+        "compare",
+        "src/hello.anv",
+        "src/hello.anv",
+        "--rounds",
+        "3",
+        "--json",
+        "--",
+        "a",
+        "--",
+        "a",
+        "b",
+    ]));
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["same_output"], false, "{v}");
+    assert_eq!(v["b_args"], serde_json::json!(["a", "b"]), "{v}");
+    // A program misnamed is run as an executable, and the error says why.
+    p.write("src/v2.anv.txt", "fn main() uses io {\n    print(\"1\");\n}\n");
+    let err = String::from_utf8_lossy(&p.anvil(&["compare", "src/hello.anv", "src/v2.anv.txt"]).stderr).to_string();
+    assert!(err.contains("src/v2.anv.txt (it does not end in .anv, so it was run as an executable)"), "{err}");
+}
+
+#[test]
 fn parallel_workers_share_what_they_capture() {
     let p = hello_project("parallel_share");
     // A table of 200,000 numbers (1.6 MB) read by 8 workers: copied for each, the peak would be

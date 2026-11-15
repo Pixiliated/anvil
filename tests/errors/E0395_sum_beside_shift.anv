@@ -1,0 +1,6 @@
+// expect: E0395
+fn main() uses io {
+    let i: i64 = 16;
+    let tz: i64 = 24;
+    print(i + tz >> 3);
+}

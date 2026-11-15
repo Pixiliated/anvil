@@ -609,7 +609,7 @@ impl Printer<'_> {
         match &s.kind {
             StmtKind::If { .. } => self.if_chain(s, ""),
             StmtKind::While { cond, body } => {
-                let head = format!("while {}", self.expr(cond));
+                let head = self.cond_head("while ", cond);
                 self.block(&head, body, "");
             }
             StmtKind::For { var, start, end, body } => {
@@ -673,7 +673,7 @@ impl Printer<'_> {
             ExprKind::Try(inner) => (&**inner, "?;"),
             _ => (value, ";"),
         };
-        let (open, items, close) = self.list_parts(value)?;
+        let (open, items, close) = self.ending_list(value)?;
         Some((format!("{prefix}{open}"), items, format!("{close}{tail}")))
     }
 
@@ -713,10 +713,45 @@ impl Printer<'_> {
         })
     }
 
+    /// `list_parts` of a statement's whole value or a condition, which may also be an operator
+    /// ending in such a list: `out + hunk_text(...)`, `ok && same(...)` open it after what comes
+    /// before it. Only there: a list inside a call keeps the layout it had.
+    fn ending_list(&self, value: &Expr) -> Option<(String, Vec<String>, String)> {
+        match &value.kind {
+            ExprKind::Binary(op, l, r) => {
+                let (open, items, close) = self.list_parts(r)?;
+                Some((format!("{} {} {open}", self.expr(l), op.text()), items, close))
+            }
+            _ => self.list_parts(value),
+        }
+    }
+
+    /// The head of an `if` or a `while`, to go before ` {`: over WIDTH, a condition that ends in a
+    /// list (a call's arguments, say) opens it on the head's line and takes one element per line,
+    /// as a statement's value does, and what is returned closes it.
+    fn cond_head(&mut self, keyword: &str, cond: &Expr) -> String {
+        let head = format!("{keyword}{}", self.expr(cond));
+        if self.depth * INDENT.len() + head.len() + 2 <= WIDTH || head.contains('\n') {
+            return head;
+        }
+        match self.ending_list(cond) {
+            Some((open, items, close)) => {
+                self.line(&format!("{keyword}{open}"));
+                self.depth += 1;
+                for i in items {
+                    self.line(&format!("{i},"));
+                }
+                self.depth -= 1;
+                close
+            }
+            None => head,
+        }
+    }
+
     /// `if c { } else if c { } else { }`, starting with `prefix` (`} else ` for later links).
     fn if_chain(&mut self, s: &Stmt, prefix: &str) {
         let StmtKind::If { cond, then, else_ } = &s.kind else { unreachable!() };
-        let head = format!("{prefix}if {}", self.expr(cond));
+        let head = self.cond_head(&format!("{prefix}if "), cond);
         match else_.as_deref() {
             None => self.block(&head, then, ""),
             Some(e) => {

@@ -104,8 +104,11 @@ enum variants one per line, each ending in `,`; one blank line between items (co
 puts each `requires` and `ensures` on its own indented line and `{` on the next. A match arm
 whose body is one simple statement stays on one line (`Empty => { return 0; }`) if it fits in
 100 columns. A statement longer than 100 columns whose value is an array, a call or a struct
-literal with two or more elements puts one element per line, each ending in `,`; so does the
-value of a `let ... else` whose first line would pass 100 columns, closing with `) else {`, and
+literal with two or more elements puts one element per line, each ending in `,`, and so does one
+whose value ends in such a list after an operator (`out = out + f(a: 1, b: 2);`), and an `if` or
+`while` whose head would pass 100 columns and whose condition ends in one (`if ok && same(...) {`,
+closing with `) {`); a list inside a call's argument stays on its line. So does the value of a
+`let ... else` whose first line would pass 100 columns, closing with `) else {`, and
 a signature of two or more parameters, closing with `) -> T {`. Literals keep
 their spelling (`1_000`, `2.5e-3`); units lose their spaces (`f64[m/s]`). The names an `import`
 lists are in byte order, capitals first (`import shapes.{Shape, area};`). E0110 shows how its
@@ -805,8 +808,9 @@ fn total(texts: [str]) -> Result[i64, str] {
 
 Precedence, lowest first: `||`, `&&`, comparisons (`== != < <= > >=`, not chainable), `|`,
 `&`, `<< >>`, `+ -`, `* / %`, unary `- ! ~`, then postfix: field `.f`, index `[i]`, method
-`.m()`, `?`. So `x & mask == 0` compares the masked value and `1 + 2 << 3` is 24, as in C and
-Rust.
+`.m()`, `?`. So `x & mask == 0` compares the masked value, as in C and Rust. A `+` or `-` beside
+a shift needs parentheses (E0395): `i + tz >> 3` shifts the sum, though it reads as often the
+other way; write `(i + tz) >> 3` or `i + (tz >> 3)`.
 
 - `+ - * /` on `i64` (checked: overflow and division by zero panic) and `f64` (IEEE: division
   by zero gives inf or nan). `%` is `i64` only, with the sign of the dividend. `+` also joins
@@ -1034,6 +1038,9 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
 - Build binary output a word at a time: gather eight bytes into an `i64` and append
   `words.word_bytes(n)`, rather than one `[i64]` element per byte through `bytes_of`. A Huffman
   decoder that did so ran 1.2x to 1.4x as fast.
+- A call that passes an array, map, text or bytes touches its reference count going in and coming
+  out. In the hottest loop, pass the integers the callee needs, or write its few lines in place: a
+  word counter measured 1.07x for one such call.
 - Measure with `anvil compare A.anv B.anv --release`, which charges CPU time on one core; a wall clock on a
   busy machine moves several times over. `anvil hot FILE --release` says where the time goes.
 
@@ -1094,6 +1101,8 @@ local and parameter in scope there, the file's items and the ones it imports, th
 type names and the keywords, in that order. Only names starting with what is typed before the
 column are listed. The item holding the column must parse up to it; a `.` or a name not yet
 finished is fine. `--max-steps` stops a run after that many statements and loop iterations.
+`test`, `verify` and `usage` stop each test (each case of a property test) after 100,000,000
+unless it is given, and say so: a test that loops forever is named, not left hanging.
 
 `anvil lsp` serves the Language Server Protocol on stdio. Each answer is the answer of a
 command, on the editor's unsaved text: diagnostics are `check` (published to the file each is
@@ -1144,6 +1153,8 @@ anvil list                                  files: functions, tests, main, golde
 anvil golden check [FILE] [--native] [--release]
                                             compare output with approved goldens
 anvil golden approve FILE                   approve a program's current output
+anvil golden add FILE CASE [--stdin F] [-- ARGS]
+                                            write a case's input: its arguments and stdin
 anvil api [FILE]                            public APIs against their approved ones
 anvil api approve FILE                      approve a file's current public API
 anvil usage [FILE]                          each run's steps, bytes and copies against the
@@ -1153,7 +1164,7 @@ anvil measure [FILE]                        run programs natively: heap bytes, p
                                             and time, beside the interpreter's counts
 anvil hot FILE [--release] [-- ARGS]        run a program natively and sample where its time
                                             goes, by function and by what the runtime does
-anvil compare A B [-- ARGS]                 which of two programs runs faster, and whether
+anvil compare A B [-- ARGS [-- ARGS_B]]     which of two programs runs faster, and whether
                                             that is more than the runs move on their own
 anvil verify [--native]                     check, test and golden-check every file;
                                             store the findings in the record
@@ -1176,7 +1187,9 @@ named by its offset). A
 program that reads arguments, the environment or stdin is given them by `golden/<file>.in`
 (the file's path from the project root, so `golden/src/main.anv.in` for `src/main.anv`; `verify` and
 `golden approve` report a file there that belongs to no program, and where it should be),
-written by hand: a line `arg: VALUE` per argument and `env: NAME=value` per variable, then
+written by hand, or by `anvil golden add FILE CASE -- ARGS` (`--stdin F` gives the bytes of F as
+its stdin; an input already there is never written over): a line `arg: VALUE` per argument and
+`env: NAME=value` per variable, then
 `---`, then the stdin byte for byte (with no stdin, the `---` line may be left out). Without one,
 it runs with none of them. A program can
 have more goldens, one per **case**: `golden/<file>.<case>.in` (the case named with letters,
@@ -1261,6 +1274,10 @@ starts, when none was longer). A program is named as faster only when its best a
 its typical run both beat the other's by more than these runs move on their own, which is reported: at
 least 2%, and more for runs under a few tenths of a second. A run past `--limit` seconds (600 unless asked) is stopped, as an error. Output or exit codes that
 differ are a failure, with the times still shown, as the two are then not doing the same work.
+After a second `--`, B runs with the arguments that follow instead, to time one program in two
+modes (`anvil compare life.anv life.anv --release -- grid.txt 300 -- grid.txt 300 --wrap`); its
+output is then its own, and only the exit codes must agree. A file named as an executable that
+cannot run says it was taken for one because it does not end in `.anv`.
 
 `anvil measure` builds a program (or every project file with a main) and runs it natively under
 its golden's input, with one `parallel_map` worker. It reports what the program's objects asked
@@ -1348,10 +1365,14 @@ A survivor also says where it differs from the original (`differs` in the JSON).
 runs its statement runs once more on both, keeping every value a `let`, assignment, condition,
 `match` and `return` computes, and the two are compared in order. Either they never differ (its
 value was computed N times, always alike: no input the tests give tells them apart, so give one
-that does or, if none can, allow it), or they first differ at a line, in a test and a case with its
-inputs, with both values. Then either nothing computed elsewhere differed (the difference was lost
-before anything could see it, as a mask with more low bits than are read), or it says the next
-value elsewhere that differed, which a test asserting on it would notice.
+that does or, if none can, allow it), or they first differ, in a test and a case with its inputs:
+at a line, with both values, or where the two go on to different lines (a `||` that skips a call,
+an `if` that now goes the other way), saying where each goes. Paths that part are looked at again
+where they join. Then either nothing computed elsewhere differs (the difference was lost before
+anything could see it, as a mask with more low bits than are read, or a check skipped whose
+answer was the same), or it names the next value elsewhere that differs, or where the paths part
+for good, which a test asserting on it would notice. A different value the mutated statement
+returns is never lost: its caller is given it.
 
 A sample fn is not mutated, nor a **test helper**: in a file with a `main` or `pub` items, a
 function that is not `pub`, `main` or a method, that nothing the program runs uses, and that a

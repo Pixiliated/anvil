@@ -812,6 +812,13 @@ const VALUES_KEPT: usize = 4_000_000;
 /// Tests a survivor's values are compared in, at most.
 const TESTS_COMPARED: usize = 16;
 
+/// Paths that part join again where this many values in a row agree, at the same places (or both
+/// runs end)...
+const REJOINED: usize = 2;
+
+/// ...within this many values of where each parted.
+const REJOIN_WITHIN: usize = 256;
+
 /// Where a surviving mutant's values first differ from the original's, in the tests that run its
 /// statement: that tells "no test looks" (they differ, and here is an input where they do) from
 /// "nothing can look" (they never differ on any input the tests give).
@@ -831,9 +838,21 @@ struct First {
     test: String,
     /// The case of a property test and its inputs.
     case: Option<(u64, String)>,
-    at: Shown,
-    /// The first value elsewhere that differs: None when nothing computed elsewhere did.
-    then: Option<Shown>,
+    at: Point,
+    /// The first difference elsewhere: None when nothing computed elsewhere differed.
+    then: Option<Point>,
+    /// The first difference is what the mutant's statement returns: it leaves for the caller.
+    returned: bool,
+}
+
+/// Where the two runs first differ.
+#[derive(Clone)]
+enum Point {
+    /// The same place, computing a different value.
+    Value(Shown),
+    /// Different places: the paths part, each going on to the line of its next value (None where
+    /// its run ended).
+    Parted { original: Option<String>, mutant: Option<String> },
 }
 
 /// One value of the mutant's run beside the original's, where they differ.
@@ -881,15 +900,20 @@ fn differs(
     let own = |program: &Program| -> HashSet<u32> {
         program.lines.iter().enumerate().filter(|(_, l)| **l == key).map(|(k, _)| k as u32).collect()
     };
-    let name = |program: &Program, line: u32| -> String {
+    // A left-out statement takes its lines with it: the mutant's lines after it are numbered as
+    // the original's, so the two runs' places can be compared.
+    let lines_in = |f: Files| f.load(file).map(|s| s.text.lines().count() as i64).unwrap_or(0);
+    let shift = lines_in(Files::disk(&project.root)) - lines_in(files);
+    let place = |program: &Program, line: u32, mutated: bool| -> String {
         if line == NO_LINE {
-            "a line unknown".to_string()
-        } else {
-            program.lines[line as usize].clone()
+            return "a line unknown".to_string();
+        }
+        let at = program.lines[line as usize].clone();
+        match at.strip_prefix(&format!("{file}:")).and_then(|l| l.parse::<i64>().ok()) {
+            Some(l) if mutated && l > m.line as i64 => format!("{file}:{}", l + shift),
+            _ => at,
         }
     };
-    // Equal values of the same kind, wherever they are: a left-out line moves the lines after it.
-    let same = |a: &Seen, b: &Seen| a.hash == b.hash && a.what == b.what;
     let (mut here, mut tests) = (0, 0);
     for t in targets {
         let seeing: Vec<(usize, u64)> = t
@@ -902,7 +926,11 @@ fn differs(
             continue;
         }
         let mutant = compile_lines(files, &t.file)?;
-        let (mine, theirs) = (own(&t.program), own(&mutant));
+        let mine = own(&t.program);
+        // The same value of the same kind at the same place.
+        let same = |a: &Seen, b: &Seen| {
+            a.hash == b.hash && a.what == b.what && place(&t.program, a.line, false) == place(&mutant, b.line, true)
+        };
         for (test, steps) in seeing {
             if tests == TESTS_COMPARED {
                 break;
@@ -919,47 +947,104 @@ fn differs(
                 None if a.seen.len() == b.seen.len() || a.full || b.full => continue,
                 None => n,
             };
-            // Past the mutant's own line, the values computed elsewhere: equal, and the difference
-            // never got out of the statement it is in.
-            let away_a: Vec<usize> = (0..a.seen.len()).filter(|&k| !mine.contains(&a.seen[k].line)).collect();
-            let away_b: Vec<usize> = (0..b.seen.len()).filter(|&k| !theirs.contains(&b.seen[k].line)).collect();
-            let elsewhere = (0..away_a.len().min(away_b.len()))
-                .find(|&j| !same(&a.seen[away_a[j]], &b.seen[away_b[j]]))
-                .or((away_a.len() != away_b.len()).then_some(away_a.len().min(away_b.len())))
-                .filter(|_| !(a.full || b.full) || away_a.len() == away_b.len());
-            // The values at those points, as text.
-            let mut show_a = vec![first];
-            let mut show_b = vec![first];
-            if let Some(j) = elsewhere {
-                show_a.extend(away_a.get(j));
-                show_b.extend(away_b.get(j));
-            }
-            let a2 = values_of(project, &t.program, test, steps, &show_a)?;
-            let b2 = values_of(project, &mutant, test, steps, &show_b)?;
-            let text = |v: &anvil_interp::values::Values, k: Option<&usize>| -> String {
-                k.and_then(|k| v.shown.get(k).cloned().flatten()).unwrap_or_else(|| "nothing (it ended)".to_string())
-            };
-            let at_seen = a.seen.get(first).or(b.seen.get(first)).expect("one run has it");
-            let at = Shown {
-                line: name(if a.seen.get(first).is_some() { &t.program } else { &mutant }, at_seen.line),
-                what: at_seen.what,
-                mutant: text(&b2, Some(&first)),
-                original: text(&a2, Some(&first)),
-            };
-            let then = elsewhere.map(|j| {
-                let (ka, kb) = (away_a.get(j), away_b.get(j));
-                let seen = ka.map(|k| (&t.program, a.seen[*k])).or(kb.map(|k| (&mutant, b.seen[*k])));
-                let (program, seen) = seen.expect("one run has it");
-                Shown {
-                    line: name(program, seen.line),
-                    what: seen.what,
-                    mutant: text(&b2, kb),
-                    original: text(&a2, ka),
+            // Each point: the same place with two values, or two places.
+            let parted = |ka: Option<usize>, kb: Option<usize>| -> bool {
+                match (ka, kb) {
+                    (Some(x), Some(y)) => {
+                        place(&t.program, a.seen[x].line, false) != place(&mutant, b.seen[y].line, true)
+                            || a.seen[x].what != b.seen[y].what
+                    }
+                    _ => true,
                 }
-            });
+            };
+            // Where paths that parted at (i, j) join again: the nearest positions from which
+            // REJOINED values agree (or both runs end), within REJOIN_WITHIN values of each.
+            let rejoin = |i: usize, j: usize| -> Option<(usize, usize)> {
+                let (na, nb) = (a.seen.len(), b.seen.len());
+                for total in 1..=2 * REJOIN_WITHIN {
+                    for p in total.saturating_sub(REJOIN_WITHIN)..=total.min(REJOIN_WITHIN) {
+                        let (x, y) = (i + p, j + (total - p));
+                        if x > na || y > nb {
+                            continue;
+                        }
+                        let w = REJOINED.min(na - x).min(nb - y);
+                        let ends = na - x == w && nb - y == w;
+                        if (w == REJOINED || ends) && (0..w).all(|k| same(&a.seen[x + k], &b.seen[y + k])) {
+                            return Some((x, y));
+                        }
+                    }
+                }
+                None
+            };
+            // After the first difference, the first that matters: values that differ on the
+            // mutant's own line are its doing, and paths that part and join again lose what the
+            // one computed apart. None when nothing else differs.
+            let (na, nb) = (a.seen.len(), b.seen.len());
+            let (mut i, mut j) = (first, first);
+            let elsewhere = loop {
+                while i < na && j < nb && same(&a.seen[i], &b.seen[j]) {
+                    i += 1;
+                    j += 1;
+                }
+                if (i == na && j == nb) || ((i == na || j == nb) && (a.full || b.full)) {
+                    break None;
+                }
+                if !parted((i < na).then_some(i), (j < nb).then_some(j)) {
+                    // What the statement returns leaves it: the caller may look.
+                    if mine.contains(&a.seen[i].line) && a.seen[i].what != anvil_interp::values::What::Return {
+                        i += 1;
+                        j += 1;
+                        continue;
+                    }
+                    break Some((Some(i), Some(j)));
+                }
+                match rejoin(i, j) {
+                    Some((x, y)) => (i, j) = (x, y),
+                    None => break Some(((i < na).then_some(i), (j < nb).then_some(j))),
+                }
+            };
+            let at_ab = (a.seen.get(first).map(|_| first), b.seen.get(first).map(|_| first));
+            let returned = elsewhere == Some(at_ab);
+            let elsewhere = elsewhere.filter(|_| !returned);
+            let then_ab = elsewhere;
+            // The values at points where the places agree, as text.
+            let (mut show_a, mut show_b) = (Vec::new(), Vec::new());
+            for (ka, kb) in std::iter::once(at_ab).chain(then_ab) {
+                if !parted(ka, kb) {
+                    show_a.extend(ka);
+                    show_b.extend(kb);
+                }
+            }
+            let (a2, b2) = if show_a.is_empty() {
+                (None, None)
+            } else {
+                (
+                    Some(values_of(project, &t.program, test, steps, &show_a)?),
+                    Some(values_of(project, &mutant, test, steps, &show_b)?),
+                )
+            };
+            let text = |v: &Option<anvil_interp::values::Values>, k: usize| -> String {
+                v.as_ref().and_then(|v| v.shown.get(&k).cloned().flatten()).unwrap_or_default()
+            };
+            let point = |(ka, kb): (Option<usize>, Option<usize>)| -> Point {
+                match (ka, kb) {
+                    (Some(x), Some(y)) if !parted(ka, kb) => Point::Value(Shown {
+                        line: place(&t.program, a.seen[x].line, false),
+                        what: a.seen[x].what,
+                        mutant: text(&b2, y),
+                        original: text(&a2, x),
+                    }),
+                    _ => Point::Parted {
+                        original: ka.map(|x| place(&t.program, a.seen[x].line, false)),
+                        mutant: kb.map(|y| place(&mutant, b.seen[y].line, true)),
+                    },
+                }
+            };
+            let at = point(at_ab);
+            let then = then_ab.map(point);
             let case = a.case_at(first).map(|(c, inputs)| (c, inputs.to_string()));
             let test_name = format!("test \"{}\" in {}", t.program.tests[test].name, t.file);
-            return Ok(Differs::First(Box::new(First { test: test_name, case, at, then })));
+            return Ok(Differs::First(Box::new(First { test: test_name, case, at, then, returned })));
         }
     }
     Ok(Differs::Never { here, tests })
@@ -975,6 +1060,7 @@ impl Differs {
             What::Return => "it returns",
             What::Case(_) => "the case is",
         };
+        let to = |at: &Option<String>| at.clone().unwrap_or_else(|| "the end of the test".to_string());
         match self {
             Differs::Never { tests: 0, .. } => String::new(),
             Differs::Never { here: 0, tests } => format!(
@@ -990,21 +1076,35 @@ impl Differs {
                     Some((c, inputs)) => format!(", case {}, for all: {inputs}", c + 1),
                     None => String::new(),
                 };
-                let at = format!(
-                    "{}, {} {} where the original's is {}",
-                    f.at.line,
-                    is(f.at.what),
-                    f.at.mutant,
-                    f.at.original
-                );
+                let at = match &f.at {
+                    Point::Value(s) => {
+                        format!("at {}, {} {} where the original's is {}", s.line, is(s.what), s.mutant, s.original)
+                    }
+                    Point::Parted { original, mutant } => format!(
+                        "there the paths part: the original goes on to {}, the mutant to {}",
+                        to(original),
+                        to(mutant)
+                    ),
+                };
                 match &f.then {
+                    None if f.returned => format!(
+                        "; it differs first in {}{case}: {at}, which its caller is given: a test that asserts on \
+                         that would notice",
+                        f.test
+                    ),
+                    None if matches!(f.at, Point::Parted { .. }) => format!(
+                        "; it differs first in {}{case}: {at}; but they join again and nothing computed after \
+                         differs, so the difference is lost before anything can see it: if it always is, allow it, \
+                         saying why",
+                        f.test
+                    ),
                     None => format!(
-                        "; it differs first in {}{case}: at {at}; but nothing computed elsewhere differed, so the \
+                        "; it differs first in {}{case}: {at}; but nothing computed elsewhere differed, so the \
                          difference is lost before anything can see it: if it always is, allow it, saying why",
                         f.test
                     ),
-                    Some(t) => format!(
-                        "; it differs first in {}{case}: at {at}; and then at {}, where {} {} for the original's {}: \
+                    Some(Point::Value(t)) => format!(
+                        "; it differs first in {}{case}: {at}; and then at {}, where {} {} for the original's {}: \
                          a test that asserts on that would notice",
                         f.test,
                         t.line,
@@ -1012,13 +1112,30 @@ impl Differs {
                         t.mutant,
                         t.original
                     ),
+                    Some(Point::Parted { .. }) if matches!(f.at, Point::Parted { .. }) => format!(
+                        "; it differs first in {}{case}: {at}, and they do not join again: a test that asserts on \
+                         what either path computes would notice",
+                        f.test
+                    ),
+                    Some(Point::Parted { original, mutant }) => format!(
+                        "; it differs first in {}{case}: {at}; and then the paths part: the original goes on to {}, \
+                         the mutant to {}: a test that asserts on what either path computes would notice",
+                        f.test,
+                        to(original),
+                        to(mutant)
+                    ),
                 }
             }
         }
     }
 
     fn json(&self) -> serde_json::Value {
-        let shown = |s: &Shown| json!({ "line": s.line, "mutant": s.mutant, "original": s.original });
+        let point = |p: &Point| match p {
+            Point::Value(s) => json!({ "line": s.line, "mutant": s.mutant, "original": s.original }),
+            Point::Parted { original, mutant } => {
+                json!({ "parted": true, "original_goes_to": original, "mutant_goes_to": mutant })
+            }
+        };
         match self {
             Differs::Never { here, tests } => json!({ "never": true, "tests": tests, "computed_here": here }),
             Differs::First(f) => json!({
@@ -1026,8 +1143,8 @@ impl Differs {
                 "test": f.test,
                 "case": f.case.as_ref().map(|(c, _)| c + 1),
                 "inputs": f.case.as_ref().map(|(_, i)| i),
-                "at": shown(&f.at),
-                "then": f.then.as_ref().map(shown),
+                "at": point(&f.at),
+                "then": f.then.as_ref().map(point),
             }),
         }
     }

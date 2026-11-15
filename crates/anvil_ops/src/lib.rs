@@ -31,8 +31,8 @@ pub use lsp::lsp;
 pub use measure::measure;
 pub use mutate::mutate;
 pub use proj::{
-    fmt, golden_approve, golden_check, list, record_decide, record_export, record_import_roadmap, record_query,
-    record_status, review, verify, watch,
+    fmt, golden_add, golden_approve, golden_check, list, record_decide, record_export, record_import_roadmap,
+    record_query, record_status, review, verify, watch,
 };
 pub use query::{complete_in, refs_in, type_at_in};
 pub use testing::{test, PROPERTY_CASES};
@@ -258,20 +258,26 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "compare",
-        positionals: &["a", "b", "args*"],
+        positionals: &["a", "b", "args*", "args_b*"],
         options: &[
             ("rounds", "N", "how many times to time each, at least 3 (default 7)"),
             ("limit", "SECONDS", "stop a run that takes longer than this, as an error (default 600)"),
             ("release", "", "compare release builds (through C), as a program ships"),
             INPUT,
         ],
-        summary: "which of two programs runs faster: in turn, on one fast core, and only called a difference when it is more than the runs move on their own; output must match. Each is an Anvil file, FILE@verified (the file as verify last found it clean; FILE@verified~1 the clean version before), or an executable built elsewhere",
+        summary: "which of two programs runs faster: in turn, on one fast core, and only called a difference when it is more than the runs move on their own; output must match. Each is an Anvil file, FILE@verified (the file as verify last found it clean; FILE@verified~1 the clean version before), or an executable built elsewhere. A second `--` gives the second its own arguments (one program in two modes); then the outputs are not compared",
     },
     Command {
         name: "golden check",
         positionals: &["file?"],
         options: &[STEPS, NATIVE, ("release", "", "also build and run each program with the release backend (through C)")],
         summary: "compare programs' output, exit code and panic with their approved goldens",
+    },
+    Command {
+        name: "golden add",
+        positionals: &["file", "case", "args*"],
+        options: &[("stdin", "FILE", "the case's standard input, the bytes of this file")],
+        summary: "write a golden case's input: the program's arguments after `--` (and --stdin); then check it and approve it",
     },
     Command {
         name: "golden approve",

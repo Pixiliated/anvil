@@ -145,3 +145,25 @@ fn a_long_list_inside_a_call_of_one_argument_takes_a_line_per_element() {
     // And it is the canonical layout: formatting it again changes nothing.
     assert_eq!(anvil_front::fmt::format(&SourceFile::new("t.anv", want.to_string())).unwrap(), want);
 }
+
+#[test]
+fn a_long_call_that_ends_a_sum_or_a_condition_takes_a_line_per_argument() {
+    let head = "fn g(alpha: i64, beta: i64, gamma: i64, delta: i64) -> i64 {\n    return alpha + beta + gamma + delta;\n}\n\nfn ok(alpha: i64, beta: i64, gamma: i64) -> bool {\n    return alpha + beta > gamma;\n}\n\n";
+    let one_line = format!(
+        "{head}fn f(total: i64, first: i64) -> i64 {{\n    var t: i64 = total;\n    t = t + g(alpha: first + 1000000, beta: first + 2000000, gamma: first + 3000000, delta: 4000000);\n    if t > first && ok(alpha: first + 1000000, beta: first + 2000000, gamma: first + 3000000 + total) {{\n        t = 0;\n    }}\n    return t;\n}}\n"
+    );
+    let want = format!(
+        "{head}fn f(total: i64, first: i64) -> i64 {{\n    var t: i64 = total;\n    t = t + g(\n        alpha: first + 1000000,\n        beta: first + 2000000,\n        gamma: first + 3000000,\n        delta: 4000000,\n    );\n    if t > first && ok(\n        alpha: first + 1000000,\n        beta: first + 2000000,\n        gamma: first + 3000000 + total,\n    ) {{\n        t = 0;\n    }}\n    return t;\n}}\n"
+    );
+    let out = anvil_front::fmt::format(&SourceFile::new("t.anv", one_line)).unwrap();
+    assert_eq!(out, want);
+    assert_eq!(anvil_front::fmt::format(&SourceFile::new("t.anv", want.clone())).unwrap(), want);
+    // Inside a call's argument, a list keeps its line, however long: it was laid out that way.
+    let inside = format!(
+        "{head}test \"t\" {{
+    assert(g(alpha: 1, beta: 2, gamma: 3, delta: 4) > 0 && ok(alpha: 1000000, beta: 2000000, gamma: 3000000));
+}}
+"
+    );
+    assert_eq!(anvil_front::fmt::format(&SourceFile::new("t.anv", inside.clone())).unwrap(), inside);
+}

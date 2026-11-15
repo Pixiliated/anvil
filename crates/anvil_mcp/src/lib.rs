@@ -261,6 +261,9 @@ pub struct CompareArgs {
     pub input: Option<String>,
     /// main's command-line arguments (default: what a's golden input says).
     pub args: Option<Vec<String>>,
+    /// The second program's own arguments, when it runs in another mode: its output is then not
+    /// compared with the first's.
+    pub args_b: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -297,6 +300,19 @@ pub struct GoldenCheckArgs {
     pub native: Option<bool>,
     /// Also build and run each program with the release backend (through C), as well as natively.
     pub release: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GoldenAddArgs {
+    /// The project file the case runs.
+    pub file: String,
+    /// The case's name: letters, digits, `-` and `_`.
+    pub case: String,
+    /// main's command-line arguments in this case.
+    pub args: Option<Vec<String>>,
+    /// A file whose bytes are main's stdin in this case.
+    pub stdin: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -598,7 +614,16 @@ impl AnvilServer {
     async fn compare(&self, Parameters(a): Parameters<CompareArgs>) -> Result<CallToolResult, ErrorData> {
         self.op(move |root| {
             let input = program_input(a.args, a.input);
-            anvil_ops::compare(root, &a.a, &a.b, a.rounds, a.limit, a.release.unwrap_or(false), &input)
+            anvil_ops::compare(
+                root,
+                &a.a,
+                &a.b,
+                a.rounds,
+                a.limit,
+                a.release.unwrap_or(false),
+                &input,
+                a.args_b.as_deref(),
+            )
         })
         .await
     }
@@ -639,6 +664,15 @@ impl AnvilServer {
                 a.release.unwrap_or(false),
                 Some(steps(a.max_steps)),
             )
+        })
+        .await
+    }
+
+    #[tool(description = "Write a golden case's input (golden/FILE.CASE.in): main's arguments and, from a \
+        file, its stdin. Then golden_check shows what the case prints and golden_approve approves it.")]
+    async fn golden_add(&self, Parameters(a): Parameters<GoldenAddArgs>) -> Result<CallToolResult, ErrorData> {
+        self.op(move |root| {
+            anvil_ops::golden_add(root, &a.file, &a.case, &a.args.unwrap_or_default(), a.stdin.as_deref())
         })
         .await
     }

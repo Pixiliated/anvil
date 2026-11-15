@@ -61,7 +61,7 @@ fn main() uses io, fs {
     print((-9223372036854775807 - 1).wrapping_sub(1));
     print(0x7fffffffffffffff.wrapping_mul(2));
     print(popcount(0xf0f0) == 8);
-    print(1 + 2 << 3);
+    print((1 + 2) << 3);
     print(5 & 4 == 4);
 
     print(fnv1a("".to_bytes()).unsigned_shr(32));

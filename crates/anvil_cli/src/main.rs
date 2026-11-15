@@ -26,7 +26,7 @@ fn usage() -> String {
                 line.push_str(&format!(" [--{name} {value}]"));
             }
         }
-        if let Some(rest) = c.positionals.iter().find_map(|p| p.strip_suffix('*')) {
+        for rest in c.positionals.iter().filter_map(|p| p.strip_suffix('*')) {
             line.push_str(&format!(" [-- {}...]", rest.to_uppercase()));
         }
         s.push_str(&format!("{line:<48} {}\n", c.summary));
@@ -164,19 +164,29 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
         "api approve" => anvil_ops::api_approve(root, file),
         "measure" => anvil_ops::measure(root, pos(0), steps, &input(false), p.options.contains_key("native-only")),
         "hot" => anvil_ops::hot(root, file, &input(false), p.options.contains_key("release")),
-        "compare" => anvil_ops::compare(
-            root,
-            file,
-            pos(1).unwrap(),
-            count("rounds")?,
-            count("limit")?,
-            p.options.contains_key("release"),
-            &input(false),
-        ),
+        "compare" => {
+            // `-- ARGS -- ARGS`: a second `--` starts the second program's own arguments.
+            let (a_args, b_args) = match p.rest.iter().position(|a| a == "--") {
+                Some(k) => (p.rest[..k].to_vec(), Some(p.rest[k + 1..].to_vec())),
+                None => (p.rest.clone(), None),
+            };
+            let a_input = ProgramInput { args: a_args, file: text("input").map(String::from), own_stdin: false };
+            anvil_ops::compare(
+                root,
+                file,
+                pos(1).unwrap(),
+                count("rounds")?,
+                count("limit")?,
+                p.options.contains_key("release"),
+                &a_input,
+                b_args.as_deref(),
+            )
+        }
         "usage" => anvil_ops::usage(root, pos(0), steps),
         "usage approve" => anvil_ops::usage_approve(root, pos(0), steps),
         "golden check" => anvil_ops::golden_check(root, pos(0), native, p.options.contains_key("release"), steps),
         "golden approve" => anvil_ops::golden_approve(root, file, steps),
+        "golden add" => anvil_ops::golden_add(root, file, pos(1).unwrap(), &p.rest, text("stdin")),
         "record query" => anvil_ops::record_query(root, pos(0), p.options.contains_key("open")),
         "record decide" => anvil_ops::record_decide(root, file, pos(1)),
         "record status" => anvil_ops::record_status(root, file, pos(1).unwrap()),

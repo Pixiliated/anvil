@@ -3,6 +3,29 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.64.0
+- Fresh agents tried v0.63 on three tasks from the specification alone: a word counter over a
+  202 MB text with 400,000 different words, timed against Rust and C++; a unified diff whose edit
+  and hunks are defined exactly; and a wrapping grid added to round ten's game of life by a
+  maintainer who had not written it. 30 of 30, 84 of 84 and 55 of 55 hidden tests pass, and
+  `verify` ends clean on all three. The word counter, an open-addressed table of packed words,
+  takes 0.51x Rust's CPU time (C++ 1.38x); life is as fast as before without the wrap and 0.02x
+  Rust's with it.
+- `mutate` lined up a survivor's values by position, so once the mutant skipped a call it compared
+  a bool with an integer. Values now agree only at the same place; where the runs go on to
+  different lines it says where each goes, and paths that join again are compared from there: a
+  skipped check whose answer was the same is "lost", and a different returned value is never lost.
+- `test`, `verify` and `usage` stop a test at 100,000,000 steps unless `--max-steps` says otherwise,
+  and say so. The word counter's agent waited over three minutes on a test that looped.
+- `i + tz >> 3` is an error (E0395), with both readings as fixes: it shifts the sum, and was the bug
+  that looped.
+- `fmt` breaks a long call that ends a statement's value after an operator (`out = out + f(...)`)
+  or ends an `if` or `while` condition, one argument per line, as three rounds of agents asked. A
+  file with such a line needs one `anvil fmt` after upgrading.
+- `anvil golden add FILE CASE -- ARGS [--stdin F]` writes a case's input; `compare A B -- ARGS --
+  ARGS_B` times one program in two modes (outputs not compared); a file not ending in `.anv` that
+  cannot run says it was taken for an executable.
+
 ## 0.63.0
 - What round ten asked for and did not get in v0.62.
 - `parallel_map` keeps its worker threads between calls: a call hands out the work instead of

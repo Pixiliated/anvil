@@ -11,6 +11,11 @@ use std::path::Path;
 /// Cases per property test unless `cases` says otherwise.
 pub const PROPERTY_CASES: u64 = 100;
 
+/// Steps a test runs (each case of a property test) unless `--max-steps` says otherwise: a test that
+/// loops forever is stopped and named, not left to hang `test` or `verify` with nothing said. The
+/// same limit as every run over MCP.
+pub const TEST_STEPS: u64 = 100_000_000;
+
 macro_rules! try_report {
     ($e:expr) => {
         match $e {
@@ -56,7 +61,16 @@ pub(crate) fn run_all(
     root: &Path,
 ) -> Vec<Ran> {
     (0..program.tests.len())
-        .map(|i| run_one(program, i, cases, seed, max_steps, rec.as_deref_mut(), ffi, root))
+        .map(|i| {
+            let mut r =
+                run_one(program, i, cases, seed, Some(max_steps.unwrap_or(TEST_STEPS)), rec.as_deref_mut(), ffi, root);
+            if r.stopped && max_steps.is_none() {
+                r.failure = r.failure.map(|m| {
+                    format!("{m}: a test runs at most {TEST_STEPS} steps unless --max-steps gives another limit")
+                });
+            }
+            r
+        })
         .collect()
 }
 

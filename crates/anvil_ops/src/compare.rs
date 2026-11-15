@@ -327,7 +327,8 @@ impl Drop for Idle {
 /// What a run needs that does not change between rounds.
 struct Runs<'a> {
     root: &'a Path,
-    input: &'a Input,
+    /// What each side is given: the same, unless the second has arguments of its own.
+    inputs: [&'a Input; 2],
     stdin: &'a Path,
     limit: u64,
     place: Option<Place>,
@@ -335,18 +336,26 @@ struct Runs<'a> {
 
 impl Runs<'_> {
     /// One run: its exit code and the seconds charged to it, and whether it stayed on the processor.
-    fn run(&self, name: &str, exe: &Path, stdout: Stdio, stderr: Stdio) -> Result<(i32, f64, bool), String> {
+    fn run(&self, i: usize, name: &str, exe: &Path, out: (Stdio, Stdio)) -> Result<(i32, f64, bool), String> {
+        let (stdout, stderr) = out;
+        let input = self.inputs[i];
         let mut command = Command::new(exe);
         command
-            .args(&self.input.args)
+            .args(&input.args)
             .current_dir(self.root)
             .stdin(std::fs::File::open(self.stdin).map_err(|e| format!("cannot open the input: {e}"))?)
             .stdout(stdout)
             .stderr(stderr)
-            .envs(self.input.env.iter().map(|(k, v)| (k, v)))
+            .envs(input.env.iter().map(|(k, v)| (k, v)))
             .env("ANVIL_THREADS", "1");
         os::high_priority(&mut command);
-        let mut child = command.spawn().map_err(|e| format!("cannot run {name}: {e}"))?;
+        // A file not ending in `.anv` is taken for an executable, which a misnamed program is not.
+        let taken = if name.ends_with(".anv") || verified_of(name).is_some() {
+            ""
+        } else {
+            " (it does not end in .anv, so it was run as an executable)"
+        };
+        let mut child = command.spawn().map_err(|e| format!("cannot run {name}{taken}: {e}"))?;
         let pinned = self.place.is_some_and(|p| os::pin(&child, p.cpu));
         let started = Instant::now();
         loop {
@@ -447,6 +456,7 @@ fn side_of(root: &Path, arg: &str) -> Result<Side, Report> {
     crate::with_main(root, arg).map(|(_, p)| Side::Program(Box::new(p)))
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Builds two programs and runs them in turn: which is faster, by how much, and whether that is more
 /// than these runs move by on their own.
 pub fn compare(
@@ -457,6 +467,7 @@ pub fn compare(
     limit: Option<u64>,
     release: bool,
     input: &ProgramInput,
+    b_args: Option<&[String]>,
 ) -> Report {
     let rounds = rounds.unwrap_or(DEFAULT_ROUNDS);
     if rounds < 3 {
@@ -483,6 +494,9 @@ pub fn compare(
             _ => Input::default(),
         }
     };
+    // The second side with arguments of its own: one program in two modes, say. Its output is its own.
+    let b_input = b_args.map(|args| Input { args: args.to_vec(), ..run_input.clone() });
+    let inputs = [&run_input, b_input.as_ref().unwrap_or(&run_input)];
     let mut programs = Vec::new();
     for file in [a, b] {
         match side_of(root, file) {
@@ -514,7 +528,7 @@ pub fn compare(
         let stdin = scratch.join("stdin");
         std::fs::write(&stdin, &run_input.stdin).map_err(|e| format!("cannot write the input: {e}"))?;
         let place = os::place();
-        let runs = Runs { root, input: &run_input, stdin: &stdin, limit, place };
+        let runs = Runs { root, inputs, stdin: &stdin, limit, place };
         let _idle = place.and_then(|p| p.sibling).map(Idle::on);
         // The first run of each is not timed: it reads what files need reading, and shows what each prints.
         let mut printed = Vec::new();
@@ -526,7 +540,7 @@ pub fn compare(
             let file = std::fs::File::create(&path).map_err(|e| format!("cannot write the output: {e}"))?;
             let err_path = scratch.join(format!("stderr{i}"));
             let err = std::fs::File::create(&err_path).map_err(|e| format!("cannot write the output: {e}"))?;
-            let (code, _, stayed) = runs.run(name, exe, Stdio::from(file), Stdio::from(err))?;
+            let (code, _, stayed) = runs.run(i, name, exe, (Stdio::from(file), Stdio::from(err)))?;
             pinned &= stayed;
             exits.push(code);
             let said = std::fs::read(&err_path).unwrap_or_default();
@@ -538,7 +552,7 @@ pub fn compare(
             // Each goes first as often as the other, as the machine warms and cools between them.
             for i in [round % 2, 1 - round % 2] {
                 let name = [a, b][i];
-                let (code, time, stayed) = runs.run(name, &exes[i], Stdio::null(), Stdio::null())?;
+                let (code, time, stayed) = runs.run(i, name, &exes[i], (Stdio::null(), Stdio::null()))?;
                 pinned &= stayed;
                 if code != exits[i] {
                     return Err(format!("{name} exited {} and then {code}: its runs differ", exits[i]));
@@ -553,6 +567,10 @@ pub fn compare(
         Ok(v) => v,
         Err(e) => return Report::failed(json!({ "ok": false, "error": e }), format!("error: {e}\n"), EXIT_FAILED),
     };
+    // Given other arguments, the two need not print the same: only their exit codes must agree.
+    let own_args = b_args.is_some();
+    let printed_same = same_output;
+    let same_output = same_output || own_args;
     let noise = noise_of(&seconds[0], &seconds[1]);
     let winner = verdict(&seconds[0], &seconds[1], noise);
     let idle = pinned && place.is_some_and(|p| p.sibling.is_some());
@@ -566,11 +584,12 @@ pub fn compare(
             fastest(slow) / fastest(fast).max(os::TICK)
         }),
         "noise": noise,
-        "same_output": same_output,
+        "same_output": printed_same,
         "rounds": rounds,
         "release": release,
         "pinned": pinned,
         "other_thread_idle": idle,
+        "b_args": b_args,
     });
     let mut text = String::new();
     // A run that fails is rarely what was meant to be timed: say so before the times.
@@ -610,6 +629,9 @@ pub fn compare(
         },
         if idle { ", its core's other one kept idle" } else { "" },
     ));
+    if own_args {
+        text.push_str(&format!("{b} was given its own arguments, so the outputs are not compared\n"));
+    }
     if !same_output || exits[0] != exits[1] {
         text.push_str(&format!(
             "{}: they do not do the same thing (exit codes {} and {})\n",

@@ -160,6 +160,44 @@ pub fn golden_check(root: &Path, file: Option<&str>, native: bool, release: bool
     }
 }
 
+/// `golden add FILE CASE -- ARGS`: writes the case's input, `<file>.<case>.in`, with its arguments
+/// and, from `stdin`, its standard input. It is checked and approved like any other golden.
+pub fn golden_add(root: &Path, file: &str, case: &str, args: &[String], stdin: Option<&str>) -> Report {
+    let project = try_or_usage!(Project::discover(root));
+    let rel = try_or_usage!(select(&project, root, Some(file))).remove(0);
+    if case.is_empty() || !case.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Report::usage(format!("a case is named with letters, digits, `-` and `_`, not `{case}`"));
+    }
+    if let Some(a) = args.iter().find(|a| a.contains('\n') || a.contains('\r')) {
+        return Report::usage(format!("{a:?} has a line break, which an `arg:` line cannot hold"));
+    }
+    let name = format!("{rel}.{case}");
+    let path = golden::input_path(&project, &name);
+    let shown = path.strip_prefix(&project.root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+    if path.exists() {
+        return Report::usage(format!("{shown} is already there: edit it, or remove it to write it again"));
+    }
+    let mut bytes: Vec<u8> = args.iter().flat_map(|a| format!("arg: {a}\n").into_bytes()).collect();
+    if let Some(f) = stdin {
+        match std::fs::read(root.join(f)) {
+            Ok(input) => {
+                bytes.extend_from_slice(b"---\n");
+                bytes.extend(input);
+            }
+            Err(e) => return Report::usage(format!("cannot read {f}: {e}")),
+        }
+    }
+    let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, &bytes));
+    if let Err(e) = written {
+        return Report::error(format!("cannot write {shown}: {e}"));
+    }
+    let v = json!({ "ok": true, "file": rel, "case": case, "input": shown, "args": args, "stdin": stdin.is_some() });
+    let text = format!(
+        "wrote {shown}: `anvil golden check {rel}` shows what the case prints, and `anvil golden approve {rel}` approves it\n"
+    );
+    Report::ok(v, text)
+}
+
 pub fn golden_approve(root: &Path, file: &str, max_steps: Option<u64>) -> Report {
     let project = try_or_usage!(Project::discover(root));
     let rel = try_or_usage!(select(&project, root, Some(file))).remove(0);

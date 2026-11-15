@@ -1142,9 +1142,49 @@ impl Parser {
             };
             self.bump();
             let r = self.add_s(s)?;
+            Self::sum_beside_shift(op, &l, &r)?;
             l = Self::bin(op, l, r);
         }
         Ok(l)
+    }
+
+    /// E0395 for a `+` or `-` written beside a shift without parentheses: `i + tz >> 3` shifts the
+    /// sum, as `+` binds tighter, and reads as often the other way; the parentheses say which.
+    fn sum_beside_shift(op: BinOp, l: &Expr, r: &Expr) -> PResult<()> {
+        let sum = |e: &Expr| match &e.kind {
+            ExprKind::Binary(o @ (BinOp::Add | BinOp::Sub), a, b) => Some((*o, a.span, b.span)),
+            _ => None,
+        };
+        let wrap = |a: Span, b: Span| {
+            vec![
+                Edit { span: Span::new(a.start, a.start), text: "(".into() },
+                Edit { span: b.at_end(), text: ")".into() },
+            ]
+        };
+        let shift = op.text();
+        let (message, edits, other, other_text) = if let Some((o, a, b)) = sum(l) {
+            let what = if o == BinOp::Add { "sum" } else { "difference" };
+            (
+                format!("this shifts the {what}: `{}` binds tighter than `{shift}`", o.text()),
+                wrap(a, b),
+                wrap(b, r.span),
+                format!("shift only what follows `{}`", o.text()),
+            )
+        } else if let Some((o, a, b)) = sum(r) {
+            let what = if o == BinOp::Add { "sum" } else { "difference" };
+            (
+                format!("this shifts by the {what}: `{}` binds tighter than `{shift}`", o.text()),
+                wrap(a, b),
+                wrap(l.span, a),
+                format!("{} what the shift gives", if o == BinOp::Add { "add to" } else { "subtract from" }),
+            )
+        } else {
+            return Ok(());
+        };
+        Err(Diagnostic::new("E0395", l.span.to(r.span), message)
+            .note("parenthesise the reading you mean", None)
+            .fix(FixKind::Mechanical, "keep the reading it has", edits)
+            .fix(FixKind::ChangesMeaning, other_text, other))
     }
 
     fn add_s(&mut self, s: bool) -> PResult<Expr> {

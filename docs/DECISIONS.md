@@ -860,6 +860,23 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M63 (v0.64)
+
+- **Places are part of a value, and parted paths are looked at again where they join.** A mutant
+  that skips a call shifts every later value of its run; comparing by position then paired a
+  bool with an integer. Two values agree only at the same place, and after a parting the nearest
+  positions where two values in a row agree again are where the comparison goes on. Two is enough
+  at the same places, and more never joined runs that part in every case of a property test.
+- **A test stops at 100,000,000 steps unless told otherwise.** The same limit MCP has always had:
+  a second or two of a release build, past any test the agents wrote but one oracle, and it says
+  how to raise it. A hang that says nothing cost more than any limit.
+- **`+` or `-` beside a shift is an error, not a warning.** As with `-1.m()`, both readings are
+  plausible and differ in value; the parentheses cost two characters. `*` beside a shift is left
+  alone: `1 << 8 * k` reads one way only.
+- **A long list breaks where it ends the value, not inside a call.** Breaking a list that ends a
+  sum or a condition changes only lines the agents asked about; looking inside a call's argument
+  as well would have re-laid lines in every project.
+
 ## M62 (v0.63)
 
 - **A survivor is compared by its values, not by a second judge.** Running the original and the
