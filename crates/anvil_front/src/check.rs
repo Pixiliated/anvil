@@ -122,6 +122,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("i64", "checked_div", "checked_div(n: i64) -> Option[i64]"),
     ("i64", "checked_neg", "checked_neg() -> Option[i64]"),
     ("i64", "bit_len", "bit_len() -> i64"),
+    ("i64", "swap_bytes", "swap_bytes() -> i64"),
+    ("i64", "unsigned_lt", "unsigned_lt(other: i64) -> bool"),
     ("i64", "leading_zeros", "leading_zeros() -> i64"),
     ("i64", "trailing_zeros", "trailing_zeros() -> i64"),
     ("bytes", "len", "len() -> i64"),
@@ -3522,6 +3524,7 @@ impl<'a> Checker<'a> {
             }
             AK::Bool(v) => (ExprKind::Bool(*v), Ty::Bool),
             AK::Str(s) => (ExprKind::Str(s.clone()), Ty::Str),
+            AK::Bytes(b) => (ExprKind::BytesLit(b.clone()), Ty::Bytes),
             AK::Paren(inner) => return self.expr_hint(b, inner, hint),
             AK::If(c, yes, no) => {
                 let cond = self.expect(b, c, &Ty::Bool);
@@ -5010,11 +5013,12 @@ impl<'a> Checker<'a> {
         let want_args = match m {
             "pop" | "len" | "keys" | "values" | "trim" | "parse_i64" | "parse_f64" | "to_bytes" | "to_str" | "hex"
             | "to_array" | "to_upper" | "to_lower" | "chars" | "sorted" | "reversed" | "bit_len" | "leading_zeros"
-            | "trailing_zeros" | "checked_neg" => Some(0),
+            | "trailing_zeros" | "checked_neg" | "swap_bytes" => Some(0),
             "push" | "remove" | "has" | "get" | "contains" | "find" | "starts_with" | "ends_with" | "split" | "xor"
-            | "unsigned_shr" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "mul_hi" | "saturating_add"
-            | "saturating_sub" | "saturating_mul" | "saturating_pow" | "join" | "fixed" | "parallel_map"
-            | "word_at" | "word_bytes" | "checked_add" | "checked_sub" | "checked_mul" | "checked_div" => Some(1),
+            | "unsigned_shr" | "unsigned_lt" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "mul_hi"
+            | "saturating_add" | "saturating_sub" | "saturating_mul" | "saturating_pow" | "join" | "fixed"
+            | "parallel_map" | "word_at" | "word_bytes" | "checked_add" | "checked_sub" | "checked_mul"
+            | "checked_div" => Some(1),
             "replace" | "find_from" => Some(2),
             _ => None,
         };
@@ -5132,6 +5136,8 @@ impl<'a> Checker<'a> {
             ("checked_div", Ty::I64) => (Builtin::CheckedDiv, self.option_of(Ty::I64)),
             ("checked_neg", Ty::I64) => (Builtin::CheckedNeg, self.option_of(Ty::I64)),
             ("bit_len", Ty::I64) => (Builtin::BitLen, Ty::I64),
+            ("swap_bytes", Ty::I64) => (Builtin::SwapBytes, Ty::I64),
+            ("unsigned_lt", Ty::I64) => (Builtin::UnsignedLt, Ty::Bool),
             ("leading_zeros", Ty::I64) => (Builtin::LeadingZeros, Ty::I64),
             ("trailing_zeros", Ty::I64) => (Builtin::TrailingZeros, Ty::I64),
             ("to_bytes", Ty::Str) => (Builtin::StrToBytes, Ty::Bytes),
@@ -5168,7 +5174,7 @@ impl<'a> Checker<'a> {
                          to_bytes, replace, to_upper, to_lower and chars"
                     }
                     Ty::I64 => {
-                        "i64 has xor, unsigned_shr, wrapping_add, wrapping_sub, wrapping_mul, mul_hi, saturating_add, \
+                        "i64 has xor, unsigned_shr, unsigned_lt, swap_bytes, wrapping_add, wrapping_sub, wrapping_mul, mul_hi, saturating_add, \
                          saturating_sub, saturating_mul, saturating_pow, checked_add, checked_sub, checked_mul, \
                          checked_div, checked_neg, bit_len, leading_zeros and trailing_zeros"
                     }

@@ -1288,6 +1288,10 @@ impl Parser {
                 self.bump();
                 ExprKind::Str(v)
             }
+            Tok::Bytes(v) => {
+                self.bump();
+                ExprKind::Bytes(v)
+            }
             Tok::Interp(parts) => {
                 self.bump();
                 let mut out = Vec::new();

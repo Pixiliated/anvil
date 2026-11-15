@@ -431,14 +431,18 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M60: What round nine asked for (v0.61)
+- [x] `compare` against `FILE@verified` and against an executable built elsewhere
+- [x] Bytes literals and `\xNN` escapes; `swap_bytes` and `unsigned_lt`
+
 ## M59: Proving ground, ninth round (v0.60)
 - [x] Fresh agents built a CSV sorter and a small grep, and added a radius to round eight's routes
   program, from the specification alone; the sorter takes 0.70x Rust's time
 - [x] What they found: `golden check` stopping at the first changed case; `"a{2}"` passing silently;
   findings reopened under new numbers after a file failed to compile; `bytes_of([])`
-- [ ] Left for next: `compare` against an executable or the last verified version of a file; a way
-  to write any byte in a literal; a byte swap and unsigned compare; a uniqueness check hoisted out
-  of nested loops
+- [x] Left for next: `compare` against an executable or the last verified version of a file; a way
+  to write any byte in a literal; a byte swap and unsigned compare (all in v0.61); a uniqueness
+  check hoisted out of nested loops stays (DECISIONS, M60)
 
 ## M58: What round eight asked for (v0.59)
 - [x] `parallel_map`'s workers share what they read instead of copying it

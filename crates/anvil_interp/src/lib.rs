@@ -1894,6 +1894,7 @@ impl<'p, 'h> Interp<'p, 'h> {
                 return Ok(Value::Enum(*variant, self.eval_fields(fields, frame)?))
             }
             ExprKind::Str(s) => return Ok(self.literal(s)),
+            ExprKind::BytesLit(b) => return Ok(Value::Bytes(b.clone().into())),
             ExprKind::Builtin(Builtin::Len, args) if peek(&args[0], frame).is_some() => {
                 return Ok(Value::I64(length_of(peek(&args[0], frame).unwrap())));
             }
@@ -1911,6 +1912,7 @@ impl<'p, 'h> Interp<'p, 'h> {
             ExprKind::Float(v) => Value::F64(*v),
             ExprKind::Bool(v) => Value::Bool(*v),
             ExprKind::Str(_)
+            | ExprKind::BytesLit(_)
             | ExprKind::Local(_)
             | ExprKind::Move(_)
             | ExprKind::Call(..)
@@ -2281,6 +2283,11 @@ impl<'p, 'h> Interp<'p, 'h> {
                 Value::I64(anvil_front::ir::saturating_pow(a, n))
             }
             Builtin::BitLen => Value::I64(64 - (x.as_i64() as u64).leading_zeros() as i64),
+            Builtin::SwapBytes => Value::I64(x.as_i64().swap_bytes()),
+            Builtin::UnsignedLt => {
+                let c = self.int(&args[1], frame)?;
+                Value::Bool((x.as_i64() as u64) < (c as u64))
+            }
             Builtin::LeadingZeros => Value::I64((x.as_i64() as u64).leading_zeros() as i64),
             Builtin::TrailingZeros => Value::I64((x.as_i64() as u64).trailing_zeros() as i64),
             Builtin::BytesOf { site } => {

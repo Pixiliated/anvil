@@ -362,6 +362,8 @@ pub enum ExprKind {
     Float(f64, Option<UnitExpr>),
     Bool(bool),
     Str(String),
+    /// `b"..."`.
+    Bytes(Vec<u8>),
     Name(Ident),
     Result,
     Field(Box<Expr>, Ident),

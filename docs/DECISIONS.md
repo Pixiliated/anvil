@@ -860,6 +860,19 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M60 (v0.61)
+
+- **The verified version of a file lives in the record, not in git.** Not every project is a
+  repository, and "what verify last found clean" is the version worth timing against, whatever was
+  committed; the files it imports are read as they are now, which the specification says.
+- **`b"..."` has no interpolation.** Its braces are bytes, as a binary format needs; text is built
+  in a str and converted, which keeps one way to write each thing.
+- **A str's `\x` stops at `\x7f`.** A str is UTF-8 by type; any other byte is bytes, and the error
+  says how to write it.
+- **No hoisting of uniqueness checks out of nested loops yet.** Proving that nothing between the
+  loops takes a reference needs the analysis a cleared loop has, applied across loops; `--asm`
+  now shows which loops kept their checks, so the cost can be seen and worked around meanwhile.
+
 ## M59 (v0.60)
 
 - **A literal alone in braces is an error, not a lint.** It cannot mean anything but text, so a

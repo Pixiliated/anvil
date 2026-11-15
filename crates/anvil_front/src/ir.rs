@@ -601,6 +601,11 @@ pub enum Builtin {
     /// lowest; 64 for 0.
     LeadingZeros,
     TrailingZeros,
+    /// `x.swap_bytes()`: the eight bytes in the other order, so `b.word_at(i).swap_bytes()` reads
+    /// them big-endian, as text orders them.
+    SwapBytes,
+    /// `a.unsigned_lt(b)`: `<` with both taken as unsigned 64-bit numbers.
+    UnsignedLt,
     /// Like Print, to stderr.
     EPrint,
     /// Ends the program with the code; panics naming `site` outside 0..=255, or in a test.
@@ -636,6 +641,8 @@ pub enum ExprKind {
     Float(f64),
     Bool(bool),
     Str(String),
+    /// A `b"..."` literal.
+    BytesLit(Vec<u8>),
     Local(LocalId),
     /// The last read of a local's value (marked by `moves::mark`): the value is taken and the
     /// local left empty, so whoever receives it may hold the only reference and change it in
@@ -797,6 +804,7 @@ macro_rules! children_fn {
                 | ExprKind::Float(_)
                 | ExprKind::Bool(_)
                 | ExprKind::Str(_)
+                | ExprKind::BytesLit(_)
                 | ExprKind::FnRef(_)
                 | ExprKind::Local(_)
                 | ExprKind::Move(_) => {}
@@ -1248,6 +1256,7 @@ pub fn mutates(e: &Expr) -> bool {
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::BytesLit(_)
         | ExprKind::Local(_)
         | ExprKind::FnRef(_) => false,
         // A move empties a local, and a take a place, that nothing read after it in its statement

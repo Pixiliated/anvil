@@ -172,7 +172,11 @@ pub fn render(src: &SourceFile, d: &Diagnostic) -> String {
 pub fn explain(code: &str) -> Option<&'static str> {
     Some(match code {
         "E0001" => "Unexpected character. Anvil source is ASCII outside string literals and comments.",
-        "E0002" => "Unterminated string literal. Strings end with \" on the same line; escapes are \\n \\t \\\" \\\\.",
+        "E0002" => {
+            "A string, bytes or character literal that is unterminated or has an unknown escape. Strings end with \" \
+                    on the same line; escapes are \\n \\r \\t \\\" \\\\ \\0 and \\xNN (\\x00 to \\x7f in a str, which is \
+                    UTF-8; any byte in a bytes literal b\"...\")."
+        }
         "E0003" => {
             "Invalid number literal. Integers are decimal digits (underscores allowed) and must fit in i64. \
                     Floats need digits on both sides of the point, as in 1.0 or 2.5e-3; there is no 1. or .5."

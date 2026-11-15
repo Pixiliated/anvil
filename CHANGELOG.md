@@ -3,6 +3,17 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.61.0
+- What round nine asked for and v0.60 left. `compare` takes `FILE@verified`, the file as `verify`
+  last found it clean (the record now keeps that, schema version 3; older records move forward),
+  so a change is timed against what came before it: the routes maintainer re-typed 260 lines to do
+  that. Either side may also be an executable built elsewhere, run as it is, so a program is timed
+  against a reference in another language on the same terms.
+- `b"..."` is a bytes literal with any byte as `\xNN`; a str takes `\0` and `\x00` to `\x7f`. The
+  grep agent wrote its NUL and 0xFF tests as decimal arrays and compared them as hex.
+- `x.swap_bytes()` and `a.unsigned_lt(b)`, on every backend: eight bytes of text read with
+  `word_at` then swapped compare, unsigned, as the text does, which the CSV sorter built from shifts.
+
 ## 0.60.0
 - Fresh agents tried v0.59 on three tasks from the specification alone: sorting a CSV file of a
   million records by several keys, timed against Rust and C++; a small grep whose patterns must

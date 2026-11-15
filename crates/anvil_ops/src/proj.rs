@@ -764,6 +764,14 @@ fn run_verify(root: &Path, native: bool, max_steps: Option<u64>) -> Result<Verif
         (broken.contains(file) && !compile_check(check)) || (!judged && matches!(check, "untested" | "unreached"))
     };
     let sync = record.sync_keeping(&seen, &now, &keep)?;
+    // Each file with nothing wrong is kept as it is now, to time later changes against.
+    for f in &project.files {
+        if !broken.contains(f) && !seen.iter().any(|s| s.file == *f) {
+            if let Ok(text) = std::fs::read_to_string(project.root.join(f)) {
+                record.set_verified(f, &text, &now)?;
+            }
+        }
+    }
     let run = record.add_run(&now, files.len(), native, seen.len(), &sync)?;
     let open = record.findings(true)?;
     let json = json!({

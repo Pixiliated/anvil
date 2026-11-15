@@ -408,7 +408,7 @@ struct Walk<'a> {
 /// A value that cannot panic and holds nothing: changing it is seen only where it is read.
 fn literal(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::BytesLit(_) => true,
         ExprKind::ArrayLit(items) => items.iter().all(literal),
         _ => false,
     }

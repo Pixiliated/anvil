@@ -38,6 +38,20 @@ fn main() uses io {
     let zeros: [i64] = filled(x: 0, n: 4);
     print(zeros.len());
     print_raw(bytes_of([104, 105, 255, 10]));
+    // Bytes in the other order, and unsigned order.
+    let words: [i64] = [0x0102_0304_0506_0708, -1, 0, 1, MIN];
+    for w in words {
+        print("swap {w}: {w.swap_bytes()} {w.swap_bytes().swap_bytes() == w}");
+    }
+    for a in words {
+        var row: str = "";
+        for c in words {
+            row = row + if a.unsigned_lt(c) { "<" } else { "." };
+        }
+        print(row);
+    }
+    let text: bytes = "abcdefgh".to_bytes();
+    print(text.word_at(0).swap_bytes().unsigned_lt("abcdefgi".to_bytes().word_at(0).swap_bytes()));
 }
 
 test "checked arithmetic agrees with the operators where they do not panic" for all a: i64, b: i64 {

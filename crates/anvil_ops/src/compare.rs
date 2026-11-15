@@ -398,6 +398,42 @@ fn side(file: &str, seconds: &[f64], exit: i32) -> Value {
     json!({ "file": file, "min": fastest(seconds), "median": median(seconds), "seconds": seconds, "exit": exit })
 }
 
+/// One side of a comparison: an Anvil program to build, or an executable built elsewhere (a
+/// reference in another language, say), run as it is.
+enum Side {
+    Program(Box<anvil_front::ir::Program>),
+    Exe(std::path::PathBuf),
+}
+
+/// What `arg` names: `FILE@verified` (the file as `verify` last found it clean), a file that is
+/// not `.anv` (an executable), or an Anvil program.
+fn side_of(root: &Path, arg: &str) -> Result<Side, Report> {
+    if let Some(file) = arg.strip_suffix("@verified") {
+        let file = file.replace('\\', "/");
+        let project =
+            Project::discover(root).map_err(|e| Report::usage(format!("{e}; @verified reads the project record")))?;
+        let record = anvil_record::Record::open(&project.root).map_err(Report::error)?;
+        let Some((text, _)) = record.verified(&file).map_err(Report::error)? else {
+            return Err(Report::usage(format!(
+                "{file} has no verified version yet: `anvil verify` keeps each file it finds nothing wrong with"
+            )));
+        };
+        let open: std::collections::HashMap<String, String> = [(file.clone(), text.clone())].into();
+        let files = crate::Files { root, open: Some(&open) };
+        let src = anvil_front::span::SourceFile::new(file.clone(), text);
+        return match anvil_front::compile_with(&src, &files.loader()) {
+            (_, Ok(p)) if p.main.is_some() => Ok(Side::Program(Box::new(p))),
+            (_, Ok(_)) => Err(Report::usage(format!("{file}@verified has no main function"))),
+            (sources, Err(d)) => Err(crate::diagnostics(&sources, &d)),
+        };
+    }
+    let path = root.join(arg);
+    if !arg.ends_with(".anv") && path.is_file() {
+        return Ok(Side::Exe(path));
+    }
+    crate::with_main(root, arg).map(|(_, p)| Side::Program(Box::new(p)))
+}
+
 /// Builds two programs and runs them in turn: which is faster, by how much, and whether that is more
 /// than these runs move by on their own.
 pub fn compare(
@@ -424,16 +460,20 @@ pub fn compare(
         };
         Input { args: input.args.clone(), stdin: stdin.unwrap_or_default(), env: Vec::new() }
     } else {
-        match Project::discover(root).map(|p| golden::read_input(&p, a)) {
-            Ok(Ok(i)) => i,
-            Ok(Err(e)) => return Report::error(e),
-            Err(_) => Input::default(),
+        // The golden input of the first Anvil program named, if any.
+        let first = [a, b].into_iter().map(|f| f.strip_suffix("@verified").unwrap_or(f)).find(|f| f.ends_with(".anv"));
+        match (first, Project::discover(root)) {
+            (Some(f), Ok(p)) => match golden::read_input(&p, f) {
+                Ok(i) => i,
+                Err(e) => return Report::error(e),
+            },
+            _ => Input::default(),
         }
     };
     let mut programs = Vec::new();
     for file in [a, b] {
-        match crate::with_main(root, file) {
-            Ok((_, program)) => programs.push(program),
+        match side_of(root, file) {
+            Ok(side) => programs.push(side),
             Err(r) => return r,
         }
     }
@@ -441,7 +481,14 @@ pub fn compare(
     let result = (|| {
         std::fs::create_dir_all(&scratch).map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
         let mut exes = Vec::new();
-        for (i, program) in programs.iter().enumerate() {
+        for (i, side) in programs.iter().enumerate() {
+            let program = match side {
+                Side::Exe(path) => {
+                    exes.push(path.clone());
+                    continue;
+                }
+                Side::Program(p) => p,
+            };
             let exe = scratch.join(format!("program{i}{}", std::env::consts::EXE_SUFFIX));
             let work = scratch.join(format!("work{i}"));
             if release {

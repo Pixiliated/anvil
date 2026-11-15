@@ -270,7 +270,7 @@ struct Backend {
     module: ObjectModule,
     funcs: Vec<ClFuncId>,
     runtime: HashMap<&'static str, ClFuncId>,
-    strings: HashMap<String, DataId>,
+    strings: HashMap<Vec<u8>, DataId>,
     type_infos: HashMap<String, DataId>,
     /// `==` helpers for arrays and maps by type name, and those declared but not yet generated.
     eq_helpers: HashMap<String, ClFuncId>,
@@ -686,6 +686,11 @@ impl Backend {
 
     /// A static str object: refcount -1 (never freed), kind 0, length, bytes.
     fn string(&mut self, s: &str) -> DataId {
+        self.bytes_data(s.as_bytes())
+    }
+
+    /// Static text or bytes: count -1 (never freed), kind, length, the bytes and a NUL.
+    fn bytes_data(&mut self, s: &[u8]) -> DataId {
         if let Some(id) = self.strings.get(s) {
             return *id;
         }
@@ -695,13 +700,13 @@ impl Backend {
         bytes.extend((-1i64).to_le_bytes());
         bytes.extend(0i64.to_le_bytes());
         bytes.extend((s.len() as i64).to_le_bytes());
-        bytes.extend(s.as_bytes());
+        bytes.extend(s);
         bytes.push(0);
         let mut desc = DataDescription::new();
         desc.set_align(8);
         desc.define(bytes.into_boxed_slice());
         self.define_data(id, &desc);
-        self.strings.insert(s.to_string(), id);
+        self.strings.insert(s.to_vec(), id);
         id
     }
 
@@ -2249,6 +2254,12 @@ impl<'a, 'b> Gen<'a, 'b> {
             ExprKind::Bool(v) => vec![self.b.ins().iconst(types::I8, *v as i64)],
             // Static strings are never freed, so the pointer needs no reference.
             ExprKind::Str(s) => vec![self.str_obj(s)],
+            // Bytes and text share one layout, so a bytes literal is static data like a string's.
+            ExprKind::BytesLit(b) => {
+                let data = self.be.bytes_data(b);
+                let gv = self.be.module.declare_data_in_func(data, self.b.func);
+                vec![self.b.ins().symbol_value(I, gv)]
+            }
             ExprKind::Local(_) | ExprKind::Move(_) | ExprKind::Take { .. } | ExprKind::Field(..) => {
                 let (vals, owned) = self.borrow(e);
                 if !owned {
@@ -3491,6 +3502,15 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let a = self.expr(&bargs[0])[0];
                 return vec![self.b.ins().clz(a)];
             }
+            Builtin::SwapBytes => {
+                let a = self.expr(&bargs[0])[0];
+                return vec![self.b.ins().bswap(a)];
+            }
+            Builtin::UnsignedLt => {
+                let a = self.expr(&bargs[0])[0];
+                let c = self.expr(&bargs[1])[0];
+                return vec![self.b.ins().icmp(IntCC::UnsignedLessThan, a, c)];
+            }
             Builtin::TrailingZeros => {
                 let a = self.expr(&bargs[0])[0];
                 return vec![self.b.ins().ctz(a)];
@@ -3659,6 +3679,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::CheckedDiv
             | Builtin::CheckedNeg
             | Builtin::BitLen
+            | Builtin::SwapBytes
+            | Builtin::UnsignedLt
             | Builtin::LeadingZeros
             | Builtin::TrailingZeros
             | Builtin::AssertCmp { .. }

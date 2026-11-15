@@ -55,6 +55,7 @@ ANV_INLINE uint8_t anv_smul(uint64_t a, uint64_t b, uint64_t *r) { int64_t o; ui
 ANV_INLINE uint64_t anv_clz(uint64_t x) { unsigned long i; return _BitScanReverse64(&i, x) ? 63 - i : 64; }
 ANV_INLINE uint64_t anv_ctz(uint64_t x) { unsigned long i; return _BitScanForward64(&i, x) ? i : 64; }
 ANV_INLINE uint64_t anv_smulhi(uint64_t a, uint64_t b) { return (uint64_t)__mulh((int64_t)a, (int64_t)b); }
+ANV_INLINE uint64_t anv_bswap(uint64_t x) { return _byteswap_uint64(x); }
 #else
 #define ANV_ALIGN(n) __attribute__((aligned(n)))
 #define ANV_INLINE static inline __attribute__((always_inline))
@@ -64,6 +65,7 @@ ANV_INLINE uint8_t anv_smul(uint64_t a, uint64_t b, uint64_t *r) { int64_t o; ui
 ANV_INLINE uint64_t anv_clz(uint64_t x) { return x ? (uint64_t)__builtin_clzll(x) : 64; }
 ANV_INLINE uint64_t anv_ctz(uint64_t x) { return x ? (uint64_t)__builtin_ctzll(x) : 64; }
 ANV_INLINE uint64_t anv_smulhi(uint64_t a, uint64_t b) { return (uint64_t)(int64_t)(((__int128)(int64_t)a * (int64_t)b) >> 64); }
+ANV_INLINE uint64_t anv_bswap(uint64_t x) { return __builtin_bswap64(x); }
 #endif
 /* Cranelift's sdiv and srem of the lowest number by -1: the quotient wraps (the IR checks first),
  * the remainder is 0. C leaves both undefined. */
@@ -496,6 +498,7 @@ fn instruction(w: &mut Writer, inst: cranelift_codegen::ir::Inst) -> Result<(), 
                 Opcode::FcvtFromSint if t == types::I64 => format!("({})(int64_t){x}", c_type(to)?),
                 Opcode::FcvtToSint if to == types::I64 => format!("(uint64_t)(int64_t){x}"),
                 Opcode::Clz if t == types::I64 => format!("anv_clz({x})"),
+                Opcode::Bswap if t == types::I64 => format!("anv_bswap({x})"),
                 Opcode::Ctz if t == types::I64 => format!("anv_ctz({x})"),
                 Opcode::Bitcast if t == types::I64 && to == types::F64 => format!("anv_f64({x})"),
                 Opcode::Bitcast if t == types::F64 && to == types::I64 => format!("anv_bits({x})"),

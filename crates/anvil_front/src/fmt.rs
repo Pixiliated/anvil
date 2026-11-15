@@ -750,7 +750,9 @@ impl Printer<'_> {
 
     fn expr(&self, e: &Expr) -> String {
         match &e.kind {
-            ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Interp(_) => self.slice(e.span).to_string(),
+            ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Interp(_) => {
+                self.slice(e.span).to_string()
+            }
             ExprKind::Float(_, None) => self.slice(e.span).to_string(),
             ExprKind::Float(_, Some(_)) => self.squash(e.span),
             ExprKind::Bool(b) => b.to_string(),

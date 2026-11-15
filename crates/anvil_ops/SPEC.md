@@ -580,7 +580,8 @@ Each `{...}` holds one expression of type `i64`, `f64`, `bool` or `str` and inse
 braces; it may contain other strings (`"{greet("Ada")}"`). Write `{{` and `}}` for literal
 braces. An integer, `true` or `false` alone in braces, `"a{2}"`, is an error (E0004): it writes
 just what it says, so it is braces meant as text, and `anvil fix` doubles them (a float literal
-may stay, as `{0.10}` writes `0.1`). Escapes: `\n \r \t \" \\`.
+may stay, as `{0.10}` writes `0.1`). Escapes: `\n \r \t \" \\ \0`, and `\xNN` for `\x00` to
+`\x7f` (a str is UTF-8; other bytes are written in a bytes literal).
 
 ### Building text
 
@@ -606,6 +607,7 @@ UTF-8.
 
 | Operation | Gives |
 |---|---|
+| `b"..."` | a bytes literal: any byte as `\xNN` (`b"\x00\xff"`), escapes `\n \r \t \" \\ \0`, no interpolation (braces are bytes) |
 | `bytes_of(xs)` | the `[i64]` as bytes; panics on a value outside 0..=255 |
 | `s.to_bytes()` | a `str`'s UTF-8 bytes |
 | `b.len()`, `b[i]` | the length; byte `i` as an `i64` 0..=255 (bounds-checked) |
@@ -809,7 +811,10 @@ Rust.
 - `==` and `!=` on any two values of one type (see Equality). Ordering on `i64`, `f64`, `str`.
 - `&&` and `||` short-circuit.
 - **Bits** of `i64`: `a & b`, `a | b`, `~a`, `a << n` and `a >> n` (which keeps the sign);
-  methods `a.xor(b)` and `a.unsigned_shr(n)` (which fills with zeros). A shift amount outside
+  methods `a.xor(b)` and `a.unsigned_shr(n)` (which fills with zeros); `a.unsigned_lt(b)` is `<`
+  with both taken as unsigned, and `x.swap_bytes()` puts the eight bytes in the other order, so
+  `b.word_at(i).swap_bytes()` reads them big-endian: two such words compare, unsigned, as the
+  text does. A shift amount outside
   0..=63 panics; bits shifted out are dropped. `^` is not an operator (E0393): it is a power in
   units, and `x ^ 2` would be read both ways.
 - **Wrapping arithmetic**, for hashes and generators: `a.wrapping_add(b)`, `a.wrapping_sub(b)`
@@ -1230,7 +1235,11 @@ is the exact count, in the interpreter, of steps, bytes and copies; use `hot` fi
 they are what costs.
 
 `anvil compare A B` says which of two programs runs faster, in a way that holds on a machine with
-other work and cores of different speeds, where separate timings can move by 2x. It builds both and
+other work and cores of different speeds, where separate timings can move by 2x. Each of A and B is
+an Anvil file; or `FILE@verified`, the file as it was when `verify` last found nothing wrong with it
+(the record keeps it; the files it imports are read as they are now), to time a change against what
+came before it; or a file not ending in `.anv`, an executable built elsewhere (a reference program in
+another language), which is run as it is. It builds the Anvil ones and
 runs each once untimed, to compare what they print and how they exit, then times them in turn on one
 logical processor of a fast core, at high priority on Windows, with the core's other one kept idle and
 one worker (`ANVIL_THREADS=1`), `--rounds` times (7 unless asked, at least 3). The time is what the system

@@ -7,6 +7,8 @@ pub enum Tok {
     Int(i64),
     Float(f64),
     Str(String),
+    /// `b"..."`: bytes, any of them, written with `\xNN`.
+    Bytes(Vec<u8>),
     /// A string with `{expr}` parts; each code part is its own token list ending in Eof.
     Interp(Vec<LexPart>),
     // keywords
@@ -86,6 +88,7 @@ impl Tok {
             Tok::Int(v) => format!("integer `{v}`"),
             Tok::Float(v) => format!("float `{v}`"),
             Tok::Str(_) | Tok::Interp(_) => "string literal".into(),
+            Tok::Bytes(_) => "bytes literal".into(),
             Tok::Eof => "end of file".into(),
             other => format!("`{}`", other.text()),
         }
@@ -158,7 +161,7 @@ impl Tok {
             Tok::Tilde => "~",
             Tok::Shl => "<<",
             Tok::Shr => ">>",
-            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Interp(_) | Tok::Eof => "",
+            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Bytes(_) | Tok::Interp(_) | Tok::Eof => "",
         }
     }
 }
@@ -298,6 +301,10 @@ pub(crate) fn lex_range(text: &str, start: usize, end: usize) -> Result<Vec<Toke
             continue;
         }
         let start = i;
+        if c == b'b' && bytes.get(i + 1) == Some(&b'"') {
+            out.push(lex_bytes(text, &mut i)?);
+            continue;
+        }
         if c.is_ascii_alphabetic() || c == b'_' {
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
@@ -389,6 +396,13 @@ pub fn comments(text: &str) -> Vec<Span> {
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
+            // A bytes literal has no interpolation: its braces are bytes.
+            b'"' if i > 0
+                && bytes[i - 1] == b'b'
+                && (i < 2 || !(bytes[i - 2].is_ascii_alphanumeric() || bytes[i - 2] == b'_')) =>
+            {
+                i = bytes_end(bytes, i).unwrap_or_else(|| text[i..].find('\n').map_or(bytes.len(), |n| i + n));
+            }
             b'"' => {
                 i = string_end(bytes, i).unwrap_or_else(|| text[i..].find('\n').map_or(bytes.len(), |n| i + n));
             }
@@ -407,6 +421,78 @@ pub fn comments(text: &str) -> Vec<Span> {
         }
     }
     out
+}
+
+/// Index just past the bytes literal whose `"` is at `start`, or None if it does not close on its line.
+fn bytes_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    loop {
+        match *bytes.get(i)? {
+            b'\n' => return None,
+            b'"' => return Some(i + 1),
+            b'\\' => i += 2,
+            _ => i += 1,
+        }
+    }
+}
+
+/// The value of the two hex digits after `\x` at `at` (the `\`), or None.
+fn hex_escape(bytes: &[u8], at: usize) -> Option<u8> {
+    let digit = |b: u8| (b as char).to_digit(16);
+    Some((digit(*bytes.get(at + 2)?)? * 16 + digit(*bytes.get(at + 3)?)?) as u8)
+}
+
+/// `b"..."` starting at the `b`: bytes, no interpolation; escapes `\n \r \t \" \\ \0 \xNN`.
+fn lex_bytes(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
+    let bytes = text.as_bytes();
+    let start = *i;
+    *i += 2;
+    let mut out = Vec::new();
+    loop {
+        match bytes.get(*i) {
+            None | Some(b'\n') => {
+                return Err(Diagnostic::new("E0002", Span::new(start, *i), "unterminated bytes literal"));
+            }
+            Some(b'"') => {
+                *i += 1;
+                break;
+            }
+            Some(b'\\') => {
+                let (b, len) = match bytes.get(*i + 1) {
+                    Some(b'n') => (b'\n', 2),
+                    Some(b'r') => (b'\r', 2),
+                    Some(b't') => (b'\t', 2),
+                    Some(b'"') => (b'"', 2),
+                    Some(b'\\') => (b'\\', 2),
+                    Some(b'0') => (0, 2),
+                    Some(b'x') => match hex_escape(bytes, *i) {
+                        Some(v) => (v, 4),
+                        None => {
+                            return Err(Diagnostic::new(
+                                "E0002",
+                                Span::new(*i, (*i + 4).min(bytes.len())),
+                                "`\\x` takes two hex digits: `\\x00` to `\\xff`",
+                            ))
+                        }
+                    },
+                    _ => {
+                        return Err(Diagnostic::new(
+                            "E0002",
+                            Span::new(*i, (*i + 2).min(bytes.len())),
+                            "unknown escape; valid escapes in bytes are \\n \\r \\t \\\" \\\\ \\0 \\xNN",
+                        ))
+                    }
+                };
+                out.push(b);
+                *i += len;
+            }
+            Some(&b) => {
+                out.push(b);
+                *i += 1;
+            }
+        }
+    }
+    Ok(Token { tok: Tok::Bytes(out), span: Span::new(start, *i) })
 }
 
 /// Index just past the string literal starting at `start` (a `"`), or None if it does not close
@@ -456,22 +542,36 @@ fn lex_string(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
                 break;
             }
             Some(b'\\') => {
-                let esc = match bytes.get(*i + 1) {
-                    Some(b'n') => '\n',
-                    Some(b'r') => '\r',
-                    Some(b't') => '\t',
-                    Some(b'"') => '"',
-                    Some(b'\\') => '\\',
+                let (esc, len) = match bytes.get(*i + 1) {
+                    Some(b'n') => ('\n', 2),
+                    Some(b'r') => ('\r', 2),
+                    Some(b't') => ('\t', 2),
+                    Some(b'"') => ('"', 2),
+                    Some(b'\\') => ('\\', 2),
+                    Some(b'0') => ('\0', 2),
+                    // A str is UTF-8, so `\x` names one of its first 128 characters; other bytes
+                    // belong in a bytes literal.
+                    Some(b'x') => match hex_escape(bytes, *i) {
+                        Some(v) if v < 0x80 => (v as char, 4),
+                        _ => {
+                            return Err(Diagnostic::new(
+                                "E0002",
+                                Span::new(*i, (*i + 4).min(bytes.len())),
+                                "`\\x` in a str takes `\\x00` to `\\x7f`: a str is UTF-8",
+                            )
+                            .note("for any byte, write a bytes literal: b\"\\xff\"", None))
+                        }
+                    },
                     _ => {
                         return Err(Diagnostic::new(
                             "E0002",
                             Span::new(*i, (*i + 2).min(bytes.len())),
-                            "unknown escape; valid escapes are \\n \\r \\t \\\" \\\\",
+                            "unknown escape; valid escapes are \\n \\r \\t \\\" \\\\ \\0 \\xNN",
                         ))
                     }
                 };
                 s.push(esc);
-                *i += 2;
+                *i += len;
             }
             Some(b'{') if bytes.get(*i + 1) == Some(&b'{') => {
                 s.push('{');

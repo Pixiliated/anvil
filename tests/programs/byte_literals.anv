@@ -1,0 +1,21 @@
+// Any byte in a literal: `b"..."` is bytes, with `\xNN` for any of them; a str takes `\0` and
+// `\x00` to `\x7f`, as it stays UTF-8.
+
+fn hex_of(b: bytes) -> str {
+    return b.hex();
+}
+
+fn main() uses io {
+    let raw: bytes = b"a\x00b\xffc{}\n";
+    print(hex_of(raw));
+    print("{raw.len()} {raw == bytes_of([97, 0, 98, 255, 99, 123, 125, 10])}");
+    print_raw(raw);
+    let escapes: bytes = b"\t\r\"\\\0\x7f\x80";
+    print(hex_of(escapes));
+    // Static bytes join and compare like any others.
+    let joined: bytes = raw + b"!" + bytes_of([]);
+    print("{joined.len()} {joined.word_at(0)} {b"" == bytes_of([])}");
+    let text: str = "A\x41\0B";
+    print("{text.len()} {text.to_bytes().hex()}");
+    print("\x48\x49");
+}

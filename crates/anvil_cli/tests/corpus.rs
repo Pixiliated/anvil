@@ -105,7 +105,9 @@ fn native_build_is_deterministic() {
     let a = dir.join(format!("a{}", std::env::consts::EXE_SUFFIX));
     let b = dir.join(format!("b{}", std::env::consts::EXE_SUFFIX));
     // The second program links a C file, compiled in a fresh directory each time.
-    for program in ["examples/projectile.anv", "tests/programs/ffi.anv", "tests/programs/checked.anv"] {
+    for program in
+        ["examples/projectile.anv", "tests/programs/ffi.anv", "tests/programs/checked.anv", "tests/programs/bits.anv"]
+    {
         for exe in [&a, &b] {
             let out = anvil(&["build", program, "-o", exe.to_str().unwrap()]);
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -121,7 +123,9 @@ fn release_builds_are_deterministic_and_do_what_native_builds_do() {
     let dir = std::env::temp_dir().join(format!("anvil_release_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let exe = |name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    for program in ["examples/projectile.anv", "tests/programs/ffi.anv", "tests/programs/checked.anv"] {
+    for program in
+        ["examples/projectile.anv", "tests/programs/ffi.anv", "tests/programs/checked.anv", "tests/programs/bits.anv"]
+    {
         for name in ["a", "b"] {
             let out = anvil(&["build", program, "--release", "-o", exe(name).to_str().unwrap()]);
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -4423,4 +4427,31 @@ fn a_file_that_does_not_compile_keeps_its_other_findings_open() {
         "pub fn f(x: i64) -> i64 {\n    return x + 1;\n}\n\ntest \"f\" {\n    assert(f(1) == 2);\n}\n",
     );
     assert_eq!(ids(&p.json(&["verify"])), before, "the usage finding came back under a new number");
+}
+
+#[test]
+fn compare_times_a_change_against_the_verified_version_and_an_executable() {
+    let p = hello_project("compare_sides");
+    let before = "fn main() uses io {\n    var s: i64 = 0;\n    for i in 0..2000000 {\n        s = s + i % 7;\n    }\n    print(\"{s}\");\n}\n";
+    p.write("src/hello.anv", before);
+    assert!(p.anvil(&["golden", "approve", "src/hello.anv"]).status.success());
+    assert!(p.anvil(&["usage", "approve"]).status.success());
+    assert!(p.anvil(&["verify"]).status.success());
+    // A slower version printing the same: compared with what verify found clean.
+    p.write(
+        "src/hello.anv",
+        "fn main() uses io {\n    var s: i64 = 0;\n    for i in 0..2000000 {\n        s = s + i % 7;\n        s = s + 0 * (i % 3);\n    }\n    print(\"{s}\");\n}\n",
+    );
+    let v = p.json(&["compare", "src/hello.anv@verified", "src/hello.anv", "--rounds", "3"]);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["a"]["file"], "src/hello.anv@verified", "{v}");
+    // An executable built elsewhere is run as it is.
+    let exe = p.0.join(format!("ref{}", std::env::consts::EXE_SUFFIX));
+    assert!(p.anvil(&["build", "src/hello.anv", "-o", exe.to_str().unwrap()]).status.success());
+    let name = format!("ref{}", std::env::consts::EXE_SUFFIX);
+    let v = p.json(&["compare", &name, "src/hello.anv", "--rounds", "3"]);
+    assert_eq!(v["ok"], true, "{v}");
+    let out = p.anvil(&["compare", "src/maths.anv@verified", "src/hello.anv"]);
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(err.contains("src/maths.anv has no verified version yet") || err.contains("no main"), "{err}");
 }

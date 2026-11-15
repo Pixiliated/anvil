@@ -1,4 +1,4 @@
 inputs: 2
-main: 161 steps, 1428 bytes, 0 copied
+main: 246 steps, 1635 bytes, 0 copied
 test "checked arithmetic agrees with the operators where they do not panic": 400 steps, 0 bytes, 0 copied
 test "mul_hi is the sign of a product that fits, and the low word wraps": 282 steps, 0 bytes, 0 copied

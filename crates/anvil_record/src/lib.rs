@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub mod roadmap;
 
 pub const FILE: &str = "anvil_record.db";
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 pub const MILESTONE_STATUSES: [&str; 4] = ["open", "active", "done", "dropped"];
 pub const KINDS: [&str; 4] = ["milestones", "decisions", "findings", "runs"];
 
@@ -26,6 +26,16 @@ CREATE TABLE usage_parts (
     steps  INTEGER NOT NULL,
     bytes  INTEGER NOT NULL,
     copied INTEGER NOT NULL
+);
+"#;
+
+/// What version 3 added: each file as it was when `verify` last found nothing wrong with it, so
+/// `compare FILE@verified FILE` can time a change against it.
+const VERIFIED: &str = r#"
+CREATE TABLE verified (
+    file TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    at   TEXT NOT NULL
 );
 "#;
 
@@ -104,6 +114,7 @@ impl Record {
         if fresh {
             sql(conn.execute_batch(SCHEMA))?;
             sql(conn.execute_batch(USAGE_PARTS))?;
+            sql(conn.execute_batch(VERIFIED))?;
             sql(conn.pragma_update(None, "user_version", SCHEMA_VERSION))?;
         } else {
             let mut v: i64 = sql(conn.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
@@ -112,6 +123,12 @@ impl Record {
                 sql(conn.execute_batch(USAGE_PARTS))?;
                 sql(conn.pragma_update(None, "user_version", 2))?;
                 v = 2;
+            }
+            if v == 2 {
+                // Version 3 only adds a table too.
+                sql(conn.execute_batch(VERIFIED))?;
+                sql(conn.pragma_update(None, "user_version", 3))?;
+                v = 3;
             }
             if v != SCHEMA_VERSION {
                 return Err(format!(
@@ -277,6 +294,24 @@ impl Record {
         }
         sql(tx.commit())?;
         Ok(report)
+    }
+
+    /// Keeps `text` as `file` when `verify` found nothing wrong with it, replacing the last.
+    pub fn set_verified(&mut self, file: &str, text: &str, at: &str) -> R<()> {
+        sql(self.conn.execute(
+            "INSERT INTO verified (file, text, at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(file) DO UPDATE SET text = excluded.text, at = excluded.at",
+            params![file, text, at],
+        ))
+        .map(|_| ())
+    }
+
+    /// `file` as it was when `verify` last found nothing wrong with it, and when: (text, at).
+    pub fn verified(&self, file: &str) -> R<Option<(String, String)>> {
+        sql(self
+            .conn
+            .query_row("SELECT text, at FROM verified WHERE file = ?1", params![file], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional())
     }
 
     /// Replaces where the approved usage of `file`'s runs went: for each run, its parts (a function,
@@ -514,6 +549,29 @@ mod tests {
         assert_eq!(r.usage_parts("a.anv", "main").unwrap(), vec![("f".to_string(), [3, 2, 1])]);
         r.set_usage_parts("a.anv", &[("main".into(), Vec::new())]).unwrap();
         assert!(r.usage_parts("a.anv", "main").unwrap().is_empty(), "approving again replaces them");
+        // Moved through version 3 too: it keeps verified files.
+        assert_eq!(r.verified("a.anv").unwrap(), None);
+        r.set_verified("a.anv", "fn main() {}", "t1").unwrap();
+        r.set_verified("a.anv", "fn main() { }", "t2").unwrap();
+        assert_eq!(r.verified("a.anv").unwrap(), Some(("fn main() { }".to_string(), "t2".to_string())));
+        drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_record_of_version_two_is_moved_forward() {
+        let dir = std::env::temp_dir().join(format!("anvil_record_v2_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join(FILE));
+        {
+            let conn = Connection::open(dir.join(FILE)).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch(USAGE_PARTS).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+        }
+        let mut r = Record::open(&dir).unwrap();
+        r.set_verified("b.anv", "x", "t").unwrap();
+        assert!(r.verified("b.anv").unwrap().is_some());
         drop(r);
         let _ = std::fs::remove_dir_all(&dir);
     }

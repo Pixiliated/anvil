@@ -190,7 +190,7 @@ impl Sites<'_> {
                 let (from, to) = if *b { ("true", "false") } else { ("false", "true") };
                 self.add(e.span.start, e.span.end, to.into(), from, to);
             }
-            ExprKind::Float(..) | ExprKind::Str(_) | ExprKind::Name(_) | ExprKind::Result => {}
+            ExprKind::Float(..) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Name(_) | ExprKind::Result => {}
             ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Paren(x) => self.expr(x),
             ExprKind::If(c, a, b) => {
                 self.expr(c);
