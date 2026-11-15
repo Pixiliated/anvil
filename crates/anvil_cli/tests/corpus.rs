@@ -4273,6 +4273,104 @@ fn release_code_says_which_loops_were_cleared_and_what_stays_checked() {
 }
 
 #[test]
+fn an_index_held_in_a_let_clears_its_loop_like_one_written_inline() {
+    let p = hello_project("let_index");
+    let program = |n: i64, index: &str| {
+        format!(
+            "import std.list.{{filled}};\n\nfn sums(h: [i64], n: i64, stride: i64) -> i64 {{\n    var t: i64 = 0;\n    for i in stride..n {{\n{index}        t = t + h[up] + h[down];\n    }}\n    return t;\n}}\n\nfn main() uses io {{\n    let h: [i64] = filled(x: 1, n: 100);\n    print(sums(h: h, n: {n}, stride: 3));\n}}\n"
+        )
+    };
+    let lets = "        let up: i64 = 2 * (i - stride);\n        let down: i64 = up + 1;\n";
+    let exe = p.0.join(format!("l{}", std::env::consts::EXE_SUFFIX));
+    let build = |text: &str| {
+        p.write("src/l.anv", text);
+        let v = json_of(&p.anvil(&["build", "src/l.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+        v["asm"].as_str().unwrap().to_string()
+    };
+    let c = build(&program(40, lets));
+    assert!(c.contains("/*   the loop indexing at src/l.anv:8:17, src/l.anv:8:25 */"), "{}", &c[..c.len().min(3000)]);
+    assert_eq!(String::from_utf8_lossy(&Command::new(&exe).output().unwrap().stdout), "74\n");
+    // Past the end, the loop runs as written and stops where the interpreter does, saying the same.
+    build(&program(60, lets));
+    let native = Command::new(&exe).output().unwrap();
+    let interp = p.anvil(&["run", "src/l.anv"]);
+    assert_eq!(native.status.code(), interp.status.code());
+    let said = String::from_utf8_lossy(&native.stderr).to_string();
+    assert!(said.contains("out of bounds") && said == String::from_utf8_lossy(&interp.stderr), "{said}");
+    // A local the loop changes after its start is no line in the counter: its loop stays checked.
+    let c = build(&program(
+        40,
+        "        var up: i64 = 2 * (i - stride);\n        up = up + 0;\n        let down: i64 = up + 1;\n",
+    ));
+    assert!(c.contains("/* cleared loops: 0 */"), "{}", &c[..c.len().min(3000)]);
+}
+
+#[test]
+fn allow_mutants_at_a_column_excuses_only_the_mutant_there() {
+    let p = hello_project("allow_at");
+    let file = |at: usize, tests: &str| {
+        format!("// Whether x is a digit's value.\npub fn inside(x: i64) -> bool {{\n    allow mutants at {at} \"ten is never asked about\"\n    return x >= 0 && x < 10;\n}}\n\ntest \"inside\" {{\n    assert({tests});\n}}\n")
+    };
+    let few = "inside(5) && !inside(-5) && !inside(20)";
+    p.write("src/i.anv", &file(24, few));
+    assert!(p.anvil(&["fmt", "--check", "src/i.anv"]).status.success());
+    let v = p.json(&["mutate", "src/i.anv"]);
+    let status = |at: &str| v["mutants"].as_array().unwrap().iter().find(|m| m["at"] == at).unwrap()["status"].clone();
+    assert_eq!(status("4:24"), "allowed", "{v}");
+    // The statement's other survivors are not excused: the allow is as wide as its reason.
+    assert_eq!(status("4:14"), "survived", "{v}");
+    assert_eq!(status("4:26"), "survived", "{v}");
+    // A column no mutant starts at says which columns would do.
+    p.write("src/i.anv", &file(25, few));
+    let text = String::from_utf8_lossy(&p.anvil(&["mutate", "src/i.anv"]).stdout).to_string();
+    assert!(
+        text.contains("no mutant of this statement starts at column 25 (its mutants start at: 14, 17, 19, 24, 26)"),
+        "{text}"
+    );
+    // Once a test kills the mutant there, the allow is stale.
+    p.write("src/i.anv", &file(24, "inside(5) && !inside(-5) && !inside(20) && !inside(10)"));
+    let text = String::from_utf8_lossy(&p.anvil(&["mutate", "src/i.anv"]).stdout).to_string();
+    assert!(text.contains("every mutant at column 24 of this statement is killed"), "{text}");
+    // Before a function, an allow covers all of it, so a column there is an error.
+    p.write("src/b.anv", "allow mutants at 4 \"why\"\npub fn f() -> i64 {\n    return 1;\n}\n");
+    let err = String::from_utf8_lossy(&p.anvil(&["check", "src/b.anv"]).stderr).to_string();
+    assert!(err.contains("`allow mutants at` goes before a statement, not before a function"), "{err}");
+}
+
+#[test]
+fn mutate_says_where_a_survivor_differs_or_that_it_never_does() {
+    let p = hello_project("survivor_differs");
+    p.write(
+        "src/i.anv",
+        "// The byte of the first set bit, for k in 0..8.\npub fn byte_of(k: i64) -> i64 {\n    let tz: i64 = 8 * k + 7;\n    return tz / 8;\n}\n\n// Whether x is odd, through a mask of its low bits.\npub fn odd(x: i64, s: i64) -> bool {\n    let m: i64 = (1 << s) - 1;\n    return (x & m) % 2 == 1;\n}\n\n// The bytes of n words.\npub fn bytes(n: i64) -> i64 {\n    let words: i64 = n * 64 / 8;\n    return words;\n}\n\ntest \"byte_of\" for all k: i64 in 0..8 {\n    assert(byte_of(k) == k);\n}\n\ntest \"odd\" for all x: i64 in 0..1000, s: i64 in 1..20 {\n    assert(odd(x: x, s: s) == (x % 2 == 1));\n}\n\ntest \"bytes\" for all n: i64 in 0..100 {\n    assert(bytes(n) >= 0);\n}\n",
+    );
+    let text = String::from_utf8_lossy(&p.anvil(&["mutate", "src/i.anv"]).stdout).to_string();
+    let line =
+        |at: &str| text.lines().find(|l| l.starts_with(&format!("src/i.anv:{at} survived"))).unwrap_or("").to_string();
+    // `/ 9` for `/ 8` of 8k + 7: alike for every k the test gives, which no test could tell apart.
+    assert!(
+        line("4:17")
+            .contains("its value never differed from the original's: the 1 test(s) running it computed it 100 time(s)"),
+        "{text}"
+    );
+    // A mask with more low bits: different, but nothing computed from it is.
+    let mask = line("9:19");
+    assert!(
+        mask.contains("case 1, for all: x: 0, s: 1: at src/i.anv:9, the value is 3 where the original's is 1"),
+        "{text}"
+    );
+    assert!(mask.contains("nothing computed elsewhere differed"), "{text}");
+    // A wrong size: an input where it differs, and where that shows next, which no test asserts on.
+    let size = line("15:29");
+    assert!(size.contains("for all: n: 1: at src/i.anv:15, the value is 512 where the original's is 8"), "{text}");
+    assert!(size.contains("then at src/i.anv:16, where it returns 512 for the original's 8"), "{text}");
+    let v = p.json(&["mutate", "src/i.anv"]);
+    let m = v["mutants"].as_array().unwrap().iter().find(|m| m["at"] == "15:29").unwrap().clone();
+    assert_eq!(m["differs"]["inputs"], "n: 1", "{m}");
+    assert_eq!(m["differs"]["then"]["mutant"], "512", "{m}");
+}
+
+#[test]
 fn parallel_workers_share_what_they_capture() {
     let p = hello_project("parallel_share");
     // A table of 200,000 numbers (1.6 MB) read by 8 workers: copied for each, the peak would be
@@ -4460,20 +4558,22 @@ fn compare_times_a_change_against_the_verified_version_and_an_executable() {
 // suite the machine is too busy to time anything.
 #[test]
 #[ignore = "timing: run alone"]
-fn parallel_map_does_not_wait_a_timer_tick_per_call() {
+fn parallel_map_keeps_its_threads_between_calls() {
     let p = hello_project("parallel_wake");
     p.write(
         "src/pm.anv",
-        "import std.list.{range};\n\nfn main() uses io {\n    let ids: [i64] = range(from: 0, to: 4);\n    var total: i64 = 0;\n    for round in 0..60 {\n        let out: [i64] = ids.parallel_map(fn(x: i64) -> i64 {\n            return x * 2;\n        });\n        total = total + out[round % 4];\n    }\n    print(total);\n}\n",
+        "import std.list.{range};\n\nfn main() uses io {\n    let ids: [i64] = range(from: 0, to: 4);\n    var total: i64 = 0;\n    for round in 0..1000 {\n        let out: [i64] = ids.parallel_map(fn(x: i64) -> i64 {\n            return x * 2;\n        });\n        total = total + out[round % 4];\n    }\n    print(total);\n}\n",
     );
     let exe = p.0.join(format!("pm{}", std::env::consts::EXE_SUFFIX));
     assert!(p.anvil(&["build", "src/pm.anv", "-o", exe.to_str().unwrap()]).status.success());
-    // Polling with a sleep of one tick cost about 16 ms a call on Windows: 60 calls, about a second.
+    // Polling with a sleep of one tick cost about 16 ms a call on Windows, and starting threads for
+    // each call about 3 ms: 1000 calls, three seconds. Handed to threads kept, about a twentieth of
+    // that; the limit leaves room for a busy machine, which slows a hand-over less than a start.
     let started = std::time::Instant::now();
     let out = Command::new(&exe).env("ANVIL_THREADS", "4").output().unwrap();
     let took = started.elapsed();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "180\n");
-    assert!(took < std::time::Duration::from_millis(700), "60 parallel maps took {took:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "3000\n");
+    assert!(took < std::time::Duration::from_millis(2000), "1000 parallel maps took {took:?}");
 }
 
 #[test]

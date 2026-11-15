@@ -545,7 +545,10 @@ let shouted: [str] = words.parallel_map(fn(w: str) -> str { return w.to_upper();
   workers than with one.
 - Native executables start at most one worker per processor (at most 64); the environment
   variable `ANVIL_THREADS` (1 to 64) sets the number instead. Anything else there is a runtime
-  error.
+  error. The workers are started by the first call and kept, so a call costs handing out the work
+  (tens of microseconds), not starting threads: a `parallel_map` per round of a loop is fine when
+  each round's work is worth more than that. (A `parallel_map` inside a worker starts threads of
+  its own, about a millisecond.)
 
 ## Text
 
@@ -1341,6 +1344,15 @@ asserts too little. Any survivor fails the command. Only the runs that run the m
 again, as the others cannot notice; a survivor says whether any did (`reached` in the JSON), since
 a statement nothing runs needs a test, and one that runs needs a test that looks.
 
+A survivor also says where it differs from the original (`differs` in the JSON). Each test that
+runs its statement runs once more on both, keeping every value a `let`, assignment, condition,
+`match` and `return` computes, and the two are compared in order. Either they never differ (its
+value was computed N times, always alike: no input the tests give tells them apart, so give one
+that does or, if none can, allow it), or they first differ at a line, in a test and a case with its
+inputs, with both values. Then either nothing computed elsewhere differed (the difference was lost
+before anything could see it, as a mask with more low bits than are read), or it says the next
+value elsewhere that differed, which a test asserting on it would notice.
+
 A sample fn is not mutated, nor a **test helper**: in a file with a `main` or `pub` items, a
 function that is not `pub`, `main` or a method, that nothing the program runs uses, and that a
 test or sample fn uses (an oracle, an assert helper); a mutant there changes what a test checks with, not what the program does. They
@@ -1359,7 +1371,10 @@ the same value when the two are equal. Bit idioms make them too: in `x & (x - 1)
 lowest set bit), `x - 2` drops the same bit when bit 0 is never set; `x - (x & -x)` says the same
 with nothing to spare. `allow mutants "reason"` before the function, before one
 statement in it, or before a constant (tags compared only with each other), excuses the survivors there (each listed as
-`allowed`), and is stale, which also fails, when none of those mutants survive; a stale allow says
+`allowed`), and is stale, which also fails, when none of those mutants survive. Before a statement,
+`allow mutants at 25 "reason"` excuses only the mutants starting at that column (as `mutate` reports
+a survivor, `file:line:column`), on any line of the statement, so the excuse is as wide as its
+reason; one naming a column no mutant starts at is stale and lists the columns that would do. A stale allow says
 how many of its mutants only usage killed (they change nothing but the steps taken, so its reason
 may still hold, kept true by a test's approved steps). Mutation testing is not part of `verify`: it runs every test once per mutant.
 The standard library's modules, which ship in the binary, are measured by their own tests.
@@ -1377,7 +1392,8 @@ elsewhere), so nothing new needs installing. Every choice about what the program
 before either backend sees it, and the C pins down what C leaves open: integers wrap, shifts are
 masked, floats are never fused into one rounding. A loop with no loop inside it, `for` or a `while`
 counting up to a limit by a fixed step, also tests before it starts whether any array access whose
-index is a straight line in its counter could fail. If none could, it runs without those checks,
+index is a straight line in its counter could fail (an index held in a `let` in the loop counts as
+the line it holds, if nothing in the loop assigns it). If none could, it runs without those checks,
 which lets the C compiler vectorize it; if one could, it runs as written and stops at the same round
 with the same message. A sum, difference or product also goes unchecked where what its operands can
 be, from comparisons just passed, indices just checked, lengths, bytes and masks, shows it fits; a sum

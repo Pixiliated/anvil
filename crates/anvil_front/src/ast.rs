@@ -192,6 +192,8 @@ pub struct Extern {
 #[derive(Clone, Debug)]
 pub struct AllowDecl {
     pub lint: Ident,
+    /// `allow mutants at 25 "why"`: only the mutants starting at that column of the statement.
+    pub at: Option<(usize, Span)>,
     pub reason: String,
     pub reason_span: Span,
     /// The whole line, for removal fixes.

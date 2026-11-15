@@ -320,6 +320,9 @@ pub(crate) struct Access<'e> {
     /// The element's type; None for bytes, which live in their object.
     pub elem: Option<Ty>,
     pub index: &'e Expr,
+    /// The index with each local that a `let` in the loop gives a straight line replaced by that
+    /// line: what is tested at the first and last round.
+    pub line: Expr,
     pub write: bool,
     /// Where it is (`file:line:col`), for the notes of a release build's code.
     pub site: &'e str,
@@ -512,11 +515,67 @@ pub(crate) fn straight(e: &Expr, counter: LocalId, fixed: &dyn Fn(LocalId) -> bo
     }
 }
 
+/// `e` with each local in `lets` replaced by the line it holds.
+fn expand(e: &Expr, lets: &HashMap<LocalId, Expr>) -> Expr {
+    match &e.kind {
+        // A let's last read is a move, which reads it all the same.
+        ExprKind::Local(l) | ExprKind::Move(l) => lets.get(l).cloned().unwrap_or_else(|| e.clone()),
+        ExprKind::IArith { op, l, r, overflow, div_zero } => Expr {
+            kind: ExprKind::IArith {
+                op: *op,
+                l: Box::new(expand(l, lets)),
+                r: Box::new(expand(r, lets)),
+                overflow: overflow.clone(),
+                div_zero: div_zero.clone(),
+            },
+            ty: e.ty.clone(),
+        },
+        _ => e.clone(),
+    }
+}
+
+/// The locals a loop's body gives a straight line in its counter with a `let`, and gives nothing
+/// else: `let up: i64 = 2 * (i - stride);` makes `h[up]` as clear as `h[2 * (i - stride)]`. Each
+/// is held as its line, with the lets before it already replaced.
+fn straight_lets(body: &[Stmt], counter: LocalId, fixed: &dyn Fn(LocalId) -> bool) -> HashMap<LocalId, Expr> {
+    fn walk<'e>(b: &'e [Stmt], lets: &mut Vec<(LocalId, &'e Expr)>, assigned: &mut HashSet<LocalId>) {
+        for s in b {
+            match s {
+                Stmt::Let(l, e) => lets.push((*l, e)),
+                Stmt::Assign(l, _, _, _) => {
+                    assigned.insert(*l);
+                }
+                Stmt::If(_, t, f) => {
+                    walk(t, lets, assigned);
+                    walk(f, lets, assigned);
+                }
+                Stmt::Match { arms, .. } => arms.iter().for_each(|a| walk(&a.body, lets, assigned)),
+                _ => {}
+            }
+        }
+    }
+    let (mut found, mut assigned) = (Vec::new(), HashSet::new());
+    walk(body, &mut found, &mut assigned);
+
+    let mut out = HashMap::new();
+    for (l, e) in &found {
+        if e.ty != Ty::I64 || assigned.contains(l) || found.iter().filter(|(k, _)| k == l).count() > 1 {
+            continue;
+        }
+        let line = expand(e, &out);
+        if straight(&line, counter, fixed).is_some() {
+            out.insert(*l, line);
+        }
+    }
+    out
+}
+
 struct Find<'p, 'e, 'f> {
     program: &'p Program,
     types: &'p [Ty],
     counter: LocalId,
     fixed: &'f dyn Fn(LocalId) -> bool,
+    lets: HashMap<LocalId, Expr>,
     out: Vec<Access<'e>>,
 }
 
@@ -528,8 +587,9 @@ impl<'e> Find<'_, 'e, '_> {
             _ => return,
         };
         let Some(key) = key.filter(|k| (self.fixed)(k.0)) else { return };
-        if straight(index, self.counter, self.fixed).is_some() {
-            self.out.push(Access { key, elem, index, write, site });
+        let line = expand(index, &self.lets);
+        if straight(&line, self.counter, self.fixed).is_some() {
+            self.out.push(Access { key, elem, index, line, write, site });
         }
     }
 
@@ -606,7 +666,8 @@ pub(crate) fn clearable<'e>(program: &Program, types: &[Ty], counter: LocalId, b
     }
     let gone = not_held(body);
     let fixed = |l: LocalId| !changed.touched.contains(&l) && !changed.shrunk.contains(&l) && !gone.contains(&l);
-    let mut find = Find { program, types, counter, fixed: &fixed, out: Vec::new() };
+    let lets = straight_lets(body, counter, &fixed);
+    let mut find = Find { program, types, counter, fixed: &fixed, lets, out: Vec::new() };
     find.block(body);
     find.out
 }
@@ -676,7 +737,8 @@ pub(crate) fn counted_while<'e>(
     if straight(limit, counter, &fixed) != Some(false) {
         return None;
     }
-    let mut find = Find { program, types, counter, fixed: &fixed, out: Vec::new() };
+    let lets = straight_lets(body, counter, &fixed);
+    let mut find = Find { program, types, counter, fixed: &fixed, lets, out: Vec::new() };
     for t in rest {
         find.expr(t);
     }

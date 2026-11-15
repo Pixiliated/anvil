@@ -3,6 +3,23 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.63.0
+- What round ten asked for and did not get in v0.62.
+- `parallel_map` keeps its worker threads between calls: a call hands out the work instead of
+  starting threads, so 1000 small maps take about 0.05 s, not 3 s (and on a busy machine, not
+  minutes). The life agent wanted one call per generation.
+- In a release build, an index held in a `let` in a loop clears the loop's bounds checks as the
+  same index written inline does: `let up: i64 = 2 * (i - stride); h[up]` no longer keeps them,
+  which cost the life agent 1.27x.
+- `allow mutants at 25 "why"` before a statement excuses only the mutants starting at that column,
+  so an excuse is as wide as its reason; a column no mutant starts at is stale and lists the
+  columns that would do.
+- A survivor says where it differs from the original. The tests that run it run on both, and the
+  values every statement computes are compared: either they never differ (no input the tests give
+  tells them apart), or they first differ at a line, in a named test and case with its inputs, and
+  then either nothing computed elsewhere differs (the difference is lost) or the next value that
+  does is shown. The date and life agents worked out by hand which survivors were equivalent.
+
 ## 0.62.0
 - Fresh agents tried v0.61 on three tasks from the specification alone: Conway's game of life on
   grids of 2000 by 2000, timed against Rust and C++, with a billion generations on small grids; a

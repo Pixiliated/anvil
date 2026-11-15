@@ -183,6 +183,7 @@ impl Parser {
                     allows.push(self.allow_decl()?);
                 }
                 let public = if self.peek() == &Tok::Pub { Some(self.bump().span) } else { None };
+                Self::whole_allows(&allows, if self.peek() == &Tok::Const { "constant" } else { "function" })?;
                 if self.peek() == &Tok::Const {
                     // `mutate` changes a constant's value: an allow can excuse that, nothing else.
                     if let Some(a) = allows.iter().find(|a| a.lint.name != "mutants") {
@@ -579,11 +580,36 @@ impl Parser {
     fn allow_decl(&mut self) -> PResult<AllowDecl> {
         let start = self.bump().span;
         let lint = self.ident("a lint name, such as `untested`")?;
+        let mut at = None;
+        if matches!(self.peek(), Tok::Ident(w) if w == "at") {
+            let word = self.bump().span;
+            match self.peek().clone() {
+                Tok::Int(n) if n >= 1 => at = Some((n as usize, word.to(self.bump().span))),
+                _ => {
+                    return Err(self.unexpected(
+                        "a column, as mutate reports a survivor (file:line:column): allow mutants at 25 \"why\"",
+                    ))
+                }
+            }
+        }
         let (reason, reason_span) = match self.peek().clone() {
             Tok::Str(s) => (s, self.bump().span),
             _ => return Err(self.unexpected("the reason in quotes: allow untested \"why\"")),
         };
-        Ok(AllowDecl { lint, reason, reason_span, span: start.to(reason_span) })
+        Ok(AllowDecl { lint, at, reason, reason_span, span: start.to(reason_span) })
+    }
+
+    /// `at` names a column of one statement: before a function or constant, an allow covers it all.
+    fn whole_allows(allows: &[AllowDecl], before: &str) -> PResult<()> {
+        match allows.iter().find_map(|a| a.at.as_ref()) {
+            Some((_, span)) => Err(Diagnostic::new(
+                "E0100",
+                *span,
+                format!("`allow mutants at` goes before a statement, not before a {before}"),
+            )
+            .note("before a function or a constant, `allow mutants \"why\"` covers all of it", None)),
+            None => Ok(()),
+        }
     }
 
     /// `extern ["file.c"] fn name(params) -> Ret uses ... noalloc;`: a C function, no body.
@@ -787,6 +813,9 @@ impl Parser {
         let mut allows = Vec::new();
         while self.peek() == &Tok::Allow {
             let a = self.allow_decl()?;
+            if let (Some((_, span)), false) = (&a.at, a.lint.name == "mutants") {
+                return Err(Diagnostic::new("E0100", *span, "only `allow mutants` takes a column"));
+            }
             if a.lint.name != "mutants" {
                 let d =
                     Diagnostic::new("E0100", a.lint.span, format!("`allow {}` goes before a function", a.lint.name))

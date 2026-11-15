@@ -36,6 +36,21 @@ struct Mutant {
     line: usize,
     /// The variable whose starting value it is in, if any.
     starting: Option<String>,
+    /// The column it starts at, as the report gives it.
+    column: usize,
+}
+
+/// A statement's `allow mutants`: what it excuses, and the column it names, if any.
+struct Excuse {
+    start: usize,
+    end: usize,
+    column: Option<usize>,
+}
+
+impl Excuse {
+    fn covers(&self, m: &Mutant) -> bool {
+        self.start <= m.start && m.end <= self.end && self.column.is_none_or(|c| c == m.column)
+    }
 }
 
 const EVERYWHERE: usize = 0;
@@ -71,8 +86,8 @@ struct Sites<'a> {
     function: String,
     line: usize,
     out: Vec<Mutant>,
-    /// The statements with an `allow mutants`, as the spans of what they excuse.
-    excused: Vec<(usize, usize)>,
+    /// The statements' `allow mutants`, one for each.
+    excused: Vec<Excuse>,
     /// The variable whose starting value is being visited.
     starting: Option<String>,
 }
@@ -81,6 +96,7 @@ impl Sites<'_> {
     fn add(&mut self, start: usize, end: usize, text: String, from: &str, to: &str) {
         let function = self.function.clone();
         let starting = self.starting.clone();
+        let column = self.src.line_col(start).1;
         self.out.push(Mutant {
             start,
             end,
@@ -90,6 +106,7 @@ impl Sites<'_> {
             function,
             line: self.line,
             starting,
+            column,
         });
     }
 
@@ -104,8 +121,8 @@ impl Sites<'_> {
     }
 
     fn stmt(&mut self, s: &ast::Stmt) {
-        if !s.allows.is_empty() {
-            self.excused.push((s.span.start, s.span.end));
+        for a in &s.allows {
+            self.excused.push(Excuse { start: s.span.start, end: s.span.end, column: a.at.as_ref().map(|(c, _)| *c) });
         }
         match &s.kind {
             StmtKind::Let { init, otherwise, name, mutable, .. } => {
@@ -274,7 +291,7 @@ struct Found {
     /// The functions that allow mutants to survive, with the offset of their names.
     allowed: Vec<(String, usize)>,
     /// The statements that do.
-    excused: Vec<(usize, usize)>,
+    excused: Vec<Excuse>,
     /// The functions left alone because only tests use them (of those in `only`).
     helpers: Vec<String>,
 }
@@ -508,6 +525,8 @@ struct Target {
     file: String,
     goldens: Vec<(String, Output, Input)>,
     runs: Vec<Run>,
+    /// The program unchanged, compiled with its lines, to compare a survivor's values with.
+    program: Program,
 }
 
 impl Target {
@@ -642,6 +661,7 @@ fn compile(files: Files, file: &str) -> Result<Program, String> {
 /// The baseline of one program: its tests and golden must pass unchanged, and say what each run
 /// takes and reaches.
 fn baseline(project: &Project, file: &str, program: Program) -> Result<Target, String> {
+    let original = program.clone();
     let mut goldens = Vec::new();
     if program.main.is_some() {
         for name in golden::names(project, file) {
@@ -698,7 +718,7 @@ fn baseline(project: &Project, file: &str, program: Program) -> Result<Target, S
         }
     }
     runs.sort_by_key(|r| r.counts[0]);
-    Ok(Target { file: file.to_string(), goldens, runs })
+    Ok(Target { file: file.to_string(), goldens, runs, program: original })
 }
 
 /// What became of one mutant.
@@ -712,6 +732,8 @@ struct Verdict {
     reached: bool,
     /// Runs that run it and have no approved usage, so taking more steps there goes unnoticed.
     unmeasured: usize,
+    /// For a survivor nothing excuses: where its values first differ from the original's.
+    differs: Option<Differs>,
 }
 
 /// Runs one mutant against the targets that can see it.
@@ -722,6 +744,7 @@ fn try_mutant(
     m: &Mutant,
     targets: &[Target],
     max_steps: Option<u64>,
+    explain: bool,
 ) -> Result<Verdict, String> {
     let mut changed = String::with_capacity(src.text.len());
     changed.push_str(&src.text[..m.start]);
@@ -745,7 +768,7 @@ fn try_mutant(
         let program = match compile(files, &t.file) {
             Ok(p) => p,
             Err(_) if t.file == file => {
-                return Ok(Verdict { status: "invalid", by: None, by_usage: false, reached, unmeasured })
+                return Ok(Verdict { status: "invalid", by: None, by_usage: false, reached, unmeasured, differs: None })
             }
             // It compiles alone but breaks an importer: that importer noticed.
             Err(e) => {
@@ -755,21 +778,259 @@ fn try_mutant(
                     by_usage: false,
                     reached,
                     unmeasured,
+                    differs: None,
                 })
             }
         };
         match judge(project, t, &program, file, m.line, max_steps)? {
-            Err(by) => return Ok(Verdict { status: "killed", by: Some(by), by_usage: false, reached, unmeasured }),
+            Err(by) => {
+                return Ok(Verdict {
+                    status: "killed",
+                    by: Some(by),
+                    by_usage: false,
+                    reached,
+                    unmeasured,
+                    differs: None,
+                })
+            }
             Ok(took) => passed.push((t, program, took)),
         }
     }
     // Nothing failed anywhere; only then is what the runs took asked.
     for (t, program, took) in passed {
         if let Some(by) = over_usage(project, t, program, file, m.line, took, max_steps)? {
-            return Ok(Verdict { status: "killed", by: Some(by), by_usage: true, reached, unmeasured });
+            return Ok(Verdict { status: "killed", by: Some(by), by_usage: true, reached, unmeasured, differs: None });
         }
     }
-    Ok(Verdict { status: "survived", by: None, by_usage: false, reached, unmeasured })
+    let differs = if explain { Some(differs(project, file, m, files, targets, max_steps)?) } else { None };
+    Ok(Verdict { status: "survived", by: None, by_usage: false, reached, unmeasured, differs })
+}
+
+/// Values kept of one test's run, at most: past them, a difference is not looked for.
+const VALUES_KEPT: usize = 4_000_000;
+
+/// Tests a survivor's values are compared in, at most.
+const TESTS_COMPARED: usize = 16;
+
+/// Where a surviving mutant's values first differ from the original's, in the tests that run its
+/// statement: that tells "no test looks" (they differ, and here is an input where they do) from
+/// "nothing can look" (they never differ on any input the tests give).
+#[derive(Clone)]
+enum Differs {
+    /// Never, in the values the tests computed: `here` of them on the mutant's own line.
+    Never {
+        here: usize,
+        tests: usize,
+    },
+    First(Box<First>),
+}
+
+/// The first difference, and the first after it on another line, if any.
+#[derive(Clone)]
+struct First {
+    test: String,
+    /// The case of a property test and its inputs.
+    case: Option<(u64, String)>,
+    at: Shown,
+    /// The first value elsewhere that differs: None when nothing computed elsewhere did.
+    then: Option<Shown>,
+}
+
+/// One value of the mutant's run beside the original's, where they differ.
+#[derive(Clone)]
+struct Shown {
+    line: String,
+    what: anvil_interp::values::What,
+    mutant: String,
+    original: String,
+}
+
+/// The values one test computes on `program`, keeping the text of the entries in `show`.
+fn values_of(
+    project: &Project,
+    program: &Program,
+    test: usize,
+    steps: u64,
+    show: &[usize],
+) -> Result<anvil_interp::values::Values, String> {
+    let mut ffi = crate::c_functions(program)?;
+    let root = project.root.clone();
+    let p = program.clone();
+    let show = show.to_vec();
+    Ok(anvil_interp::run_on_big_stack(move || {
+        let mut rec = anvil_interp::Recorder::new(&p);
+        rec.values = Some(anvil_interp::values::Values::new(VALUES_KEPT, &show));
+        crate::testing::run_one(&p, test, crate::PROPERTY_CASES, 0, Some(steps), Some(&mut rec), &mut ffi, &root);
+        rec.values.take().expect("set above")
+    }))
+}
+
+/// Where the mutant's values first differ from the original's, in the tests of each target that
+/// run its statement; `files` holds the mutant.
+fn differs(
+    project: &Project,
+    file: &str,
+    m: &Mutant,
+    files: Files,
+    targets: &[Target],
+    max_steps: Option<u64>,
+) -> Result<Differs, String> {
+    use anvil_interp::values::{Seen, NO_LINE};
+    let key = format!("{file}:{}", m.line);
+    // The lines of `program` that are the mutant's statement's.
+    let own = |program: &Program| -> HashSet<u32> {
+        program.lines.iter().enumerate().filter(|(_, l)| **l == key).map(|(k, _)| k as u32).collect()
+    };
+    let name = |program: &Program, line: u32| -> String {
+        if line == NO_LINE {
+            "a line unknown".to_string()
+        } else {
+            program.lines[line as usize].clone()
+        }
+    };
+    // Equal values of the same kind, wherever they are: a left-out line moves the lines after it.
+    let same = |a: &Seen, b: &Seen| a.hash == b.hash && a.what == b.what;
+    let (mut here, mut tests) = (0, 0);
+    for t in targets {
+        let seeing: Vec<(usize, u64)> = t
+            .runs
+            .iter()
+            .filter(|r| r.sees(file, m.line))
+            .filter_map(|r| r.test.map(|k| (k, r.budget(max_steps))))
+            .collect();
+        if seeing.is_empty() {
+            continue;
+        }
+        let mutant = compile_lines(files, &t.file)?;
+        let (mine, theirs) = (own(&t.program), own(&mutant));
+        for (test, steps) in seeing {
+            if tests == TESTS_COMPARED {
+                break;
+            }
+            tests += 1;
+            let a = values_of(project, &t.program, test, steps, &[])?;
+            let b = values_of(project, &mutant, test, steps, &[])?;
+            here += a.seen.iter().filter(|s| mine.contains(&s.line)).count();
+            let n = a.seen.len().min(b.seen.len());
+            let first = (0..n).find(|&k| !same(&a.seen[k], &b.seen[k]));
+            let first = match first {
+                Some(k) => k,
+                // One stopped early (it may have been cut short at the limit): what both kept agrees.
+                None if a.seen.len() == b.seen.len() || a.full || b.full => continue,
+                None => n,
+            };
+            // Past the mutant's own line, the values computed elsewhere: equal, and the difference
+            // never got out of the statement it is in.
+            let away_a: Vec<usize> = (0..a.seen.len()).filter(|&k| !mine.contains(&a.seen[k].line)).collect();
+            let away_b: Vec<usize> = (0..b.seen.len()).filter(|&k| !theirs.contains(&b.seen[k].line)).collect();
+            let elsewhere = (0..away_a.len().min(away_b.len()))
+                .find(|&j| !same(&a.seen[away_a[j]], &b.seen[away_b[j]]))
+                .or((away_a.len() != away_b.len()).then_some(away_a.len().min(away_b.len())))
+                .filter(|_| !(a.full || b.full) || away_a.len() == away_b.len());
+            // The values at those points, as text.
+            let mut show_a = vec![first];
+            let mut show_b = vec![first];
+            if let Some(j) = elsewhere {
+                show_a.extend(away_a.get(j));
+                show_b.extend(away_b.get(j));
+            }
+            let a2 = values_of(project, &t.program, test, steps, &show_a)?;
+            let b2 = values_of(project, &mutant, test, steps, &show_b)?;
+            let text = |v: &anvil_interp::values::Values, k: Option<&usize>| -> String {
+                k.and_then(|k| v.shown.get(k).cloned().flatten()).unwrap_or_else(|| "nothing (it ended)".to_string())
+            };
+            let at_seen = a.seen.get(first).or(b.seen.get(first)).expect("one run has it");
+            let at = Shown {
+                line: name(if a.seen.get(first).is_some() { &t.program } else { &mutant }, at_seen.line),
+                what: at_seen.what,
+                mutant: text(&b2, Some(&first)),
+                original: text(&a2, Some(&first)),
+            };
+            let then = elsewhere.map(|j| {
+                let (ka, kb) = (away_a.get(j), away_b.get(j));
+                let seen = ka.map(|k| (&t.program, a.seen[*k])).or(kb.map(|k| (&mutant, b.seen[*k])));
+                let (program, seen) = seen.expect("one run has it");
+                Shown {
+                    line: name(program, seen.line),
+                    what: seen.what,
+                    mutant: text(&b2, kb),
+                    original: text(&a2, ka),
+                }
+            });
+            let case = a.case_at(first).map(|(c, inputs)| (c, inputs.to_string()));
+            let test_name = format!("test \"{}\" in {}", t.program.tests[test].name, t.file);
+            return Ok(Differs::First(Box::new(First { test: test_name, case, at, then })));
+        }
+    }
+    Ok(Differs::Never { here, tests })
+}
+
+impl Differs {
+    /// What the report says of it, after the survivor's line.
+    fn said(&self) -> String {
+        use anvil_interp::values::What;
+        let is = |what: What| match what {
+            What::Value => "the value is",
+            What::Condition => "the condition is",
+            What::Return => "it returns",
+            What::Case(_) => "the case is",
+        };
+        match self {
+            Differs::Never { tests: 0, .. } => String::new(),
+            Differs::Never { here: 0, tests } => format!(
+                "; no value the {tests} test(s) running it computed differed from the original's: give an input \
+                 that tells them apart, or, if none can, allow it, saying why"
+            ),
+            Differs::Never { here, tests } => format!(
+                "; its value never differed from the original's: the {tests} test(s) running it computed it {here} \
+                 time(s), always alike: give an input that tells them apart, or, if none can, allow it, saying why"
+            ),
+            Differs::First(f) => {
+                let case = match &f.case {
+                    Some((c, inputs)) => format!(", case {}, for all: {inputs}", c + 1),
+                    None => String::new(),
+                };
+                let at = format!(
+                    "{}, {} {} where the original's is {}",
+                    f.at.line,
+                    is(f.at.what),
+                    f.at.mutant,
+                    f.at.original
+                );
+                match &f.then {
+                    None => format!(
+                        "; it differs first in {}{case}: at {at}; but nothing computed elsewhere differed, so the \
+                         difference is lost before anything can see it: if it always is, allow it, saying why",
+                        f.test
+                    ),
+                    Some(t) => format!(
+                        "; it differs first in {}{case}: at {at}; and then at {}, where {} {} for the original's {}: \
+                         a test that asserts on that would notice",
+                        f.test,
+                        t.line,
+                        is(t.what),
+                        t.mutant,
+                        t.original
+                    ),
+                }
+            }
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        let shown = |s: &Shown| json!({ "line": s.line, "mutant": s.mutant, "original": s.original });
+        match self {
+            Differs::Never { here, tests } => json!({ "never": true, "tests": tests, "computed_here": here }),
+            Differs::First(f) => json!({
+                "never": false,
+                "test": f.test,
+                "case": f.case.as_ref().map(|(c, _)| c + 1),
+                "inputs": f.case.as_ref().map(|(_, i)| i),
+                "at": shown(&f.at),
+                "then": f.then.as_ref().map(shown),
+            }),
+        }
+    }
 }
 
 /// Workers for the mutants: `ANVIL_THREADS` or the machine's cores, at most 8 (each may hold what
@@ -853,9 +1114,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         list.into_iter().filter(|m| !dead.iter().any(|(s, e)| *s <= m.start && m.end <= *e)).collect();
     let unread = before - list.len();
     // Survivors an allow excuses are not survivors, in the running count either.
-    let excuses = |m: &Mutant| {
-        excused.iter().any(|(s, e)| *s <= m.start && m.end <= *e) || allowed.iter().any(|(f, _)| *f == m.function)
-    };
+    let excuses = |m: &Mutant| excused.iter().any(|x| x.covers(m)) || allowed.iter().any(|(f, _)| *f == m.function);
     // Mutants run side by side and report as they end; their results keep source order.
     let threads = workers(&programs, list.len());
     drop(programs);
@@ -871,7 +1130,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
             scope.spawn(|| loop {
                 let k = next.fetch_add(1, Ordering::Relaxed);
                 let Some(m) = list.get(k) else { break };
-                let v = try_mutant(&project, &src, &file, m, &targets, max_steps);
+                let v = try_mutant(&project, &src, &file, m, &targets, max_steps, !excuses(m));
                 let mut f = finished.lock().expect("a mutant's worker crashed");
                 f.1 += 1;
                 // Survivors are counted here and listed once, at the end, on stdout.
@@ -910,8 +1169,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         });
         let mut status = v.status;
         if status == "survived" {
-            let on_it: Vec<usize> =
-                (0..excused.len()).filter(|k| excused[*k].0 <= m.start && m.end <= excused[*k].1).collect();
+            let on_it: Vec<usize> = (0..excused.len()).filter(|k| excused[*k].covers(m)).collect();
             on_it.iter().for_each(|k| useful[*k] = true);
             if !on_it.is_empty() {
                 status = "allowed";
@@ -927,8 +1185,8 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
                 killed += 1;
                 by_usage += usize::from(v.by_usage);
                 if v.by_usage {
-                    for (k, span) in excused.iter().enumerate() {
-                        if span.0 <= m.start && m.end <= span.1 {
+                    for (k, x) in excused.iter().enumerate() {
+                        if x.covers(m) {
                             slower_in_span[k] += 1;
                         }
                     }
@@ -960,6 +1218,9 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
                         v.unmeasured
                     ));
                 }
+                if let Some(d) = &v.differs {
+                    why.push_str(&d.said());
+                }
                 text.push_str(&format!(
                     "{file}:{l}:{c} survived: `{}` to `{}` in `{}`; {why}\n",
                     m.from, m.to, m.function
@@ -971,6 +1232,9 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         if let Some(b) = v.by {
             result["by"] = json!(b);
             result["by_usage"] = json!(v.by_usage);
+        }
+        if let (Some(d), "survived") = (&v.differs, status) {
+            result["differs"] = d.json();
         }
         results.push(result);
     }
@@ -998,10 +1262,34 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
             stale.push(json!({ "function": f, "at": format!("{l}:{c}") }));
         }
     }
-    for (k, (span, _)) in excused.iter().zip(&useful).enumerate().filter(|(_, (_, u))| !**u) {
-        let (l, c) = src.line_col(span.0);
+    for (k, (x, _)) in excused.iter().zip(&useful).enumerate().filter(|(_, (_, u))| !**u) {
+        let (l, c) = src.line_col(x.start);
         let how = slower(slower_in_span[k]);
-        text.push_str(&format!("{file}:{l}:{c} stale: every mutant of this statement is killed{how}, so its `allow mutants` is stale: remove it\n"));
+        match x.column {
+            None => text.push_str(&format!(
+                "{file}:{l}:{c} stale: every mutant of this statement is killed{how}, so its `allow mutants` is stale: remove it\n"
+            )),
+            // A column no mutant starts at is a slip, or what was there has moved.
+            Some(col) if !list.iter().any(|m| x.covers(m)) => {
+                let mut cols: Vec<usize> =
+                    list.iter().filter(|m| x.start <= m.start && m.end <= x.end).map(|m| m.column).collect();
+                cols.sort_unstable();
+                cols.dedup();
+                let these = if cols.is_empty() {
+                    "none".to_string()
+                } else {
+                    cols.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")
+                };
+                text.push_str(&format!(
+                    "{file}:{l}:{c} stale: no mutant of this statement starts at column {col} (its mutants start at: \
+                     {these}), so its `allow mutants at {col}` excuses nothing: correct the column or remove it\n"
+                ));
+            }
+            Some(col) => text.push_str(&format!(
+                "{file}:{l}:{c} stale: every mutant at column {col} of this statement is killed{how}, so its `allow \
+                 mutants at {col}` is stale: remove it\n"
+            )),
+        }
         stale.push(json!({ "function": "", "at": format!("{l}:{c}") }));
     }
     for n in &nothing {

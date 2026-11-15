@@ -431,15 +431,23 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M62: What round ten asked for (v0.63)
+- [x] `parallel_map` keeps its workers between calls
+- [x] An index held in a `let` clears its loop like one written inline
+- [x] `allow mutants at COLUMN`; a survivor says where it differs from the original, or that it never
+  did on any input the tests give
+- [ ] Left for next: source lines in the release C; `verify` saying when `mutate` last ran clean;
+  `hot` telling time waiting on memory from time computing
+
 ## M61: Proving ground, tenth round (v0.62)
 - [x] Fresh agents built the game of life and a date calculator, and added case-insensitive keys
   and chosen columns to round nine's CSV sorter, from the specification alone
 - [x] What they found: `parallel_map` sleeping a timer tick per call; property inputs that never
   reached past 310; the verified version overwritten before a change was timed; layout notes
   that pointed at the wrong thing
-- [ ] Left for next: an index held in a `let` keeps a cleared loop's bounds checks; `allow mutants`
+- [x] Left for next: an index held in a `let` keeps a cleared loop's bounds checks; `allow mutants`
   as narrow as one mutant; a way to see an input where a surviving mutant differs; `parallel_map`
-  starting its threads on every call
+  starting its threads on every call (all in v0.63)
 
 ## M60: What round nine asked for (v0.61)
 - [x] `compare` against `FILE@verified` and against an executable built elsewhere

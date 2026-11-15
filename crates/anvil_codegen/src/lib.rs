@@ -1942,7 +1942,7 @@ impl<'a, 'b> Gen<'a, 'b> {
     fn clear_tests(&mut self, l: LocalId, s0: Value, last: Value, plan: &[unique::Access], checked: Block) {
         let mut seen = HashSet::new();
         for a in plan {
-            if !seen.insert((a.key, format!("{:?}", a.index.kind), a.write)) {
+            if !seen.insert((a.key, format!("{:?}", a.line.kind), a.write)) {
                 continue;
             }
             let arr = self.b.use_var(self.vars[a.key.0][a.key.1]);
@@ -1950,8 +1950,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             self.require(set, checked);
             let len = self.b.ins().load(I, self.header, arr, OBJ_LEN);
             let mut bad = self.b.ins().iconst(types::I8, 0);
-            let first = self.at_round(a.index, l, s0, &mut bad);
-            let end = self.at_round(a.index, l, last, &mut bad);
+            let first = self.at_round(&a.line, l, s0, &mut bad);
+            let end = self.at_round(&a.line, l, last, &mut bad);
             let fine = self.b.ins().icmp_imm_s(IntCC::Equal, bad, 0);
             self.require(fine, checked);
             let low = self.b.ins().icmp(IntCC::UnsignedLessThan, first, len);

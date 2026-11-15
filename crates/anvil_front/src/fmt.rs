@@ -564,7 +564,8 @@ impl Printer<'_> {
 
     fn stmt(&mut self, s: &Stmt) {
         for a in &s.allows {
-            let line = format!("allow {} {}", a.lint.name, self.slice(a.reason_span));
+            let at = a.at.as_ref().map(|(c, _)| format!(" at {c}")).unwrap_or_default();
+            let line = format!("allow {}{at} {}", a.lint.name, self.slice(a.reason_span));
             self.line(&line);
         }
         if let StmtKind::Let { mutable, name, ty, init, otherwise: Some(other), .. } = &s.kind {

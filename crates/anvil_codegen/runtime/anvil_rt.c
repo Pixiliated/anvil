@@ -748,8 +748,9 @@ static void worker_panic(const char *p, int64_t len) {
         if (job->current >= seen || ATOMIC_CAS(job->first_panic, seen, job->current) == seen) break;
     }
     current_job = NULL;
+    Wake *wake = job->wake;
     ATOMIC_SET(&job->done, 1);
-    wake_signal(job->wake);
+    wake_signal(wake);
     park();
 }
 
@@ -2198,20 +2199,89 @@ int64_t anvil_parallel_at(int64_t j) {
 }
 
 #ifdef _WIN32
-static unsigned __stdcall job_main(void *arg) {
+#define THREAD_MAIN(name) static unsigned __stdcall name(void *arg)
 #else
-static void *job_main(void *arg) {
+#define THREAD_MAIN(name) static void *name(void *arg)
 #endif
+
+/* Ends a job: the waiting thread is told after its Job is last read, as it may free it then. */
+static void job_done(Job *job) {
+    Wake *wake = job->wake;
+    ATOMIC_SET(&job->done, 1);
+    wake_signal(wake);
+}
+
+/* A thread started for one job: a parallel_map called from inside a worker. */
+THREAD_MAIN(job_main) {
     Job *job = arg;
     current_job = job;
     guard_stack();
     job->work(job->f, job->in, job->out, job->base);
     current_job = NULL;
     pool_give_back();
-    Wake *wake = job->wake;
-    ATOMIC_SET(&job->done, 1);
-    wake_signal(wake);
+    job_done(job);
     return 0;
+}
+
+static void start_thread(void *arg, int helper);
+
+/* The threads a parallel_map from outside the workers hands its jobs to: started as first
+ * needed and kept, so a call costs a hand-over rather than starting threads (about 3 ms a call
+ * on Windows, which a program calling it once a generation pays every generation). */
+typedef struct {
+    Wake wake;   /* signalled when a job is handed over */
+    int64_t job; /* the Job handed over, as an address; 0 while idle */
+} Helper;
+
+static Helper *helpers[64];
+static int64_t helper_count = 0;
+static Wake helpers_done; /* signalled by a helper once its job is finished or parked */
+
+THREAD_MAIN(helper_main) {
+    Helper *h = arg;
+    guard_stack();
+    int64_t seen = wake_seen(&h->wake);
+    for (;;) {
+        Job *job = (Job *)(intptr_t)ATOMIC_ADD(&h->job, 0);
+        if (!job) {
+            wake_wait(&h->wake, &seen, 1000);
+            continue;
+        }
+        current_job = job;
+        job->work(job->f, job->in, job->out, job->base);
+        current_job = NULL;
+        /* Idle before done: once done, the next call may hand this helper another job. */
+        ATOMIC_SET(&h->job, 0);
+        job_done(job);
+    }
+}
+
+/* Helpers 0..n-1, started as needed. Only the main thread calls this. */
+static void need_helpers(int64_t n) {
+    if (helper_count == 0) wake_init(&helpers_done);
+    while (helper_count < n) {
+        Helper *h = xmalloc(sizeof(Helper));
+        wake_init(&h->wake);
+        h->job = 0;
+        helpers[helper_count++] = h;
+        start_thread(h, 1);
+    }
+}
+
+static void start_thread(void *arg, int helper) {
+#ifdef _WIN32
+    uintptr_t h = _beginthreadex(NULL, (unsigned)(64u << 20), helper ? helper_main : job_main, arg, 0x10000 /* reserve */, NULL);
+    if (h == 0) runtime_error("cannot start a worker thread");
+    CloseHandle((void *)h);
+#else
+    pthread_attr_t attr;
+    pthread_t thread;
+    if (pthread_attr_init(&attr) != 0 || pthread_attr_setstacksize(&attr, (size_t)64 << 20) != 0 ||
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) != 0 ||
+        pthread_create(&thread, &attr, helper ? helper_main : job_main, arg) != 0)
+        runtime_error("cannot start a worker thread");
+    pthread_attr_destroy(&attr);
+#endif
 }
 
 /* Workers to start: ANVIL_THREADS when set (1..=64), else the machine's processors (at most 64). */
@@ -2241,11 +2311,18 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
     if (workers > n) workers = n;
     Job *jobs = xmalloc(sizeof(Job) * (size_t)workers);
     int64_t first_panic = INT64_MAX;
-    Wake wake;
-    wake_init(&wake);
-    /* A worker can itself call parallel_map: it waits here like the main thread does. */
+    /* A worker can itself call parallel_map: it starts threads of its own and waits for them like
+     * the main thread does, since the helpers may all be busy with the call it is part of. */
     Job *outer = current_job;
     current_job = NULL;
+    Wake own;
+    Wake *wake = &helpers_done;
+    if (outer) {
+        wake_init(&own);
+        wake = &own;
+    } else {
+        need_helpers(workers);
+    }
     Frozen frozen = {NULL, 0, 0};
     freeze((AnvObj *)f, &frozen);
     for (int64_t i = 0; in->ti->nptrs && i < n; i++) {
@@ -2255,27 +2332,20 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
     for (int64_t k = 0; k < workers; k++) {
         int64_t lo = n * k / workers, hi = n * (k + 1) / workers;
         anvil_retain((AnvObj *)f);
-        Job job = {work, f, slice_shared(in, lo, hi), out, lo, lo, 0, -1, NULL, 0, &first_panic, &wake};
+        Job job = {work, f, slice_shared(in, lo, hi), out, lo, lo, 0, -1, NULL, 0, &first_panic, wake};
         jobs[k] = job;
     }
+    int64_t seen = wake_seen(wake);
     for (int64_t k = 0; k < workers; k++) {
-#ifdef _WIN32
-        uintptr_t h = _beginthreadex(NULL, (unsigned)(64u << 20), job_main, &jobs[k], 0x10000 /* reserve */, NULL);
-        if (h == 0) runtime_error("cannot start a worker thread");
-        CloseHandle((void *)h);
-#else
-        pthread_attr_t attr;
-        pthread_t thread;
-        if (pthread_attr_init(&attr) != 0 || pthread_attr_setstacksize(&attr, (size_t)64 << 20) != 0 ||
-            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) != 0 ||
-            pthread_create(&thread, &attr, job_main, &jobs[k]) != 0)
-            runtime_error("cannot start a worker thread");
-        pthread_attr_destroy(&attr);
-#endif
+        if (outer) {
+            start_thread(&jobs[k], 0);
+        } else {
+            ATOMIC_SET(&helpers[k]->job, (int64_t)(intptr_t)&jobs[k]);
+            wake_signal(&helpers[k]->wake);
+        }
     }
     /* Wait until every worker is finished or parked, or works past an element that panicked
      * (what it would do no longer counts: a loop would have stopped at that panic). */
-    int64_t seen = wake_seen(&wake);
     for (;;) {
         int64_t panicked = ATOMIC_ADD(&first_panic, 0), waiting = 0;
         for (int64_t k = 0; k < workers; k++)
@@ -2283,7 +2353,7 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
         if (waiting == 0) break;
         if (panicked == INT64_MAX) {
             /* Until a panic, only a worker finishing changes anything: sleep until one does. */
-            wake_wait(&wake, &seen, 50);
+            wake_wait(wake, &seen, 50);
         } else {
             /* After one, a worker moving past the panicked element counts too, which nothing
              * signals: look again shortly. */
@@ -2303,7 +2373,7 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
         if (jobs[k].panic_index >= 0 && (!failed || jobs[k].panic_index < failed->panic_index)) failed = &jobs[k];
     /* Workers past the panic may still run; exit ends them (and its Wake with them). */
     if (failed) panic_bytes(failed->message, failed->message_len);
-    wake_free(&wake);
+    if (outer) wake_free(&own);
     for (int64_t k = 0; k < workers; k++) {
         anvil_release((AnvObj *)jobs[k].in);
         anvil_release((AnvObj *)jobs[k].f);

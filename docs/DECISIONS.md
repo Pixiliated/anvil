@@ -860,6 +860,23 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M62 (v0.63)
+
+- **A survivor is compared by its values, not by a second judge.** Running the original and the
+  mutant side by side and keeping every value each statement computes answers both questions the
+  agents asked: whether the two ever differ on the inputs the tests give, and if so where, with
+  the input. Values are kept as hashes, so keeping them does not share them and change how a run
+  copies; the two values shown are taken by running both again.
+- **A difference is "lost" when nothing computed off its line differs.** Comparing by position
+  breaks once the paths part; leaving out the mutant's own line and comparing what remains says
+  whether anything downstream saw it, which is what an equivalent-in-effect mutant looks like.
+- **`allow mutants at` names a column, not a line.** Lines move with every edit above; a column
+  moves only when its own line is edited, and a column no mutant starts at is reported, so a moved
+  one is found.
+- **Workers are kept, not pooled per call.** A nested `parallel_map` starts threads of its own,
+  since the kept workers may all be busy with the call it is part of; only calls from outside the
+  workers use them, which is every call a program makes in a loop.
+
 ## M61 (v0.62)
 
 - **Workers signal; the panic path still polls.** Until an element panics only a worker

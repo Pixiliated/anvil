@@ -3,6 +3,7 @@
 
 pub mod gen;
 mod show;
+pub mod values;
 pub use show::{show, SHOWN_BYTES, SHOWN_CHARS, SHOWN_ITEMS};
 
 use anvil_front::ir::*;
@@ -418,6 +419,8 @@ pub struct Recorder {
     /// Indexed by FuncId.
     pub funcs: Vec<FuncStats>,
     pub trace: Option<Trace>,
+    /// The values the run computed, when asked for (see `values`).
+    pub values: Option<values::Values>,
     /// Active calls, innermost last.
     stack: Vec<Active>,
     /// Frames of each function on the stack, so recursion counts inclusive steps once.
@@ -525,6 +528,7 @@ impl Recorder {
             totals: [0; 3],
             funcs: vec![FuncStats::default(); n],
             trace: None,
+            values: None,
             stack: Vec::new(),
             active: vec![0; n],
             branches: vec![0; program.branches.len()],
@@ -851,6 +855,15 @@ pub fn run_property(
             Ok(inputs) => inputs,
             Err(m) => return Property::Unmade(m),
         };
+        if let Some(vals) = rec.as_deref_mut().and_then(|r| r.values.as_mut()) {
+            let shown: Vec<String> = test
+                .inputs
+                .iter()
+                .zip(&inputs)
+                .map(|(l, v)| format!("{}: {}", test.locals[*l].name, show(v, &test.locals[*l].ty, program)))
+                .collect();
+            vals.case(case, shown.join(", "));
+        }
         let mut out = Vec::new();
         match run_test_with(program, index, &inputs, &mut out, max_steps, rec.as_deref_mut(), host.reborrow()) {
             Ok(()) => {}
@@ -1584,6 +1597,30 @@ impl<'p, 'h> Interp<'p, 'h> {
         }
     }
 
+    /// Keeps `v`, of type `ty`, when the run's values are kept (see `values`).
+    fn note(&mut self, v: &Value, ty: &Ty, what: values::What) {
+        let Some(r) = &mut self.rec else { return };
+        let line = r.line.map_or(values::NO_LINE, |l| l as u32);
+        let program = self.program;
+        if let Some(vals) = &mut r.values {
+            vals.keep(line, v, what, || show(v, ty, program));
+        }
+    }
+
+    /// Whether the run's values are kept.
+    fn noting(&self) -> bool {
+        self.rec.as_ref().is_some_and(|r| r.values.is_some())
+    }
+
+    /// `truth`, keeping the condition's value when values are kept.
+    fn test(&mut self, c: &Expr, frame: &mut [Value]) -> R<bool> {
+        let b = self.truth(c, frame)?;
+        if self.noting() {
+            self.note(&Value::Bool(b), &Ty::Bool, values::What::Condition);
+        }
+        Ok(b)
+    }
+
     /// The line running now, when lines are being counted.
     fn line_now(&self) -> Option<usize> {
         self.rec.as_ref().and_then(|r| r.line)
@@ -1804,9 +1841,15 @@ impl<'p, 'h> Interp<'p, 'h> {
         match s {
             Stmt::Let(l, e) => {
                 frame[*l] = self.eval(e, frame)?;
+                if self.noting() {
+                    self.note(&frame[*l].clone(), &e.ty, values::What::Value);
+                }
             }
             Stmt::Assign(l, path, e, _) if path.is_empty() && !matches!(e.kind, ExprKind::StrConcat(..)) => {
                 frame[*l] = self.eval(e, frame)?;
+                if self.noting() {
+                    self.note(&frame[*l].clone(), &e.ty, values::What::Value);
+                }
             }
             // `s = s + a + b`: the same text as concatenating, counted as the native append is.
             Stmt::Assign(l, path, e, site) if path.is_empty() && append_parts(*l, e).is_some() => {
@@ -1816,9 +1859,15 @@ impl<'p, 'h> Interp<'p, 'h> {
                 }
                 let old = std::mem::replace(&mut frame[*l], Value::Void);
                 frame[*l] = self.append(old, &parts, site);
+                if self.noting() {
+                    self.note(&frame[*l].clone(), &e.ty, values::What::Value);
+                }
             }
             Stmt::Assign(l, path, e, _) => {
                 let v = self.eval(e, frame)?;
+                if self.noting() {
+                    self.note(&v, &e.ty, values::What::Value);
+                }
                 let indices = self.indices(path, frame)?;
                 *self.place_mut(&mut frame[*l], path, &indices)? = v;
             }
@@ -1826,12 +1875,12 @@ impl<'p, 'h> Interp<'p, 'h> {
                 self.eval(e, frame)?;
             }
             Stmt::If(c, t, e) => {
-                let branch = if self.truth(c, frame)? { t } else { e };
+                let branch = if self.test(c, frame)? { t } else { e };
                 return self.block(branch, frame);
             }
             Stmt::While(c, body) => {
                 let here = self.line_now();
-                while self.truth(c, frame)? {
+                while self.test(c, frame)? {
                     if let Some(flow) = self.loop_body(body, frame)? {
                         return Ok(flow);
                     }
@@ -1841,6 +1890,10 @@ impl<'p, 'h> Interp<'p, 'h> {
             Stmt::For(l, start, end, body) => {
                 let s = self.eval(start, frame)?.as_i64();
                 let e = self.eval(end, frame)?.as_i64();
+                if self.noting() {
+                    self.note(&Value::I64(s), &Ty::I64, values::What::Value);
+                    self.note(&Value::I64(e), &Ty::I64, values::What::Value);
+                }
                 let mut i = s;
                 let here = self.line_now();
                 while i < e {
@@ -1883,6 +1936,9 @@ impl<'p, 'h> Interp<'p, 'h> {
                         unreachable!("match on something else")
                     };
                     let tag = *tag;
+                    if self.noting() {
+                        self.note(&Value::I64(tag as i64), &Ty::I64, values::What::Condition);
+                    }
                     let arm = arms.iter().find(|a| a.handles(tag)).expect("match is exhaustive");
                     for (field, local) in arm.bound(tag) {
                         let Value::Enum(_, fields) = walk(scrutinee, frame, &indices).0 else { unreachable!() };
@@ -1892,6 +1948,9 @@ impl<'p, 'h> Interp<'p, 'h> {
                 }
                 let v = self.eval(scrutinee, frame)?;
                 let Value::Enum(tag, fields) = v else { unreachable!("match on {v:?}") };
+                if self.noting() {
+                    self.note(&Value::I64(tag as i64), &Ty::I64, values::What::Condition);
+                }
                 let arm = arms.iter().find(|a| a.handles(tag)).expect("match is exhaustive");
                 for (field, local) in arm.bound(tag) {
                     frame[local] = fields[field].clone();
@@ -1905,6 +1964,9 @@ impl<'p, 'h> Interp<'p, 'h> {
                     Some(e) => self.eval(e, frame)?,
                     None => Value::Void,
                 };
+                if let (Some(e), true) = (v, self.noting()) {
+                    self.note(&self.returned.clone(), &e.ty, values::What::Return);
+                }
                 return Ok(Flow::Return);
             }
             Stmt::Break => return Ok(Flow::Break),
