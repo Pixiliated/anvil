@@ -1,0 +1,9 @@
+// expect: E0352
+// The `else` of an assignment must leave, as a `let`'s must.
+fn main() -> i64 {
+    var n: i64 = 0;
+    n = Some(3) else {
+        n = 1;
+    };
+    return n;
+}

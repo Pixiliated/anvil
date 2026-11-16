@@ -194,9 +194,13 @@ pub struct AllowDecl {
     pub lint: Ident,
     /// `allow mutants at 25 "why"`: only the mutants starting at that column of the statement.
     pub at: Option<(usize, Span)>,
+    /// The reason's pieces joined by a space: a long reason continues in strings on the lines after.
     pub reason: String,
+    /// From the first piece to the last.
     pub reason_span: Span,
-    /// The whole line, for removal fixes.
+    /// Each piece of the reason, quotes included, as written.
+    pub pieces: Vec<Span>,
+    /// The whole declaration, for removal fixes.
     pub span: Span,
 }
 
@@ -247,9 +251,12 @@ pub enum StmtKind {
         init: Expr,
         otherwise: Option<LetElse>,
     },
+    /// `target = value;`, or `target = value else { ... };` with an Option or a Result whose value
+    /// is assigned, the `else` taken as a `let ... else` takes it.
     Assign {
         target: Expr,
         value: Expr,
+        otherwise: Option<LetElse>,
     },
     Expr(Expr),
     If {

@@ -523,6 +523,9 @@ let at: i64 = text.find(":") else { return None; };
 let n: i64 = parse(word) else why { return Err("line {line}: {why}"); };
 ```
 
+An assignment unwraps the same way, into a variable, a field or an element that already holds
+the value's type: `d = parse_digit(text[i]) else why { return Err(why); };`.
+
 ## Arrays
 
 ```
@@ -1138,7 +1141,9 @@ type names and the keywords, in that order. Only names starting with what is typ
 column are listed. The item holding the column must parse up to it; a `.` or a name not yet
 finished is fine. `--max-steps` stops a run after that many statements and loop iterations.
 `test`, `verify` and `usage` stop each test (each case of a property test) after 100,000,000
-unless it is given, and say so: a test that loops forever is named, not left hanging.
+unless it is given, and say so: a test that loops forever is named, not left hanging. The
+interpreter takes simple steps at about ten million a second, fewer where they make or copy large
+values, so a test of 50,000,000 steps takes several seconds, and `mutate` runs it once per mutant.
 
 `anvil lsp` serves the Language Server Protocol on stdio. Each answer is the answer of a
 command, on the editor's unsaved text: diagnostics are `check` (published to the file each is
@@ -1435,7 +1440,9 @@ statement in it, or before a constant (tags compared only with each other), excu
 `allowed`), and is stale, which also fails, when none of those mutants survive. Before a statement,
 `allow mutants at 25 "reason"` excuses only the mutants starting at that column (as `mutate` reports
 a survivor, `file:line:column`), on any line of the statement, so the excuse is as wide as its
-reason; one naming a column no mutant starts at is stale and lists the columns that would do. A stale allow says
+reason; one naming a column no mutant starts at is stale and lists the columns that would do.
+A long reason of any `allow` goes on in strings on the lines after it, one level in, joined by a
+space: `allow mutants "a sentinel: callers ask only whether it is"` then `"below 0"`. A stale allow says
 how many of its mutants only usage killed (they change nothing but the steps taken, so its reason
 may still hold, kept true by a test's approved steps). Mutation testing is not part of `verify`: it runs every test once per mutant.
 The standard library's modules, which ship in the binary, are measured by their own tests.

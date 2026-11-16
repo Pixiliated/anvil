@@ -431,6 +431,14 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M66: What round twelve asked for (v0.67)
+- [x] `x = e else { }`: an assignment unwraps an Option or a Result as a `let` does
+- [x] `allow` reasons over several lines
+- [x] Parameters a function only reads are passed borrowed: no retain or release around a call,
+  so small readers are inlined in release builds
+- [x] E0110 says `anvil fmt` first; the spec says how fast the interpreter steps
+- [x] Left for next: tuples stay out (DECISIONS, M66)
+
 ## M65: Proving ground, twelfth round (v0.66)
 - [x] Fresh agents built a JSON formatter and a big-integer calculator, and gave round eleven's
   diff a context option, from the specification alone: 264/264, 94/94 and 372/372 hidden tests;
@@ -439,8 +447,8 @@ What the fastest programs in other languages do with bytes, written so an agent 
   said its steps; an assert added to a test failed `verify` as usage; `while true` with nothing
   after it was E0320; E0004 did not point at raw strings; no way to read one part of the spec;
   `golden add` could not write the default input; appending a slice made the slice first
-- [ ] Left for next: `x = e else { }`; tuples; `allow mutants` reasons over several lines; the
-  formatter's 2.2x Rust time (calls to small functions in release builds)
+- [x] Left for next: `x = e else { }`; tuples (they stay out); `allow mutants` reasons over
+  several lines; calls to small functions in release builds (all in v0.67)
 
 ## M64: What round eleven asked for (v0.65)
 - [x] Bytes as map keys

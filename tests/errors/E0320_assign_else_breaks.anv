@@ -1,0 +1,13 @@
+// expect: E0320
+// A `break` in an assignment's `else` leaves the `while true`: the end can be reached.
+fn last_found(xs: [Option[i64]]) -> i64 {
+    var i: i64 = 0;
+    var found: i64 = 0;
+    while true {
+        found = xs[i] else {
+            break;
+        };
+        i = i + found;
+    }
+}
+fn main() -> i64 { return last_found([Some(1), None]); }

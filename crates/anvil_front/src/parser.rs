@@ -621,11 +621,19 @@ impl Parser {
                 }
             }
         }
-        let (reason, reason_span) = match self.peek().clone() {
+        let (mut reason, first) = match self.peek().clone() {
             Tok::Str(s) => (s, self.bump().span),
             _ => return Err(self.unexpected("the reason in quotes: allow untested \"why\"")),
         };
-        Ok(AllowDecl { lint, at, reason, reason_span, span: start.to(reason_span) })
+        // A long reason goes on in strings on the next lines, joined by a space.
+        let mut pieces = vec![first];
+        while let Tok::Str(s) = self.peek().clone() {
+            pieces.push(self.bump().span);
+            reason.push(' ');
+            reason.push_str(&s);
+        }
+        let reason_span = first.to(*pieces.last().unwrap());
+        Ok(AllowDecl { lint, at, reason, reason_span, pieces, span: start.to(reason_span) })
     }
 
     /// `at` names a column of one statement: before a function or constant, an allow covers it all.
@@ -952,13 +960,16 @@ impl Parser {
                 let e = self.expr()?;
                 if self.eat(&Tok::Assign) {
                     let value = self.expr()?;
-                    if self.peek() == &Tok::Else {
-                        // `x = f() else { ... };`: only a declaration takes an `else`.
-                        return Err(Diagnostic::new("E0100", self.span(), "only `let` and `var` take an `else`")
-                            .note("bind a new name: let v: T = f() else { ... }; then assign it", None));
-                    }
+                    // `x = f() else { ... };`: the value of an Option or a Result, as a `let` takes it.
+                    let otherwise = if self.eat(&Tok::Else) {
+                        let binding =
+                            if self.peek() == &Tok::LBrace { None } else { Some(self.ident("a name or `{`")?) };
+                        Some(LetElse { binding, body: self.block()? })
+                    } else {
+                        None
+                    };
                     self.expect(Tok::Semi)?;
-                    StmtKind::Assign { target: e, value }
+                    StmtKind::Assign { target: e, value, otherwise }
                 } else {
                     self.expect(Tok::Semi)?;
                     StmtKind::Expr(e)

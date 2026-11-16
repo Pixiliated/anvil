@@ -860,6 +860,20 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M66 (v0.67)
+
+- **A parameter a function only reads is borrowed.** The caller keeps the value alive for the
+  call, so neither side counts a reference; one handed on (an argument, a `let`, a return, a
+  field of a new value) stays owned, so what takes it can still write it in place. A local is
+  passed borrowed only when no argument of the call moves, takes or changes anything; a function
+  value's thunk releases what it hands over borrowed. `byte_at(b, i)` lost its retain and release
+  and was inlined; programs whose time is inside their loops gain little.
+- **Tuples stay out.** A struct names what each value is, which is what an agent reading the code
+  later needs; the calculator's two small structs cost ten lines. `x = e else { }` and a struct
+  return cover the cases asked for.
+- **An assignment's `else` is lowered as a `let`'s**, into a match whose value arm assigns the
+  place, so both backends and every check see nothing new.
+
 ## M65 (v0.66)
 
 - **A test edited since approval is not compared as the program.** Its counts measure another

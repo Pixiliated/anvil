@@ -287,6 +287,8 @@ struct Backend {
     pending_workers: Vec<(ClFuncId, Ty, Ty)>,
     /// For a release build: what is written out as C instead of compiled here.
     c: Option<c::CProgram>,
+    /// For each function, which parameters it is handed borrowed (see `borrowed_params`).
+    borrowed: Vec<Vec<bool>>,
 }
 
 pub fn compile_object(program: &Program, asm: bool) -> Result<(Vec<u8>, String), String> {
@@ -332,6 +334,7 @@ fn compile(
         workers: HashMap::new(),
         pending_workers: Vec::new(),
         c: release.then(c::CProgram::default),
+        borrowed: borrowed_params(program),
     };
 
     for (name, params, rets) in RUNTIME {
@@ -424,18 +427,8 @@ fn compile(
         ctx.func.signature = be.value_signature(program, &program.funcs[fid]);
         ctx.func.name = UserFuncName::user(3, id.as_u32());
         {
-            let mut b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-            let entry = b.create_block();
-            b.append_block_params_for_function_params(entry);
-            b.switch_to_block(entry);
-            b.seal_block(entry);
-            // The closure (a static object) is not needed; the arguments pass through, owned.
-            let params = b.block_params(entry)[1..].to_vec();
-            let f = be.module.declare_func_in_func(be.funcs[fid], b.func);
-            let call = b.ins().call(f, &params);
-            let results = b.inst_results(call).to_vec();
-            b.ins().return_(&results);
-            b.finalize(be.module.isa().frontend_config());
+            let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+            Gen::new(&mut be, program, b, &[]).thunk_function(fid);
         }
         be.define(id, &mut ctx)
             .map_err(|e| format!("codegen of the value of `{}` failed: {e:?}", program.funcs[fid].name))?;
@@ -877,7 +870,13 @@ struct Gen<'a, 'b> {
     /// Length and storage of arrays that keep them for the whole of a loop being generated.
     /// Above 0 inside a part of an expression that may not run: a check there proves nothing later.
     branching: u32,
+    /// The parameters of the function being generated that it is handed borrowed: it neither
+    /// releases them at its end nor on a `Drop`.
+    borrowed_here: Vec<LocalId>,
 }
+
+/// A value a caller made for a call and lets go of after it: its layout and its values.
+type Owned = (Vec<Scalar>, Vec<Value>);
 
 fn args(vals: &[Value]) -> Vec<BlockArg> {
     vals.iter().map(|v| BlockArg::Value(*v)).collect()
@@ -925,7 +924,33 @@ impl<'a, 'b> Gen<'a, 'b> {
             local_names: locals.iter().map(|l| l.name.clone()).collect(),
             known: unique::Known::default(),
             branching: 0,
+            borrowed_here: Vec::new(),
         }
+    }
+
+    /// A declared function's value code: takes (closure, args) with the arguments owned, as every
+    /// function value does, and calls the function; what it hands over borrowed, it releases.
+    fn thunk_function(mut self, fid: FuncId) {
+        let entry = self.b.create_block();
+        self.b.append_block_params_for_function_params(entry);
+        self.b.switch_to_block(entry);
+        self.b.seal_block(entry);
+        // The closure (a static object) is not needed.
+        let params = self.b.block_params(entry)[1..].to_vec();
+        let f = &self.program.funcs[fid];
+        let callee = self.func_ref(fid);
+        let call = self.b.ins().call(callee, &params);
+        let results = self.b.inst_results(call).to_vec();
+        let mut at = 0;
+        for (k, p) in f.params.iter().enumerate() {
+            let lay = self.layout(&f.locals[*p].ty);
+            if self.be.borrowed[fid][k] {
+                self.release(&lay, &params[at..at + lay.len()]);
+            }
+            at += lay.len();
+        }
+        self.b.ins().return_(&results);
+        self.b.finalize(self.be.module.isa().frontend_config());
     }
 
     fn rt(&mut self, name: &'static str) -> FuncRef {
@@ -949,6 +974,41 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
         }
         vals.concat()
+    }
+
+    /// A direct call's arguments, as `call_args` evaluates them, and those it must release after
+    /// the call: each the callee borrows (see `borrowed_params`) that was not a local passed as it
+    /// is. A local is passed without a reference of its own only when no argument can change a
+    /// local or empty one, so nothing else in the call can let go of what it holds.
+    fn direct_args(&mut self, fid: FuncId, args: &[Expr]) -> (Vec<Value>, Vec<Owned>) {
+        let borrows = self.be.borrowed[fid].clone();
+        if !borrows.iter().any(|b| *b) {
+            return (self.call_args(args), Vec::new());
+        }
+        // A parameter this function borrows is its caller's to keep alive, whatever the call does,
+        // and a move of it hands nothing over.
+        let here = self.borrowed_here.clone();
+        let mine = |a: &Expr| matches!(a.kind, ExprKind::Local(l) | ExprKind::Move(l) if here.contains(&l));
+        let quiet = !args.iter().any(|a| mutates(a) || (hands_over(a) && !mine(a)));
+        let mut vals = vec![Vec::new(); args.len()];
+        let mut owned = Vec::new();
+        for last in [false, true] {
+            for (k, a) in args.iter().enumerate() {
+                if arg_comes_last(a) != last {
+                    continue;
+                }
+                vals[k] = if !borrows[k] {
+                    self.expr(a)
+                } else if mine(a) || quiet && matches!(a.kind, ExprKind::Local(_)) {
+                    self.borrow(a).0
+                } else {
+                    let v = self.expr(a);
+                    owned.push((self.layout(&a.ty), v.clone()));
+                    v
+                };
+            }
+        }
+        (vals.concat(), owned)
     }
 
     fn call_rt(&mut self, name: &'static str, vals: &[Value]) -> Option<Value> {
@@ -1091,6 +1151,10 @@ impl<'a, 'b> Gen<'a, 'b> {
 
     fn function(mut self, f: &Func) {
         self.function = f.name.clone();
+        if let Some(fid) = self.program.funcs.iter().position(|g| std::ptr::eq(g, f)) {
+            self.borrowed_here =
+                f.params.iter().zip(&self.be.borrowed[fid]).filter(|(_, b)| **b).map(|(p, _)| *p).collect();
+        }
         let entry = self.b.create_block();
         self.b.append_block_params_for_function_params(entry);
         self.b.switch_to_block(entry);
@@ -1165,9 +1229,10 @@ impl<'a, 'b> Gen<'a, 'b> {
             let fail = self.b.ins().icmp_imm_s(IntCC::Equal, ok, 0);
             self.panic_if(fail, &c.message);
         }
-        // `result` aliases the return values, which the caller now owns.
+        // `result` aliases the return values, which the caller now owns; a borrowed parameter
+        // is the caller's to release.
         for l in 0..self.vars.len() {
-            if Some(l) == f.result_local {
+            if Some(l) == f.result_local || self.borrowed_here.contains(&l) {
                 continue;
             }
             let vals = self.use_local(l);
@@ -1770,6 +1835,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             // Coverage and lines are measured in the interpreter.
             Stmt::Reached(_) | Stmt::Line(_) => {}
             // Left null, as a move leaves it: the function's exit releases every local.
+            Stmt::Drop(l) if self.borrowed_here.contains(l) => {}
             Stmt::Drop(l) => {
                 self.known.unique.retain(|(local, _)| local != l);
                 let vals = self.use_local(*l);
@@ -2144,6 +2210,8 @@ impl<'a, 'b> Gen<'a, 'b> {
     fn borrow(&mut self, e: &Expr) -> (Vec<Value>, bool) {
         match &e.kind {
             ExprKind::Local(l) => (self.use_local(*l), false),
+            // A borrowed parameter's last read takes nothing: the caller holds the reference.
+            ExprKind::Move(l) if self.borrowed_here.contains(l) => (self.use_local(*l), false),
             // The last read: the reference is taken from the local, which is left null.
             ExprKind::Move(l) => {
                 let vals = self.use_local(*l);
@@ -2274,10 +2342,14 @@ impl<'a, 'b> Gen<'a, 'b> {
                 vals
             }
             ExprKind::Call(fid, call_args, _) => {
-                let vals = self.call_args(call_args);
+                let (vals, owned) = self.direct_args(*fid, call_args);
                 let f = self.func_ref(*fid);
                 let call = self.b.ins().call(f, &vals);
-                self.b.inst_results(call).to_vec()
+                let results = self.b.inst_results(call).to_vec();
+                for (lay, vals) in owned {
+                    self.release(&lay, &vals);
+                }
+                results
             }
             ExprKind::FnRef(fid) => {
                 let code = self.be.thunk(self.program, *fid);
@@ -3781,4 +3853,167 @@ impl<'a, 'b> Gen<'a, 'b> {
 /// Whether `e` is a slice of text or bytes, which an append can copy from in place.
 fn text_slice(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Slice { base, .. } if matches!(base.ty, Ty::Str | Ty::Bytes))
+}
+
+/// Whether evaluating `e` hands a local or a place over: a move or a take, anywhere in it.
+fn hands_over(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Move(_) | ExprKind::Take { .. }) || children(e).into_iter().any(hands_over)
+}
+
+/// For each function, the parameters it can be handed borrowed: those holding references that it
+/// only reads, never taking a place of, changing in place, holding or assigning, and never handing
+/// over (`kept`) where the value is kept: an argument, a `let`, a return, a field of a new value.
+/// Its caller keeps the value alive for the call, and a small reader (`byte_at(b, i)`) loses a
+/// retain, a release and the branches around them; a parameter handed on stays owned, so what
+/// takes it can still write it in place. A function literal is called only as a value, and owns
+/// its parameters as every value does.
+fn borrowed_params(program: &Program) -> Vec<Vec<bool>> {
+    // Every candidate first; then, until nothing changes, those that hand themselves over where
+    // the receiving parameter is not borrowed. A parameter passed on to one that is borrowed
+    // stays borrowed, so `scan(b)` calling `byte_at(b, i)` passes `b` through with no count.
+    let mut borrowed: Vec<Vec<bool>> = program
+        .funcs
+        .iter()
+        .map(|f| {
+            f.params
+                .iter()
+                .map(|p| {
+                    f.external.is_none()
+                        && f.captures.is_none()
+                        && layout(program, &f.locals[*p].ty).iter().any(|s| s.heap)
+                })
+                .collect()
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for (fid, f) in program.funcs.iter().enumerate() {
+            for (k, p) in f.params.iter().enumerate() {
+                if !borrowed[fid][k] {
+                    continue;
+                }
+                let ok = only_read_stmts(program, &borrowed, &f.body, *p)
+                    && f.requires
+                        .iter()
+                        .chain(&f.ensures)
+                        .chain(&f.steps)
+                        .chain(&f.allocs)
+                        .all(|c| only_read(program, &borrowed, &c.expr, *p, false));
+                if !ok {
+                    borrowed[fid][k] = false;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return borrowed;
+        }
+    }
+}
+
+/// Whether `e` reads local `p` and nothing more; `kept` when `e`'s value is kept by what it is
+/// part of, so a move of `p` there would hand it over.
+fn only_read(program: &Program, borrowed: &[Vec<bool>], e: &Expr, p: LocalId, kept: bool) -> bool {
+    match &e.kind {
+        ExprKind::Move(l) if *l == p => return !kept,
+        ExprKind::Local(_) => return true,
+        _ if named_local(e) == Some(p) => return false,
+        _ => {}
+    }
+    let heap = || layout(program, &e.ty).iter().any(|s| s.heap);
+    let all = |es: &[Expr], kept: bool| es.iter().all(|x| only_read(program, borrowed, x, p, kept));
+    match &e.kind {
+        // An argument is kept unless the parameter it goes to is borrowed too.
+        ExprKind::Call(fid, es, _) => {
+            es.iter().zip(&borrowed[*fid]).all(|(x, b)| only_read(program, borrowed, x, p, !b))
+        }
+        ExprKind::StructLit(_, es)
+        | ExprKind::ArrayLit(es)
+        | ExprKind::Interp(es)
+        | ExprKind::Closure { captures: es, .. }
+        | ExprKind::Variant { fields: es, .. } => all(es, true),
+        ExprKind::CallValue(callee, es, _) => only_read(program, borrowed, callee, p, false) && all(es, true),
+        ExprKind::StrConcat(a, b, _) => {
+            only_read(program, borrowed, a, p, true) && only_read(program, borrowed, b, p, true)
+        }
+        ExprKind::Try { inner, .. } => only_read(program, borrowed, inner, p, true),
+        // What a field or an element holds is kept with it.
+        ExprKind::Field(base, _) => only_read(program, borrowed, base, p, kept && heap()),
+        ExprKind::Index { base, index, .. } => {
+            only_read(program, borrowed, base, p, kept && heap()) && only_read(program, borrowed, index, p, false)
+        }
+        ExprKind::Cond { cond, then, otherwise, .. } => {
+            only_read(program, borrowed, cond, p, false)
+                && only_read(program, borrowed, then, p, kept)
+                && only_read(program, borrowed, otherwise, p, kept)
+        }
+        // Pushed, set or made into a map: kept.
+        ExprKind::Push { .. } | ExprKind::MapSet { .. } | ExprKind::MapLit { .. } => {
+            children(e).into_iter().all(|c| only_read(program, borrowed, c, p, true))
+        }
+        _ => children(e).into_iter().all(|c| only_read(program, borrowed, c, p, false)),
+    }
+}
+
+fn only_read_stmts(program: &Program, borrowed: &[Vec<bool>], stmts: &[Stmt], p: LocalId) -> bool {
+    let read = |e: &Expr| only_read(program, borrowed, e, p, false);
+    let kept = |e: &Expr| only_read(program, borrowed, e, p, true);
+    let path_ok = |path: &[Step]| {
+        path.iter().all(|s| match s {
+            Step::Index { index, .. } => read(index),
+            Step::Field(_) => true,
+        })
+    };
+    let body = |b: &[Stmt]| only_read_stmts(program, borrowed, b, p);
+    stmts.iter().all(|s| match s {
+        Stmt::Let(l, e) => *l != p && kept(e),
+        Stmt::Assign(l, path, e, _) => *l != p && path_ok(path) && kept(e),
+        Stmt::Expr(e) => read(e),
+        Stmt::Return(e) => e.as_ref().is_none_or(kept),
+        Stmt::If(c, a, b) => read(c) && body(a) && body(b),
+        Stmt::While(c, b) => read(c) && body(b),
+        Stmt::For(l, a, b, inner) => *l != p && read(a) && read(b) && body(inner),
+        // The loop and the match hold what they go over only to read it.
+        Stmt::ForEach { var, held, iter, body: inner } => *var != p && *held != p && read(iter) && body(inner),
+        Stmt::Match { held, scrutinee, arms } => {
+            *held != p
+                && read(scrutinee)
+                && arms.iter().all(|a| a.bindings.iter().all(|(_, l)| *l != p) && body(&a.body))
+        }
+        Stmt::Break | Stmt::Continue | Stmt::Reached(_) | Stmt::Line(_) | Stmt::Drop(_) => true,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::borrowed_params;
+    use anvil_front::span::SourceFile;
+
+    /// Which of each named function's parameters are borrowed.
+    fn borrowed(src: &str) -> Vec<(String, Vec<bool>)> {
+        let p = anvil_front::compile(&SourceFile::new("t.anv", src.to_string())).unwrap_or_else(|d| panic!("{d:?}"));
+        let b = borrowed_params(&p);
+        p.funcs.iter().zip(b).filter(|(f, _)| !f.name.starts_with("std.")).map(|(f, b)| (f.name.clone(), b)).collect()
+    }
+
+    #[test]
+    fn readers_borrow_and_what_is_handed_on_is_owned() {
+        let src = "fn byte_at(b: bytes, i: i64) -> i64 {\n    if i < b.len() {\n        return b[i];\n    }\n    return -1;\n}\n\n\
+                   // Passes `b` on to a parameter that borrows: borrows too.\n\
+                   fn scan(b: bytes, from: i64) -> i64 {\n    var i: i64 = from;\n    while byte_at(b: b, i: i) == 32 {\n        i = i + 1;\n    }\n    return byte_at(b: b, i: i);\n}\n\n\
+                   // Hands `xs` on to be written: owned.\n\
+                   fn bumped(xs: [i64]) -> [i64] {\n    var c: [i64] = xs;\n    c[0] = 1;\n    return c;\n}\n\n\
+                   // Returns its parameter: owned.\n\
+                   fn same(s: str) -> str {\n    return s;\n}\n\n\
+                   // Passes it on to one that owns it: owned.\n\
+                   fn via(xs: [i64]) -> [i64] {\n    return bumped(xs);\n}\n\n\
+                   fn main() uses io {\n    print(scan(b: b\"  x\", from: 0) + via([1])[0] + same(\"a\").len());\n}\n";
+        let got = borrowed(src);
+        let of = |name: &str| got.iter().find(|(n, _)| n == name).unwrap().1.clone();
+        assert_eq!(of("byte_at"), [true, false], "an i64 is never borrowed: it holds no reference");
+        assert_eq!(of("scan"), [true, false]);
+        assert_eq!(of("bumped"), [false]);
+        assert_eq!(of("same"), [false]);
+        assert_eq!(of("via"), [false]);
+    }
 }

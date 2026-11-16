@@ -1,0 +1,83 @@
+// Parameters a function only reads are handed over borrowed: each way a call can pass one, which
+// the native goldens run with leaks counted, so a reference too many or too few fails.
+
+struct Line {
+    text: bytes,
+    tags: [str],
+}
+
+// Reads its bytes (the last read moves nothing out of a borrowed parameter).
+fn byte_at(b: bytes, i: i64) -> i64 {
+    if i < b.len() {
+        return b[i];
+    }
+    return -1;
+}
+
+// Reads a struct's fields and loops over one of them.
+fn tag_chars(l: Line) -> i64 {
+    var n: i64 = 0;
+    for t in l.tags {
+        n = n + t.len();
+    }
+    return n + l.text.len();
+}
+
+// Hands its parameter on: owned, so what takes it may change it in place.
+fn bumped(xs: [i64]) -> [i64] {
+    var c: [i64] = xs;
+    c[0] = c[0] + 1;
+    return c;
+}
+
+// Reads early, then makes values: what it reads is not let go of by it.
+fn long_after(words: [str], n: i64) -> i64 {
+    let first: i64 = words[0].len();
+    var made: [str] = [];
+    for i in 0..n {
+        made.push("w{i}");
+    }
+    return first + made.len();
+}
+
+// Calls itself with what it was handed.
+fn count_down(b: bytes, i: i64) -> i64 {
+    if i == 0 {
+        return byte_at(b: b, i: 0);
+    }
+    return count_down(b: b, i: i - 1) + 1;
+}
+
+fn both(xs: [i64], last: i64) -> i64 {
+    return xs.len() * 100 + last;
+}
+
+fn fresh(n: i64) -> bytes {
+    return "{n}{n}".to_bytes();
+}
+
+fn main() uses io {
+    let data: bytes = b"hello";
+    var total: i64 = 0;
+    for i in 0..7 {
+        total = total + byte_at(b: data, i: i);
+    }
+    print(total);
+    // A value made for the call: the caller lets go of it after.
+    print(byte_at(b: fresh(42), i: 3));
+    let line: Line = Line { text: b"abc", tags: ["x", "yz"] };
+    print(tag_chars(line));
+    print(tag_chars(Line { text: b"", tags: ["one"] }));
+    var xs: [i64] = [1, 2, 3];
+    let ys: [i64] = bumped(xs);
+    print("{xs[0]} {ys[0]}");
+    print(long_after(words: ["four", "x"], n: 3));
+    print(count_down(b: data, i: 4));
+    // Another argument changes the array: the first is not borrowed from under it.
+    print(both(xs: xs, last: xs.pop()));
+    print(xs.len());
+    // Through a function value: its thunk lets go of what it hands over borrowed.
+    let f: fn(bytes, i64) -> i64 = byte_at;
+    print(f(data, 1) + f(fresh(7), 0));
+    print(line.text.len());
+}

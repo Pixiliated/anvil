@@ -3,6 +3,17 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.67.0
+- What round twelve asked for and did not get in v0.66.
+- `place = value else { ... };`: an assignment unwraps an Option or a Result into a variable, a
+  field or an element, as `let ... else` does (E0100 before).
+- An `allow` reason goes on in strings on the lines after it, joined by a space.
+- Parameters a function only reads are passed borrowed: no reference counted around the call,
+  and small readers are inlined in release builds.
+- E0110 names `anvil fmt` in its first line; the spec says how many steps a second the
+  interpreter takes.
+- Tuples stay out (DECISIONS, M66).
+
 ## 0.66.0
 - Proving ground, round twelve: a JSON formatter (264/264 hidden tests), a big-integer
   calculator (94/94, 0.42x Rust's CPU time) and a context option for round eleven's diff

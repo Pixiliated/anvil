@@ -1824,7 +1824,6 @@ impl<'a> Checker<'a> {
             return None;
         };
         let def = self.enums[enum_id].clone();
-        let is_result = def.name.starts_with("Result[");
         let value_ty = def.variants[0].fields[0].1.clone();
         if value_ty != t && t != Ty::Error {
             let (holds, declared) = (self.show(&value_ty), self.show(&t));
@@ -1834,12 +1833,97 @@ impl<'a> Checker<'a> {
                 format!("this holds {holds}, but `{}` is declared {declared}", name.name),
             ));
         }
+        let (bindings, body) = self.else_arm(b, other, enum_id, "let");
+        let held = self.hidden(b, e.ty.clone());
+        let m = meta(name.span, Some(*kw_span), *mutable);
+        let id = self.declare_local(b, name, t, m);
+        let arms = vec![
+            Arm { variant: 0, also: Vec::new(), bindings: vec![(0, id)], body: Vec::new() },
+            Arm { variant: 1, also: Vec::new(), bindings, body },
+        ];
+        Some(Stmt::Match { held, scrutinee: e, arms })
+    }
+
+    /// `target = value else { ... };`: the value an Option or a Result holds assigned to the place,
+    /// or the `else`, which must leave as a `let ... else`'s does.
+    fn assign_else(
+        &mut self,
+        b: &mut Body,
+        s: &ast::Stmt,
+        target: &ast::Expr,
+        value: &ast::Expr,
+        other: &ast::LetElse,
+    ) -> Option<Stmt> {
+        let (local, path, ty) = self.place(b, target)?;
+        let e = self.expr(b, value);
+        let enum_id = match &e.ty {
+            Ty::Enum(id)
+                if self.enums[*id].name.starts_with("Option[") || self.enums[*id].name.starts_with("Result[") =>
+            {
+                *id
+            }
+            Ty::Error => return None,
+            other_ty => {
+                let shown = self.show(other_ty);
+                self.err(Diagnostic::new(
+                    "E0352",
+                    value.span,
+                    format!("`... = ... else` takes an Option or a Result, not {shown}"),
+                ));
+                return None;
+            }
+        };
+        let value_ty = self.enums[enum_id].variants[0].fields[0].1.clone();
+        if value_ty != ty && ty != Ty::Error {
+            let (holds, place) = (self.show(&value_ty), self.show(&ty));
+            self.err(Diagnostic::new(
+                "E0300",
+                value.span,
+                format!("this holds {holds}, but `{}` is {place}", self.text(target.span)),
+            ));
+        }
+        if path.iter().any(|st| matches!(st, Step::Index { .. })) {
+            self.note_alloc(b, target.span, "assigning to an array element");
+        }
+        let (bindings, body) = self.else_arm(b, other, enum_id, "assignment");
+        let held = self.hidden(b, e.ty.clone());
+        let got = self.hidden(b, value_ty.clone());
+        let read = Expr { kind: ExprKind::Local(got), ty: value_ty };
+        let assign = Stmt::Assign(local, path, read, self.site(s.span));
+        let arms = vec![
+            Arm { variant: 0, also: Vec::new(), bindings: vec![(0, got)], body: vec![assign] },
+            Arm { variant: 1, also: Vec::new(), bindings, body },
+        ];
+        Some(Stmt::Match { held, scrutinee: e, arms })
+    }
+
+    /// The `else` of a `let ... else` or an assignment's: what it binds (the error of a Result, when
+    /// named) and its body, which must leave.
+    fn else_arm(
+        &mut self,
+        b: &mut Body,
+        other: &ast::LetElse,
+        enum_id: usize,
+        what: &str,
+    ) -> (Vec<(usize, LocalId)>, Vec<Stmt>) {
+        let meta = |span| LocalMeta {
+            span,
+            kw_span: None,
+            mutable: false,
+            is_param: false,
+            is_loop_var: false,
+            used: false,
+            assigned: false,
+            rename_fix: None,
+        };
+        let def = self.enums[enum_id].clone();
+        let is_result = def.name.starts_with("Result[");
         b.scopes.push(HashMap::new());
         let mut bindings = Vec::new();
         if let Some(why) = &other.binding {
             if is_result {
                 let err_ty = def.variants[RESULT_ERR].fields[0].1.clone();
-                let m = meta(why.span, None, false);
+                let m = meta(why.span);
                 bindings.push((0, self.declare_local(b, why, err_ty, m)));
             } else {
                 self.err(Diagnostic::new("E0352", why.span, "an Option's None holds nothing to name"));
@@ -1854,20 +1938,16 @@ impl<'a> Checker<'a> {
             self.err(Diagnostic::new(
                 "E0352",
                 at,
-                "the `else` of a `let` must leave: return, break, continue, exit or panic",
+                format!(
+                    "the `else` of a{} {what} must leave: return, break, continue, exit or panic",
+                    if what == "assignment" { "n" } else { "" }
+                ),
             ));
         }
         let variant = if is_result { "Err" } else { "None" };
         let body = self.marked(b, at, BranchKind::LetElse(variant.to_string()), body);
         self.close_scope(b, end);
-        let held = self.hidden(b, e.ty.clone());
-        let m = meta(name.span, Some(*kw_span), *mutable);
-        let id = self.declare_local(b, name, t, m);
-        let arms = vec![
-            Arm { variant: 0, also: Vec::new(), bindings: vec![(0, id)], body: Vec::new() },
-            Arm { variant: 1, also: Vec::new(), bindings, body },
-        ];
-        Some(Stmt::Match { held, scrutinee: e, arms })
+        (bindings, body)
     }
 
     fn declare_local(&mut self, b: &mut Body, name: &ast::Ident, ty: Ty, meta: LocalMeta) -> LocalId {
@@ -2717,7 +2797,10 @@ impl<'a> Checker<'a> {
                 let id = self.declare_local(b, name, t, meta);
                 Stmt::Let(id, e)
             }
-            StmtKind::Assign { target, value } => {
+            StmtKind::Assign { target, value, otherwise: Some(other) } => {
+                return self.assign_else(b, s, target, value, other);
+            }
+            StmtKind::Assign { target, value, otherwise: None } => {
                 let (local, path, ty) = self.place(b, target)?;
                 if path.iter().any(|s| matches!(s, Step::Index { .. })) {
                     // The array is copied first if anything else shares it.
@@ -5532,7 +5615,9 @@ fn breaks_out(stmts: &[ast::Stmt]) -> bool {
                 })
         }
         StmtKind::Match { arms, .. } => arms.iter().any(|a| breaks_out(&a.body.stmts)),
-        StmtKind::Let { otherwise: Some(o), .. } => breaks_out(&o.body.stmts),
+        StmtKind::Let { otherwise: Some(o), .. } | StmtKind::Assign { otherwise: Some(o), .. } => {
+            breaks_out(&o.body.stmts)
+        }
         _ => false,
     })
 }

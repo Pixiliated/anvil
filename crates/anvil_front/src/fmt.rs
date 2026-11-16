@@ -48,8 +48,13 @@ pub fn check_layout(src: &SourceFile, file: &File) -> Option<Diagnostic> {
     let whole = Span::new(0, src.text.len());
     // What the line is laid out as, so the rule shows without reading the whole formatted file.
     let wanted = formatted[formatted.len().min(offset)..].lines().next().unwrap_or("").trim_end().to_string();
-    let mut d =
-        Diagnostic::new("E0110", span, format!("not in canonical layout; the first difference is on line {line}"));
+    // The fix comes first: a new file's first check meets this more than anything, and `anvil fmt`
+    // is all it needs (round twelve read the line to find that out).
+    let mut d = Diagnostic::new(
+        "E0110",
+        span,
+        format!("not in canonical layout: `anvil fmt` lays it out; the first difference is on line {line}"),
+    );
     let here = &src.text[offset..end];
     if src.text[offset..].split_inclusive('\n').next().is_some_and(|l| l.ends_with("\r\n")) {
         d = d.note("its lines end in CRLF; Anvil files end each line in LF alone", None);
@@ -334,8 +339,7 @@ impl Printer<'_> {
             }
             Item::Const(c) => {
                 for a in &c.allows {
-                    let line = format!("allow {} {}", a.lint.name, self.slice(a.reason_span));
-                    self.line(&line);
+                    self.allow(a);
                 }
                 let line = format!(
                     "{}const {}: {} = {};",
@@ -448,10 +452,23 @@ impl Printer<'_> {
         self.line("}");
     }
 
+    /// `allow LINT [at COL] "reason"`, each further piece of the reason on a line of its own,
+    /// one level in.
+    fn allow(&mut self, a: &AllowDecl) {
+        let at = a.at.as_ref().map(|(c, _)| format!(" at {c}")).unwrap_or_default();
+        let line = format!("allow {}{at} {}", a.lint.name, self.slice(a.pieces[0]));
+        self.line(&line);
+        self.depth += 1;
+        for p in &a.pieces[1..] {
+            let piece = self.slice(*p).to_string();
+            self.line(&piece);
+        }
+        self.depth -= 1;
+    }
+
     fn func(&mut self, f: &FnDecl) {
         for a in &f.allows {
-            let line = format!("allow {} {}", a.lint.name, self.slice(a.reason_span));
-            self.line(&line);
+            self.allow(a);
         }
         let external = match &f.external {
             Some(e) => match &e.source {
@@ -564,14 +581,20 @@ impl Printer<'_> {
 
     fn stmt(&mut self, s: &Stmt) {
         for a in &s.allows {
-            let at = a.at.as_ref().map(|(c, _)| format!(" at {c}")).unwrap_or_default();
-            let line = format!("allow {}{at} {}", a.lint.name, self.slice(a.reason_span));
-            self.line(&line);
+            self.allow(a);
         }
-        if let StmtKind::Let { mutable, name, ty, init, otherwise: Some(other), .. } = &s.kind {
-            let kw = if *mutable { "var" } else { "let" };
+        let with_else = match &s.kind {
+            StmtKind::Let { mutable, name, ty, init, otherwise: Some(other), .. } => {
+                let kw = if *mutable { "var" } else { "let" };
+                Some((format!("{kw} {}: {} = ", name.name, self.ty(ty)), init, other))
+            }
+            StmtKind::Assign { target, value, otherwise: Some(other) } => {
+                Some((format!("{} = ", self.expr(target)), value, other))
+            }
+            _ => None,
+        };
+        if let Some((lead, init, other)) = with_else {
             let why = other.binding.as_ref().map_or(String::new(), |w| format!(" {}", w.name));
-            let lead = format!("{kw} {}: {} = ", name.name, self.ty(ty));
             let value = self.expr(init);
             let head = format!("{lead}{value} else{why}");
             // Over WIDTH, a list value takes one element per line, as in any other statement.
@@ -649,7 +672,9 @@ impl Printer<'_> {
                 let kw = if *mutable { "var" } else { "let" };
                 format!("{kw} {}: {} = {};", name.name, self.ty(ty), self.expr(init))
             }
-            StmtKind::Assign { target, value } => format!("{} = {};", self.expr(target), self.expr(value)),
+            StmtKind::Assign { target, value, otherwise: None } => {
+                format!("{} = {};", self.expr(target), self.expr(value))
+            }
             StmtKind::Expr(e) => format!("{};", self.expr(e)),
             StmtKind::Return(None) => "return;".into(),
             StmtKind::Return(Some(e)) => format!("return {};", self.expr(e)),
@@ -668,7 +693,7 @@ impl Printer<'_> {
                 let kw = if *mutable { "var" } else { "let" };
                 (format!("{kw} {}: {} = ", name.name, self.ty(ty)), init)
             }
-            StmtKind::Assign { target, value } => (format!("{} = ", self.expr(target)), value),
+            StmtKind::Assign { target, value, otherwise: None } => (format!("{} = ", self.expr(target)), value),
             StmtKind::Return(Some(e)) => ("return ".to_string(), e),
             StmtKind::Expr(e) => (String::new(), e),
             _ => return None,

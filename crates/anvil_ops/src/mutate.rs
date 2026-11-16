@@ -133,9 +133,12 @@ impl Sites<'_> {
                     self.block(&other.body);
                 }
             }
-            StmtKind::Assign { target, value } => {
+            StmtKind::Assign { target, value, otherwise } => {
                 self.expr(target);
                 self.expr(value);
+                if let Some(other) = otherwise {
+                    self.block(&other.body);
+                }
             }
             // A panic marks what must not happen, which needs no test (as `unreached` says), so
             // nothing in it is changed: leaving it out would only make a survivor no test can kill.
@@ -467,6 +470,7 @@ fn dead_values(src: &SourceFile, file: &ast::File, program: &Program, name: &str
                     block(body, src, found, out)
                 }
                 StmtKind::Match { arms, .. } => arms.iter().for_each(|a| block(&a.body, src, found, out)),
+                StmtKind::Assign { otherwise: Some(o), .. } => block(&o.body, src, found, out),
                 _ => {}
             }
         }

@@ -927,6 +927,23 @@ test "the total of a list and its double" for all xs: [i64] {
 }
 
 #[test]
+fn an_allow_reason_goes_on_over_several_lines() {
+    // Round twelve: reasons of 180-230 columns, which the layout left on one line.
+    let p = hello_project("allow_lines");
+    let src = "allow untested \"kept for the next milestone, which reads it\"\n    \"from the record\"\n\
+               pub fn half(n: i64) -> i64 {\n    return n / 2;\n}\n";
+    p.write("src/half.anv", src);
+    assert!(p.anvil(&["fmt", "--check", "src/half.anv"]).status.success(), "the pieces' layout is canonical");
+    let v = p.json(&["outline", "src/half.anv"]);
+    let reason = v.to_string();
+    assert!(reason.contains("kept for the next milestone, which reads it from the record"), "{v}");
+    // A piece not indented is laid out under the first.
+    p.write("src/half.anv", &src.replace("\n    \"from", "\n\"from"));
+    assert!(p.anvil(&["fmt", "src/half.anv"]).status.success());
+    assert_eq!(std::fs::read_to_string(p.0.join("src/half.anv")).unwrap(), src);
+}
+
+#[test]
 fn spec_prints_a_section_or_the_lines_about_a_topic() {
     // Round twelve: the 1439-line spec could only be read in pieces through a file.
     let v = json_of(&anvil(&["spec", "moves", "--json"]));
@@ -3984,10 +4001,11 @@ fn small_messages_from_round_six() {
     p.write("src/join.anv", "pub fn both(a: [i64], b: [i64]) -> [i64] {\n    return a + b;\n}\n");
     let v = p.json(&["check", "src/join.anv"]);
     assert_eq!(v["ok"], true, "{v}");
-    // `else` on an assignment says to bind a name, not to add a `;`.
+    // `else` on an assignment takes the value as a `let` does (since v0.67; it said to bind a
+    // name before).
     p.write("src/assign.anv", "pub fn f(o: Option[i64]) -> i64 {\n    var x: i64 = 0;\n    x = o else {\n        return 0;\n    };\n    return x;\n}\n");
     let v = p.json(&["check", "src/assign.anv"]);
-    assert!(v["diagnostics"][0]["message"].as_str().unwrap().contains("only `let` and `var` take an `else`"), "{v}");
+    assert_eq!(v["ok"], true, "{v}");
     // An unused loop counter is renamed by `fix`; a popped value may be dropped.
     p.write(
         "src/count.anv",

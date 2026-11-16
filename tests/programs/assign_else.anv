@@ -1,0 +1,65 @@
+// `place = value else { ... };`: the value an Option or a Result holds, assigned to a variable,
+// a field or an element, or the `else`, which leaves as a `let ... else` does.
+
+struct Tally {
+    best: i64,
+    seen: [i64],
+}
+
+fn parse_digit(c: i64) -> Result[i64, str] {
+    if c >= '0' && c <= '9' {
+        return Ok(c - '0');
+    }
+    return Err("not a digit: {c}");
+}
+
+fn first_even(xs: [i64]) -> Option[i64] {
+    for x in xs {
+        if x % 2 == 0 {
+            return Some(x);
+        }
+    }
+    return None;
+}
+
+// The sum of the digits of `text`, or the error of the first byte that is not one.
+fn digit_sum(text: bytes) -> Result[i64, str] {
+    var total: i64 = 0;
+    var d: i64 = 0;
+    for i in 0..text.len() {
+        d = parse_digit(text[i]) else why {
+            return Err("at {i}: {why}");
+        };
+        total = total + d;
+    }
+    return Ok(total);
+}
+
+fn main() uses io {
+    print(digit_sum(b"1234") == Ok(10));
+    match digit_sum(b"12x4") {
+        Ok(n) => { print(n); }
+        Err(e) => { print(e); }
+    }
+    var t: Tally = Tally { best: -1, seen: [0, 0, 0] };
+    let rows: [[i64]] = [[1, 3], [5, 8, 2], [7], [4]];
+    var k: i64 = 0;
+    while k < rows.len() {
+        k = k + 1;
+        // A row with no even number is passed over.
+        t.best = first_even(rows[k - 1]) else {
+            continue;
+        };
+        t.seen[k % 3] = first_even(rows[k - 1]) else {
+            break;
+        };
+    }
+    print("{t.best} {t.seen[0]} {t.seen[1]} {t.seen[2]}");
+    var last: i64 = 0;
+    for row in rows {
+        last = first_even(row) else {
+            break;
+        };
+    }
+    print(last);
+}
