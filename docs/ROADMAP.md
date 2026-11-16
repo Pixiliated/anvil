@@ -431,6 +431,17 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M65: Proving ground, twelfth round (v0.66)
+- [x] Fresh agents built a JSON formatter and a big-integer calculator, and gave round eleven's
+  diff a context option, from the specification alone: 264/264, 94/94 and 372/372 hidden tests;
+  the calculator takes 0.42x Rust's time
+- [x] What they found: `profile --test` and `trace --test` crashed on a property test; no test
+  said its steps; an assert added to a test failed `verify` as usage; `while true` with nothing
+  after it was E0320; E0004 did not point at raw strings; no way to read one part of the spec;
+  `golden add` could not write the default input; appending a slice made the slice first
+- [ ] Left for next: `x = e else { }`; tuples; `allow mutants` reasons over several lines; the
+  formatter's 2.2x Rust time (calls to small functions in release builds)
+
 ## M64: What round eleven asked for (v0.65)
 - [x] Bytes as map keys
 - [x] `for i in (start..end).reversed()`

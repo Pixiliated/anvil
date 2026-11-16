@@ -3,6 +3,23 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.66.0
+- Proving ground, round twelve: a JSON formatter (264/264 hidden tests), a big-integer
+  calculator (94/94, 0.42x Rust's CPU time) and a context option for round eleven's diff
+  (372/372), each by a fresh agent from the specification alone.
+- `anvil profile --test` and `anvil trace --test` run a property test on its generated cases;
+  they crashed the interpreter on its inputs before.
+- `anvil test` gives each test's steps in `--json` and names the slowest when a test takes a
+  million steps or more.
+- Usage: more in a test whose own text was edited since approval is listed and passes; the
+  record keeps a hash of each test's text.
+- `while true` with no `break` of its own ends every path (no `panic` needed after it, E0320).
+- E0004 points at raw backtick strings for text full of braces.
+- `anvil spec TOPIC`: the sections whose heading holds it, or the lines that mention it.
+- `anvil golden add FILE` with no case writes the file's own golden input.
+- Appending a slice to text that grows in place copies it straight from its source, and text
+  room is found without a loop: the formatter takes 17% less time.
+
 ## 0.65.0
 - What round eleven asked for and did not get in v0.64.
 - Maps take `bytes` keys, in byte order, as `str` keys are: the diff agent hex-encoded every line

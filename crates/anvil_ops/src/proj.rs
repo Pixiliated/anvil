@@ -162,16 +162,19 @@ pub fn golden_check(root: &Path, file: Option<&str>, native: bool, release: bool
 
 /// `golden add FILE CASE -- ARGS`: writes the case's input, `<file>.<case>.in`, with its arguments
 /// and, from `stdin`, its standard input. It is checked and approved like any other golden.
-pub fn golden_add(root: &Path, file: &str, case: &str, args: &[String], stdin: Option<&str>) -> Report {
+/// Writes a golden case's input; with no case, the input of the file's own golden run.
+pub fn golden_add(root: &Path, file: &str, case: Option<&str>, args: &[String], stdin: Option<&str>) -> Report {
     let project = try_or_usage!(Project::discover(root));
     let rel = try_or_usage!(select(&project, root, Some(file))).remove(0);
-    if case.is_empty() || !case.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if let Some(case) =
+        case.filter(|c| c.is_empty() || !c.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    {
         return Report::usage(format!("a case is named with letters, digits, `-` and `_`, not `{case}`"));
     }
     if let Some(a) = args.iter().find(|a| a.contains('\n') || a.contains('\r')) {
         return Report::usage(format!("{a:?} has a line break, which an `arg:` line cannot hold"));
     }
-    let name = format!("{rel}.{case}");
+    let name = case.map_or(rel.clone(), |c| format!("{rel}.{c}"));
     let path = golden::input_path(&project, &name);
     let shown = path.strip_prefix(&project.root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
     if path.exists() {
@@ -407,6 +410,7 @@ fn verify_file(
             &results,
             (g.status, g.counts.as_ref(), &g.cases),
             &funcs.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+            &crate::usage::test_sources(&src),
         ),
     ) {
         Ok(u) => {

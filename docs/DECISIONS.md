@@ -860,6 +860,21 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M65 (v0.66)
+
+- **A test edited since approval is not compared as the program.** Its counts measure another
+  workload; the record keeps a hash of each test's text beside where its counts went, and more
+  in an edited test is listed and passes. Excusing growth only in the test's own body was too
+  loose (a loop bounded by a program's result grows there) and too strict (an added assert calls
+  the program). main's runs and the unedited tests still catch a costlier program.
+- **`while true` with no `break` of its own ends every path.** The checker already took `panic`
+  and `exit`; a loop that can only be left by `return` is the same. A body end the checker
+  proved unreachable now panics alike in both backends (only a mutant reaches it).
+- **Profile and trace run a property test on its cases**, as `test` and `usage` do, rather than
+  one run with no inputs, which had nothing to bind them to.
+- **An append copies a slice straight from its source**, checked as a slice is. Safe because the
+  append only grows text that is handed over, so a source sharing it holds a reference too.
+
 ## M64 (v0.65)
 
 - **The later read no longer stops the move, rather than a check that says it does.** The life

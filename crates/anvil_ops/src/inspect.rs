@@ -27,6 +27,8 @@ macro_rules! try_report {
 enum Ended {
     Exit(i32),
     Passed,
+    /// A property test passed on this many generated cases.
+    PassedCases(u64),
     Panic(String),
     Stopped(String),
 }
@@ -36,6 +38,7 @@ impl Ended {
         match self {
             Ended::Exit(code) => json!({ "exit": code }),
             Ended::Passed => json!({ "passed": true }),
+            Ended::PassedCases(n) => json!({ "passed": true, "cases": n }),
             Ended::Panic(m) => json!({ "panic": m }),
             Ended::Stopped(m) => json!({ "stopped": m }),
         }
@@ -45,6 +48,7 @@ impl Ended {
         match self {
             Ended::Exit(code) => format!("exit {code}"),
             Ended::Passed => "the test passed".into(),
+            Ended::PassedCases(n) => format!("the test passed on {n} generated cases, all counted here"),
             Ended::Panic(m) => format!("panic: {m}"),
             Ended::Stopped(m) => m.clone(),
         }
@@ -111,6 +115,19 @@ fn observe<T: Send + 'static>(
                 Outcome::Panicked(m) => Ended::Panic(m),
                 Outcome::OutOfSteps(n) => Ended::Stopped(anvil_interp::step_limit_message(n)),
             },
+            // A property test runs on its generated cases, as `test` runs it: its inputs have no
+            // value without them.
+            Some(i) if !program.tests[i].inputs.is_empty() => {
+                let cases = crate::testing::PROPERTY_CASES;
+                match anvil_interp::run_property(&program, i, cases, 0, max_steps, Some(&mut rec), host) {
+                    anvil_interp::Property::Passed { cases } => Ended::PassedCases(cases),
+                    anvil_interp::Property::Stopped(m) => Ended::Stopped(m),
+                    anvil_interp::Property::Unmade(m) => Ended::Panic(format!("an input could not be made: {m}")),
+                    anvil_interp::Property::Failed { case, message, .. } => {
+                        Ended::Panic(format!("{message} (case {case}, then shrunk)"))
+                    }
+                }
+            }
             Some(i) => match anvil_interp::run_test_recorded(&program, i, &mut sink, max_steps, Some(&mut rec), host) {
                 Ok(()) => Ended::Passed,
                 // run_test reports the step limit as its message; tell it apart from a panic.

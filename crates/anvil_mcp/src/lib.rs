@@ -114,6 +114,13 @@ pub struct RefsArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct SpecArgs {
+    /// A section's name or part of it (any case), or a word to find; leave it out for the whole spec.
+    pub topic: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ExplainArgs {
     /// An error code such as E0301, or a lint such as untested; leave it out to list them all.
     pub code: Option<String>,
@@ -307,8 +314,8 @@ pub struct GoldenCheckArgs {
 pub struct GoldenAddArgs {
     /// The project file the case runs.
     pub file: String,
-    /// The case's name: letters, digits, `-` and `_`.
-    pub case: String,
+    /// The case's name: letters, digits, `-` and `_`; leave it out for the file's own golden run.
+    pub case: Option<String>,
     /// main's command-line arguments in this case.
     pub args: Option<Vec<String>>,
     /// A file whose bytes are main's stdin in this case.
@@ -523,9 +530,10 @@ impl AnvilServer {
         self.op(move |_| anvil_ops::explain(a.code.as_deref())).await
     }
 
-    #[tool(description = "The whole Anvil language specification (Markdown).")]
-    async fn spec(&self, Parameters(_): Parameters<NoArgs>) -> Result<CallToolResult, ErrorData> {
-        self.op(|_| anvil_ops::spec()).await
+    #[tool(description = "The Anvil language specification (Markdown): all of it, or with `topic` the \
+        sections whose heading holds it (Tests, Moves, Projects), or else the lines that mention it.")]
+    async fn spec(&self, Parameters(a): Parameters<SpecArgs>) -> Result<CallToolResult, ErrorData> {
+        self.op(move |_| anvil_ops::spec(a.topic.as_deref())).await
     }
 
     #[tool(description = "The standard library (modules written in Anvil, imported as `import \
@@ -672,7 +680,7 @@ impl AnvilServer {
         file, its stdin. Then golden_check shows what the case prints and golden_approve approves it.")]
     async fn golden_add(&self, Parameters(a): Parameters<GoldenAddArgs>) -> Result<CallToolResult, ErrorData> {
         self.op(move |root| {
-            anvil_ops::golden_add(root, &a.file, &a.case, &a.args.unwrap_or_default(), a.stdin.as_deref())
+            anvil_ops::golden_add(root, &a.file, a.case.as_deref(), &a.args.unwrap_or_default(), a.stdin.as_deref())
         })
         .await
     }

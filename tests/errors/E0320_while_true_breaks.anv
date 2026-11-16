@@ -1,0 +1,15 @@
+// expect: E0320
+// A `while true` that a `break` can leave does not end every path; the break is inside an `if`.
+fn first_over(xs: [i64], limit: i64) -> i64 {
+    var i: i64 = 0;
+    while true {
+        if i == xs.len() {
+            break;
+        }
+        if xs[i] > limit {
+            return xs[i];
+        }
+        i = i + 1;
+    }
+}
+fn main() -> i64 { return first_over(xs: [1, 5], limit: 2); }

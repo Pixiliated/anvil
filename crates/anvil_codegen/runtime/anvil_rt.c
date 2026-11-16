@@ -430,9 +430,17 @@ static AnvStr *str_from(const char *p, int64_t len) {
 /* The room text of `len` bytes grows into: a power of two above it, at least 16; mirrors
  * ir::text_room. */
 static int64_t text_room(int64_t len) {
-    int64_t room = 16;
-    while (room < len + 1) room *= 2;
-    return room;
+    /* The smallest power of two at least len + 1, by spreading its top bit down: every append
+     * asks, and a loop from 16 took 21 rounds per append once text reached 25 MB. */
+    uint64_t need = (uint64_t)len;
+    if (need < 16) return 16;
+    need |= need >> 1;
+    need |= need >> 2;
+    need |= need >> 4;
+    need |= need >> 8;
+    need |= need >> 16;
+    need |= need >> 32;
+    return (int64_t)(need + 1);
 }
 
 /* `s = s + b` (both backends: ir::append_parts): takes the local's reference to `a` and the
@@ -1190,6 +1198,21 @@ AnvStr *anvil_str_slice(const AnvStr *s, int64_t from, int64_t to, const AnvStr 
     if (from < 0 || to > s->len || from > to) panic_slice("out of bounds for length", from, to, s->len, site);
     if (continues_char(s, from) || continues_char(s, to)) panic_slice("splits a character", from, to, -1, site);
     return str_from(s->bytes + from, to - from);
+}
+
+/* `out = out + s[from..to]` where the append may grow `out` in place (ir::concat_appends): the
+ * range checked as anvil_str_slice checks it, then appended with no slice made. Takes `a`'s
+ * reference; `s` is borrowed. While `a` is the only reference, `s` is another object. */
+AnvStr *anvil_str_append_slice(AnvStr *a, const AnvStr *s, int64_t from, int64_t to, const AnvStr *site) {
+    if (from < 0 || to > s->len || from > to) panic_slice("out of bounds for length", from, to, s->len, site);
+    if (continues_char(s, from) || continues_char(s, to)) panic_slice("splits a character", from, to, -1, site);
+    return append_bytes(a, s->bytes + from, to - from);
+}
+
+/* The same for bytes, which any offset splits. */
+AnvStr *anvil_bytes_append_slice(AnvStr *a, const AnvStr *b, int64_t from, int64_t to, const AnvStr *site) {
+    if (from < 0 || to > b->len || from > to) panic_slice("out of bounds for length", from, to, b->len, site);
+    return append_bytes(a, b->bytes + from, to - from);
 }
 
 /* ---- str search and split ---- */

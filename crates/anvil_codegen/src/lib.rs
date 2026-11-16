@@ -211,6 +211,8 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_bytes_hex", &[I], &[I]),
     ("anvil_bytes_to_array", &[I, I], &[I]),
     ("anvil_bytes_slice", &[I, I, I, I], &[I]),
+    ("anvil_bytes_append_slice", &[I, I, I, I, I], &[I]),
+    ("anvil_str_append_slice", &[I, I, I, I, I], &[I]),
     ("anvil_check_shift", &[I, I], &[I]),
     ("anvil_saturating_pow", &[I, I, I], &[I]),
     ("anvil_str_replace", &[I, I, I, I], &[I]),
@@ -1145,7 +1147,10 @@ impl<'a, 'b> Gen<'a, 'b> {
         if f.ret == Ty::Void {
             self.b.ins().jump(self.exit, &[]);
         } else {
-            // The checker proved every path returns; this point is unreachable.
+            // The checker proved every path returns, so only a mutant gets here: a panic that says
+            // so, as in the interpreter.
+            let m = self.str_obj(&anvil_front::ir::end_without_return(&f.name));
+            self.call_rt("anvil_panic", &[m]);
             self.b.ins().trap(TrapCode::user(2).unwrap());
         }
         self.b.switch_to_block(self.exit);
@@ -2533,6 +2538,12 @@ impl<'a, 'b> Gen<'a, 'b> {
                 }
                 vec![out]
             }
+            // `out + s[from..to]` appended in place: the range is copied onto the end with no
+            // slice of its own (jsonfmt in round twelve made one per string it wrote).
+            ExprKind::StrConcat(l, r, _) if concat_appends(e) && text_slice(r) => {
+                let a = self.expr(l)[0];
+                vec![self.append_slice(a, r)]
+            }
             // A value handed over (see ir::concat_appends): appended to in place when it is the
             // only reference with room; the append takes both references.
             ExprKind::StrConcat(l, r, _) if concat_appends(e) => {
@@ -3079,7 +3090,26 @@ impl<'a, 'b> Gen<'a, 'b> {
 
     /// Appends `piece` to `cur`, which the append takes: text and bytes as they are, a number as its
     /// digits, anything else as its text.
+    /// `cur + s[from..to]`, `cur` handed over and `s` text or bytes (`text_slice`): the range goes
+    /// onto the end of `cur` with no slice of its own made.
+    fn append_slice(&mut self, cur: Value, slice: &Expr) -> Value {
+        let ExprKind::Slice { base, from, to, site } = &slice.kind else { unreachable!("not a slice") };
+        let (vals, owned) = if mutates(from) || mutates(to) { (self.expr(base), true) } else { self.borrow(base) };
+        let f = self.expr(from)[0];
+        let t = self.expr(to)[0];
+        let s = self.str_obj(site);
+        let name = if base.ty == Ty::Str { "anvil_str_append_slice" } else { "anvil_bytes_append_slice" };
+        let out = self.call_rt(name, &[cur, vals[0], f, t, s]).unwrap();
+        if owned {
+            self.release_one(vals[0]);
+        }
+        out
+    }
+
     fn append_piece(&mut self, cur: Value, piece: &Expr) -> Value {
+        if text_slice(piece) {
+            return self.append_slice(cur, piece);
+        }
         if piece.ty == Ty::I64 {
             let v = self.expr(piece)[0];
             return self.call_rt("anvil_str_append_i64", &[cur, v]).unwrap();
@@ -3746,4 +3776,9 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
         }
     }
+}
+
+/// Whether `e` is a slice of text or bytes, which an append can copy from in place.
+fn text_slice(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Slice { base, .. } if matches!(base.ty, Ty::Str | Ty::Bytes))
 }

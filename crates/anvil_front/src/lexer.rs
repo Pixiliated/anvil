@@ -583,12 +583,9 @@ fn lex_string(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
             }
             Some(b'}') => {
                 let span = Span::new(*i, *i + 1);
-                return Err(Diagnostic::new("E0004", span, "a `}` in a string is written `}}`").fix1(
-                    FixKind::Mechanical,
-                    "double it",
-                    span,
-                    "}}",
-                ));
+                return Err(Diagnostic::new("E0004", span, "a `}` in a string is written `}}`")
+                    .note("or write the text as a raw string between backticks, which has no interpolation", None)
+                    .fix1(FixKind::Mechanical, "double it", span, "}}"));
             }
             Some(b'{') => {
                 let open = *i;
@@ -600,7 +597,11 @@ fn lex_string(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
                         "`{` in a string starts an interpolation that must close with `}` on the same line, \
                          with no braces inside",
                     )
-                    .note("write `{{` for a literal `{`", None);
+                    .note(
+                        "write `{{` for a literal `{`; text full of braces, such as JSON, reads better as a raw \
+                         string between backticks, which has no interpolation: `{\"a\": 1}`",
+                        None,
+                    );
                     // With no `}` on the line it cannot be an interpolation.
                     let line = text[open..].split('\n').next().unwrap_or("");
                     if line.contains('}') {

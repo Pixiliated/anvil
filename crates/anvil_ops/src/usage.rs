@@ -90,6 +90,7 @@ pub(crate) fn measured(
     tests: &[Ran],
     golden: (&str, Option<&Counts>, &[(String, Counts)]),
     names: &[String],
+    sources: &[(String, String)],
 ) -> Measured {
     let mut runs = Vec::new();
     let mut skipped = Vec::new();
@@ -116,12 +117,13 @@ pub(crate) fn measured(
     for t in tests {
         let run = format!("test \"{}\"", t.name);
         match &t.failure {
-            None => runs.push(Usage {
-                run,
-                counts: t.usage,
-                parts: parts_of(names, &t.parts, t.usage, TEST_BODY),
-                property: t.property,
-            }),
+            None => {
+                let mut parts = parts_of(names, &t.parts, t.usage, TEST_BODY);
+                if let Some((_, h)) = sources.iter().find(|(n, _)| *n == t.name) {
+                    parts.push((h.clone(), [0; 3]));
+                }
+                runs.push(Usage { run, counts: t.usage, parts, property: t.property })
+            }
             Some(_) => skipped.push((run, "it fails".into())),
         }
     }
@@ -146,10 +148,38 @@ pub(crate) struct Change {
 }
 
 impl Change {
-    /// Whether it must be looked at: anything but less.
+    /// Whether it must be looked at: anything but less, or a count of a test whose own text
+    /// changed since it was approved.
     pub fn regression(&self) -> bool {
-        self.kind != "less"
+        !matches!(self.kind, "less" | "test")
     }
+}
+
+/// The part that keeps a test's text, by its hash, beside where its counts went: a test edited
+/// since approval measures another workload, so its counts are not compared as the program's.
+const SOURCE_PART: &str = "the test's text, hashed: ";
+
+/// Each test of `src` by name, with the hash of its text (FNV-1a, so it is the same everywhere).
+pub(crate) fn test_sources(src: &anvil_front::span::SourceFile) -> Vec<(String, String)> {
+    let Ok(ast) = anvil_front::parse(src) else { return Vec::new() };
+    ast.items
+        .iter()
+        .filter_map(|i| match i {
+            anvil_front::ast::Item::Test(t) => {
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for b in src.slice(t.span).bytes() {
+                    h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+                }
+                Some((t.name.clone(), format!("{SOURCE_PART}{h:016x}")))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The hash part of a run's parts, if it has one.
+fn source_of(parts: &[(String, [u64; 3])]) -> Option<&str> {
+    parts.iter().find(|(p, _)| p.starts_with(SOURCE_PART)).map(|(p, _)| p.as_str())
 }
 
 fn changes(approved: &[Usage], now: &Measured, inputs: u64) -> Vec<Change> {
@@ -288,10 +318,31 @@ pub(crate) fn check(project: &Project, file: &str, measured: Measured) -> Result
         None if measured.runs.is_empty() => ("none", Vec::new()),
         None => ("missing", Vec::new()),
         Some(a) => {
-            let c = changes(&a, &measured, approved_inputs(project, file));
+            let mut c = changes(&a, &measured, approved_inputs(project, file));
+            // Where each change happened, from the parts the approved runs kept in the record.
+            let record = project
+                .root
+                .join(anvil_record::FILE)
+                .is_file()
+                .then(|| anvil_record::Record::open(&project.root).ok())
+                .flatten();
+            if let Some(r) = &record {
+                locate(file, &mut c, &measured, r);
+                // A test edited since approval: its counts moved with its own text.
+                for ch in c.iter_mut().filter(|ch| ch.kind == "more" && ch.run.starts_with("test ")) {
+                    let was = r.usage_parts(file, &ch.run).unwrap_or_default();
+                    let now = measured.runs.iter().find(|u| u.run == ch.run).map(|u| u.parts.as_slice());
+                    if let (Some(was), Some(now)) = (source_of(&was), now.and_then(source_of)) {
+                        if was != now {
+                            ch.kind = "test";
+                        }
+                    }
+                }
+            }
             let status = match (c.is_empty(), c.iter().any(Change::regression)) {
                 (true, _) => "ok",
-                (false, false) => "less",
+                (false, false) if c.iter().all(|ch| ch.kind == "less") => "less",
+                (false, false) => "test",
                 (false, true) => "differs",
             };
             (status, c)
@@ -389,7 +440,7 @@ pub(crate) fn measure(project: &Project, file: &str, max_steps: Option<u64>) -> 
     });
     let names: Vec<String> = program.funcs.iter().map(|f| f.name.clone()).collect();
     let g = golden::check_file(project, &src, program, false, false, max_steps);
-    Ok(measured(&tests, (g.status, g.counts.as_ref(), &g.cases), &names))
+    Ok(measured(&tests, (g.status, g.counts.as_ref(), &g.cases), &names, &test_sources(&src)))
 }
 
 fn files(root: &Path, file: Option<&str>) -> Result<(Project, Vec<String>), Report> {
@@ -412,6 +463,7 @@ fn show(c: &Checked, text: &mut String, all: bool) {
         let note = match ch.kind {
             "more" => " (more than approved)",
             "less" => " (less: approve it to keep the gain)",
+            "test" => " (more, but the test itself was edited since it was approved: approve it to keep it)",
             _ => "",
         };
         text.push_str(&format!("  {}{note}\n", ch.text));
@@ -460,15 +512,15 @@ pub(crate) fn keep_parts(project: &Project, c: &Checked) -> Result<(), String> {
     anvil_record::Record::open(&project.root).and_then(|mut r| r.set_usage_parts(&c.file, &parts))
 }
 
-/// Fills in where each change of `c` happened, from the parts its approved run kept in the record.
-fn locate(c: &mut Checked, record: &anvil_record::Record) {
-    for ch in &mut c.changes {
+/// Fills in where each change happened, from the parts its approved run kept in the record.
+fn locate(file: &str, changes: &mut [Change], measured: &Measured, record: &anvil_record::Record) {
+    for ch in changes {
         let Some(k) = ch.unit else { continue };
-        let Ok(was) = record.usage_parts(&c.file, &ch.run) else { continue };
+        let Ok(was) = record.usage_parts(file, &ch.run) else { continue };
         if was.is_empty() {
             continue;
         }
-        let Some(now) = c.measured.runs.iter().find(|u| u.run == ch.run) else { continue };
+        let Some(now) = measured.runs.iter().find(|u| u.run == ch.run) else { continue };
         let mut moved: Vec<(String, i64)> = Vec::new();
         for (part, n) in &now.parts {
             let before = was.iter().find(|(p, _)| p == part).map_or(0, |(_, w)| w[k]);
@@ -493,7 +545,7 @@ pub fn usage(root: &Path, file: Option<&str>, max_steps: Option<u64>) -> Report 
     };
     let mut results = Vec::new();
     let mut text = String::new();
-    // Where approved runs' counts went is read from the record, when there is one.
+    // Where approved runs' counts went is kept in the record, when there is one.
     let record = project
         .root
         .join(anvil_record::FILE)
@@ -501,13 +553,10 @@ pub fn usage(root: &Path, file: Option<&str>, max_steps: Option<u64>) -> Report 
         .then(|| anvil_record::Record::open(&project.root).ok())
         .flatten();
     for f in &files {
-        let mut c = match measure(&project, f, max_steps).and_then(|m| check(&project, f, m)) {
+        let c = match measure(&project, f, max_steps).and_then(|m| check(&project, f, m)) {
             Ok(c) => c,
             Err(e) => return Report::usage(e),
         };
-        if let Some(r) = &record {
-            locate(&mut c, r);
-        }
         if c.status == "ok" && record.is_some() {
             let _ = keep_parts(&project, &c);
         }

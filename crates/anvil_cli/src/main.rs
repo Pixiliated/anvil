@@ -149,7 +149,7 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
         }
         "lsp" => anvil_ops::lsp(&mut std::io::stdin().lock(), &mut std::io::stdout()),
         "explain" => anvil_ops::explain(pos(0)),
-        "spec" => anvil_ops::spec(),
+        "spec" => anvil_ops::spec(pos(0)),
         "docs" => anvil_ops::docs(root, text("out")),
         "std" => anvil_ops::std_modules(pos(0)),
         "trace" => anvil_ops::trace(root, file, text("test"), text("only"), count("limit")?, steps, &input(false)),
@@ -186,7 +186,7 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
         "usage approve" => anvil_ops::usage_approve(root, pos(0), steps),
         "golden check" => anvil_ops::golden_check(root, pos(0), native, p.options.contains_key("release"), steps),
         "golden approve" => anvil_ops::golden_approve(root, file, steps),
-        "golden add" => anvil_ops::golden_add(root, file, pos(1).unwrap(), &p.rest, text("stdin")),
+        "golden add" => anvil_ops::golden_add(root, file, pos(1), &p.rest, text("stdin")),
         "record query" => anvil_ops::record_query(root, pos(0), p.options.contains_key("open")),
         "record decide" => anvil_ops::record_decide(root, file, pos(1)),
         "record status" => anvil_ops::record_status(root, file, pos(1).unwrap()),

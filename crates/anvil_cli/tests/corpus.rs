@@ -896,6 +896,109 @@ fn profile_counts_calls_and_steps_per_function() {
 }
 
 #[test]
+fn profile_and_trace_run_a_property_test_on_its_cases() {
+    // Round twelve: run once with no inputs, `xs.len()` met an empty value and the interpreter
+    // crashed ("len of Void").
+    let p = hello_project("property_profile");
+    p.write(
+        "src/sum.anv",
+        r#"fn total(xs: [i64]) -> i64 {
+    var t: i64 = 0;
+    for x in xs {
+        t = t.wrapping_add(x);
+    }
+    return t;
+}
+
+test "the total of a list and its double" for all xs: [i64] {
+    assert(total(xs + xs) == total(xs).wrapping_mul(2));
+    assert(xs.len() >= 0);
+}
+"#,
+    );
+    let name = "the total of a list and its double";
+    let v = json_of(&p.anvil(&["profile", "src/sum.anv", "--test", name, "--json"]));
+    assert_eq!(v["end"], serde_json::json!({ "passed": true, "cases": 100 }), "{v}");
+    let total = v["functions"].as_array().unwrap().iter().find(|f| f["name"] == "total").unwrap().clone();
+    assert_eq!(total["calls"], 200, "two calls in each of the 100 cases: {v}");
+    let out = p.anvil(&["trace", "src/sum.anv", "--test", name, "--limit", "3"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("the test passed on 100 generated cases"), "{text}");
+}
+
+#[test]
+fn spec_prints_a_section_or_the_lines_about_a_topic() {
+    // Round twelve: the 1439-line spec could only be read in pieces through a file.
+    let v = json_of(&anvil(&["spec", "moves", "--json"]));
+    assert_eq!(v["sections"], serde_json::json!(["Moves"]), "{v}");
+    let text = v["spec"].as_str().unwrap();
+    assert!(text.starts_with("### Moves\n") && !text.contains("\n### Function values"), "{text}");
+    // A section holds its subsections, so one that matches too ("Building text" in "Text") is
+    // not printed twice.
+    let text = json_of(&anvil(&["spec", "text", "--json"]));
+    assert_eq!(text["sections"], serde_json::json!(["Text", "Text of values"]), "{text}");
+    assert_eq!(text["spec"].as_str().unwrap().matches("### Building text").count(), 1);
+    // No heading holds it: the lines that do, under their sections.
+    let found = json_of(&anvil(&["spec", "read_stdin", "--json"]));
+    let sections: Vec<&str> =
+        found["lines"].as_array().unwrap().iter().map(|l| l["section"].as_str().unwrap()).collect();
+    assert!(sections.contains(&"Built-in functions"), "{found}");
+    let none = anvil(&["spec", "zzqx"]);
+    assert_eq!(none.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&none.stderr).contains("its sections: Files and items, Modules"));
+}
+
+#[test]
+fn test_says_each_tests_steps_and_names_a_slow_one() {
+    // Round twelve: a property test took two minutes and nothing said which.
+    let p = hello_project("slow_test");
+    p.write(
+        "src/slow.anv",
+        "test \"quick\" {\n    assert(1 + 1 == 2);\n}\n\ntest \"slow\" {\n    var n: i64 = 0;\n    \
+         for i in 0..600000 {\n        n = n + i % 2;\n    }\n    assert(n == 300000);\n}\n",
+    );
+    let out = p.anvil(&["test", "src/slow.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("slowest: \"slow\", 1200003 of the 1200004 steps the tests took (99%)"), "{text}");
+    let v = json_of(&p.anvil(&["test", "src/slow.anv", "--json"]));
+    let steps: Vec<u64> = v["tests"].as_array().unwrap().iter().map(|t| t["steps"].as_u64().unwrap()).collect();
+    assert_eq!(steps, [1, 1200003], "{v}");
+    // Below a million steps in all, nothing is named.
+    let quiet = p.anvil(&["test", "src/maths.anv"]);
+    assert!(!String::from_utf8_lossy(&quiet.stdout).contains("slowest"));
+}
+
+#[test]
+fn usage_of_a_test_edited_since_approval_is_said_but_is_no_regression() {
+    // Round twelve: one assert added to a test failed verify as if the program were slower.
+    let p = hello_project("usage_test_edited");
+    let maths = |test_extra: &str, func_extra: &str| {
+        format!(
+            "fn twice(n: i64) -> i64 {{\n{func_extra}    return n * 2;\n}}\n\ntest \"twice\" {{\n    assert(twice(2) == 4);\n\
+             {test_extra}}}\n\ntest \"twice again\" {{\n    assert(twice(3) == 6);\n}}\n"
+        )
+    };
+    p.write("src/maths.anv", &maths("", ""));
+    assert!(p.anvil(&["usage", "approve", "src/maths.anv"]).status.success());
+    // The test grew by its own edit: said, not failed.
+    p.write("src/maths.anv", &maths("    assert(twice(5) == 10);\n", ""));
+    let out = p.anvil(&["usage", "src/maths.anv", "--json"]);
+    let v = json_of(&out);
+    assert!(out.status.success(), "{v}");
+    assert_eq!(v["files"][0]["status"], "test", "{v}");
+    assert_eq!(v["files"][0]["changes"][0]["kind"], "test", "{v}");
+    // The program costlier, the tests as approved: still a regression in every run.
+    p.write("src/maths.anv", &maths("", "    for _k in 0..2 {}\n"));
+    let out = p.anvil(&["usage", "src/maths.anv", "--json"]);
+    let v = json_of(&out);
+    assert!(!out.status.success(), "{v}");
+    assert_eq!(v["files"][0]["status"], "differs", "{v}");
+    let kinds: Vec<&str> =
+        v["files"][0]["changes"].as_array().unwrap().iter().map(|c| c["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["more", "more"], "{v}");
+}
+
+#[test]
 fn verify_reports_untested_functions_and_stale_allows() {
     let p = hello_project("untested");
     p.write(
@@ -4425,9 +4528,17 @@ fn golden_add_writes_a_case_and_compare_times_a_second_mode() {
     assert!(String::from_utf8_lossy(&again.stderr).contains("golden/src/hello.anv.two.in is already there"));
     let bad = p.anvil(&["golden", "add", "src/hello.anv", "a b", "--", "x"]);
     assert!(String::from_utf8_lossy(&bad.stderr).contains("a case is named with letters, digits"));
+    // No case: the input of the file's own golden run (round twelve wrote it by hand).
+    p.write("stdin.txt", "ignored\n");
+    let own = p.anvil(&["golden", "add", "src/hello.anv", "--stdin", "stdin.txt", "--", "one"]);
+    assert!(own.status.success(), "{}", String::from_utf8_lossy(&own.stderr));
+    let written = std::fs::read_to_string(p.0.join("golden/src/hello.anv.in")).unwrap();
+    assert_eq!(written, "arg: one\n---\nignored\n");
     assert!(p.anvil(&["golden", "approve", "src/hello.anv"]).status.success());
     let out = std::fs::read_to_string(p.0.join("golden/src/hello.anv.two.out")).unwrap();
     assert!(out.ends_with("2\n"), "{out}");
+    let own = std::fs::read_to_string(p.0.join("golden/src/hello.anv.out")).unwrap();
+    assert!(own.ends_with("1\n"), "{own}");
     // One program in two modes: a second `--` gives the second side its own arguments, and the
     // outputs, which differ, are not compared.
     let v = json_of(&p.anvil(&[

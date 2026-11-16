@@ -5497,10 +5497,12 @@ fn cmp_op(op: BinOp) -> CmpOp {
     }
 }
 
-/// Conservative "every path returns": a return, or an if/else whose branches all return.
+/// Conservative "every path returns": a return, or an if/else whose branches all return, or a
+/// `while true` that nothing breaks out of (it ends only by returning, or never).
 fn always_returns(stmts: &[ast::Stmt]) -> bool {
     stmts.iter().any(|s| match &s.kind {
         StmtKind::Return(_) => true,
+        StmtKind::While { cond: ast::Expr { kind: AK::Bool(true), .. }, body } => !breaks_out(&body.stmts),
         // `exit(code)` and `panic(message)` end the program, so nothing after them runs.
         StmtKind::Expr(ast::Expr { kind: AK::Call { callee, .. }, .. }) => {
             callee.name == "exit" || callee.name == "panic"
@@ -5513,6 +5515,24 @@ fn always_returns(stmts: &[ast::Stmt]) -> bool {
                     Else::If(st) => always_returns(std::slice::from_ref(st)),
                 }
         }
+        _ => false,
+    })
+}
+
+/// Whether a `break` in `stmts` leaves the loop they are the body of: one in a nested loop leaves
+/// that loop instead.
+fn breaks_out(stmts: &[ast::Stmt]) -> bool {
+    stmts.iter().any(|s| match &s.kind {
+        StmtKind::Break => true,
+        StmtKind::If { then, else_, .. } => {
+            breaks_out(&then.stmts)
+                || else_.as_deref().is_some_and(|e| match e {
+                    Else::Block(b) => breaks_out(&b.stmts),
+                    Else::If(st) => breaks_out(std::slice::from_ref(st)),
+                })
+        }
+        StmtKind::Match { arms, .. } => arms.iter().any(|a| breaks_out(&a.body.stmts)),
+        StmtKind::Let { otherwise: Some(o), .. } => breaks_out(&o.body.stmts),
         _ => false,
     })
 }

@@ -11,6 +11,9 @@ use std::path::Path;
 /// Cases per property test unless `cases` says otherwise.
 pub const PROPERTY_CASES: u64 = 100;
 
+/// A test taking this many steps or more is named after the summary, with its share of all.
+pub const SLOW_TEST_STEPS: u64 = 1_000_000;
+
 /// Steps a test runs (each case of a property test) unless `--max-steps` says otherwise: a test that
 /// loops forever is stopped and named, not left to hang `test` or `verify` with nothing said. The
 /// same limit as every run over MCP.
@@ -47,6 +50,8 @@ pub(crate) struct Ran {
     pub usage: [u64; 3],
     /// Of those, each function's own (callees excluded), by FuncId, where any.
     pub parts: Vec<(usize, [u64; 3])>,
+    /// Steps the interpreter took for it, every case, sample fn and shrink included.
+    pub steps: u64,
 }
 
 /// Runs every test of `program` in the interpreter: plain tests once, property tests on `cases`
@@ -101,7 +106,9 @@ pub(crate) fn run_one(
             shrinks: 0,
             usage: [0; 3],
             parts: Vec::new(),
+            steps: 0,
         };
+        let steps_before = anvil_interp::steps_taken_here();
         let before = rec.as_ref().map_or([0; 3], |r| r.totals);
         let own = |r: &anvil_interp::Recorder| -> Vec<[u64; 3]> {
             r.funcs.iter().map(|f| [f.self_steps, f.self_bytes, f.self_copied]).collect()
@@ -142,6 +149,7 @@ pub(crate) fn run_one(
                 }
             }
         }
+        ran.steps = anvil_interp::steps_taken_here() - steps_before;
         if let Some(r) = &rec {
             ran.usage = std::array::from_fn(|k| r.totals[k] - before[k]);
             for (id, (now, was)) in own(r).iter().zip(&funcs_before).enumerate() {
@@ -337,7 +345,7 @@ pub fn test(
     let mut failed = 0;
     for (i, r) in ran.iter().enumerate() {
         let problem = disagree[i].clone().or_else(|| r.failure.clone());
-        let mut v = json!({ "name": r.name, "ok": problem.is_none(), "property": r.property });
+        let mut v = json!({ "name": r.name, "ok": problem.is_none(), "property": r.property, "steps": r.steps });
         if r.property {
             v["cases"] = json!(cases);
         }
@@ -380,6 +388,16 @@ pub fn test(
     }
     text.push_str(&summary);
     text.push('\n');
+    // A slow test is worth naming: nothing else in the output says where the time went.
+    let all: u64 = ran.iter().map(|r| r.steps).sum();
+    if let Some(slow) = ran.iter().filter(|r| r.steps >= SLOW_TEST_STEPS).max_by_key(|r| r.steps) {
+        text.push_str(&format!(
+            "slowest: \"{}\", {} of the {all} steps the tests took ({}%)\n",
+            slow.name,
+            slow.steps,
+            slow.steps * 100 / all.max(1)
+        ));
+    }
     let json = json!({
         "ok": failed == 0, "passed": passed, "failed": failed, "native": native, "cases": cases, "seed": seed,
         "tests": tests,

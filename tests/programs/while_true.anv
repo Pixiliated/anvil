@@ -1,0 +1,47 @@
+// A `while true` loop that nothing breaks out of ends only by returning, so a function needs
+// nothing after it. A `break` of a loop inside it leaves that loop, not this one.
+
+// The index of the first byte of `text` at or after `from` that is `c`, or -1.
+fn find(text: bytes, from: i64, c: i64) -> i64 {
+    var i: i64 = from;
+    while true {
+        if i >= text.len() {
+            return -1;
+        }
+        if text[i] == c {
+            return i;
+        }
+        i = i + 1;
+    }
+}
+
+// The first n at least `start` whose digits add up to `sum`; the inner loop's break is its own.
+fn digits_to(start: i64, sum: i64) -> i64 {
+    var n: i64 = start;
+    while true {
+        var left: i64 = n;
+        var total: i64 = 0;
+        while true {
+            if left == 0 {
+                break;
+            }
+            total = total + left % 10;
+            left = left / 10;
+        }
+        for _k in 0..3 {
+            break;
+        }
+        if total == sum {
+            return n;
+        }
+        n = n + 1;
+    }
+}
+
+fn main() uses io {
+    let text: bytes = b"a,b,,c";
+    print(find(text: text, from: 0, c: ','));
+    print(find(text: text, from: 2, c: ','));
+    print(find(text: text, from: 5, c: ','));
+    print(digits_to(start: 100, sum: 10));
+}

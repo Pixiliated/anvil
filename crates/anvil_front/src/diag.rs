@@ -249,7 +249,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
             "Invalid assignment target. Only variables, their fields and array elements (p.x, xs[i].y) \
                     can be assigned."
         }
-        "E0320" => "Missing return. A function with a return type must end every path with return.",
+        "E0320" => "Missing return. A function with a return type must end every path with return, panic or exit; a `while true` loop with no break of its own ends only by returning, so nothing is needed after it.",
         "E0321" => "Return value mismatch: a return value in a function without a return type, or the reverse.",
         "E0322" => "`result` is only valid inside ensures clauses, where it names the return value.",
         "E0323" => "Unreachable code. Nothing may follow return, break or continue in the same block.",

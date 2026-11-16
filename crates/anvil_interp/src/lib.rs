@@ -320,6 +320,23 @@ fn walk<'f>(e: &Expr, frame: &'f [Value], indices: &[i64]) -> (&'f Value, usize)
     }
 }
 
+thread_local! {
+    /// Steps every interpreter on this thread has taken, added as each is dropped.
+    static TAKEN_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Steps all interpreters on this thread have taken so far. The difference around a test is
+/// what the test cost, its inputs' sample fns and any shrinking included.
+pub fn steps_taken_here() -> u64 {
+    TAKEN_HERE.with(|t| t.get())
+}
+
+impl Drop for Interp<'_, '_> {
+    fn drop(&mut self) {
+        TAKEN_HERE.with(|t| t.set(t.get() + self.taken));
+    }
+}
+
 pub struct Interp<'p, 'h> {
     program: &'p Program,
     out: &'p mut dyn Write,
@@ -1770,6 +1787,9 @@ impl<'p, 'h> Interp<'p, 'h> {
         }
         let ret = match self.block(&f.body, &mut frame) {
             Ok(Flow::Return) => std::mem::replace(&mut self.returned, Value::Void),
+            // The checker proved this cannot happen (a `while true` with no `break` never ends),
+            // unless a mutant changed the program: then it is a panic, as natively.
+            Ok(_) if f.ret != Ty::Void => return panic(anvil_front::ir::end_without_return(&f.name)),
             Ok(_) => Value::Void,
             Err(u) => match *u {
                 Unwind::Return(v) => v,

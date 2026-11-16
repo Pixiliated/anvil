@@ -487,6 +487,25 @@ call(...);  array.push(x);
 
 Conditions must be `bool`. Nothing may follow `return`, `break` or `continue` in a block.
 
+A function that returns a value must end every path with `return`, `panic` or `exit` (E0320). A
+`while true { }` with no `break` of its own (one in a loop inside it leaves that loop) ends only
+by returning, so nothing is needed after it:
+
+```
+fn find(text: bytes, c: i64) -> i64 {
+    var i: i64 = 0;
+    while true {
+        if i == text.len() {
+            return -1;
+        }
+        if text[i] == c {
+            return i;
+        }
+        i = i + 1;
+    }
+}
+```
+
 `for x in array` runs over the array as it was when the loop started; changing the array
 inside the loop does not change which elements the loop visits. `(start..end).reversed()` visits
 the numbers `start..end` would, last first, with no array made; a release build does not clear
@@ -612,7 +631,9 @@ Text **handed over** appends the same way: `a + b` where `a` is a variable, fiel
 for the last time (see Moves), what a call returned, or itself such an append, adds `b` to `a`'s
 text. So `return s + "!"` in a function handed `s`, `p.name = p.name + x`, `f(s) + x` and
 `s + a + b` on a moved `s` grow the text in place too. Only text made by an append has room; the first append to other
-text copies it into room of its own.
+text copies it into room of its own. A slice appended this way (`out = out + line[from..to]`) is
+copied onto the end straight from what it slices, with no text of its own made between, and is
+checked as a slice is.
 
 ## Bytes
 
@@ -890,7 +911,7 @@ target's bounds are checked.
 | `random_f64()` | uniform `f64` in [0, 1); needs `uses random` |
 | `random_seed(n)` | restarts the random sequence from seed `n`; needs `uses random` |
 | `args()` | `[str]`: the program's command-line arguments, without its own name; needs `uses io` |
-| `read_line()` | `Option[str]`: the next line of standard input without its `\n` or `\r\n`, `None` at the end; panics on text that is not UTF-8; needs `uses io` |
+| `read_line()` | `Option[str]`: the next line of standard input without its `\n` or `\r\n`, `None` at the end; panics on text that is not UTF-8; needs `uses io`. For input that must be read byte for byte (a CR kept, any byte allowed), split `read_stdin()` yourself |
 | `read_stdin()` | `bytes`: all that is left of standard input; needs `uses io` |
 | `read_file(path)` | `Result[str, FileError]`: the whole file; needs `uses fs` |
 | `write_file(path: p, text: t)` | `Result[i64, FileError]`: replaces the file's contents with `t`, creating it, `Ok` of the bytes written; needs `uses fs` |
@@ -959,7 +980,11 @@ seeded (see Effects) and nothing else comes from the environment.
 ## Tests
 
 `test "name" { ... }` blocks run with `anvil test file.anv`. A test passes if it finishes and
-fails if it panics (`assert`, a contract, overflow, a bad index). Tests may declare effects, after the name: `test "reads a file" uses fs { }`; each
+fails if it panics (`assert`, a contract, overflow, a bad index). `--json` gives each test's
+steps (every case of a property test, its sample fns and any shrinking included), and when a
+test takes a million steps or more the text names the slowest and its share of all.
+`anvil profile file.anv --test NAME` (and `trace`) runs a property test on its cases as `test`
+does, and counts all of them. Tests may declare effects, after the name: `test "reads a file" uses fs { }`; each
 starts with the random sequence at seed 0, the virtual clock at 0, no arguments, an empty stdin
 and no files written (see Input and files).
 
@@ -1086,7 +1111,9 @@ anvil refs    file.anv NAME            declaration and uses of NAME (fn, type, u
 anvil complete file.anv LINE COL       what can be written at a position
 anvil lsp                              a language server on stdio for editors
 anvil explain [CODE]                   long explanation of an error code or a lint
-anvil spec                             print this document
+anvil spec    [TOPIC]                  print this document; with a topic, the sections
+                                       whose heading holds it (`spec moves`), or else the
+                                       lines that mention it, under their sections
 anvil std     [MODULE]                 the standard library's modules and pub items, or
                                        one module's source
 anvil docs    [--out DIR]              write a static site (default out/docs): this
@@ -1162,8 +1189,9 @@ anvil list                                  files: functions, tests, main, golde
 anvil golden check [FILE] [--native] [--release]
                                             compare output with approved goldens
 anvil golden approve FILE                   approve a program's current output
-anvil golden add FILE CASE [--stdin F] [-- ARGS]
+anvil golden add FILE [CASE] [--stdin F] [-- ARGS]
                                             write a case's input: its arguments and stdin
+                                            (no CASE: the file's own golden run's)
 anvil api [FILE]                            public APIs against their approved ones
 anvil api approve FILE                      approve a file's current public API
 anvil usage [FILE]                          each run's steps, bytes and copies against the
@@ -1197,7 +1225,8 @@ program that reads arguments, the environment or stdin is given them by `golden/
 (the file's path from the project root, so `golden/src/main.anv.in` for `src/main.anv`; `verify` and
 `golden approve` report a file there that belongs to no program, and where it should be),
 written by hand, or by `anvil golden add FILE CASE -- ARGS` (`--stdin F` gives the bytes of F as
-its stdin; an input already there is never written over): a line `arg: VALUE` per argument and
+its stdin; with no CASE it writes the file's own `golden/<file>.in`; an input already there is
+never written over): a line `arg: VALUE` per argument and
 `env: NAME=value` per variable, then
 `---`, then the stdin byte for byte (with no stdin, the `---` line may be left out). Without one,
 it runs with none of them. A program can
@@ -1241,7 +1270,9 @@ steps it takes, the bytes it allocates and the bytes it copies, as the interpret
 (see Memory and Moves). The counts are the same on every machine, so a difference is a change to
 the program or to the compiler. `anvil usage` lists each file's runs against the approved ones:
 **more** of anything, a run not approved yet, or an approved run that no longer runs fails, and
-`verify` reports it (several of one file as one finding, with how many and the biggest change); **less** is listed but passes, to be approved so the gain is kept. A
+`verify` reports it, except more in a test whose own text was edited since it was approved: that
+measures another workload, so it is listed (`the test itself was edited`) and passes, to be
+approved; main's runs and the tests not edited still catch the program getting costlier (several of one file as one finding, with how many and the biggest change); **less** is listed but passes, to be approved so the gain is kept. A
 failing test, or a main whose golden does not match, is not measured (it is a finding of its
 own). `anvil usage approve FILE` stores the current numbers after the changes have been read;
 without a file it does so for every file whose usage changed, skipping those that cannot be

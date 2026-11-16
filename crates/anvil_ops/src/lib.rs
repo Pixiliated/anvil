@@ -145,7 +145,12 @@ pub const COMMANDS: &[Command] = &[
         options: &[],
         summary: "explain an error code (no code: list all)",
     },
-    Command { name: "spec", positionals: &[], options: &[], summary: "the language specification" },
+    Command {
+        name: "spec",
+        positionals: &["topic?"],
+        options: &[],
+        summary: "the language specification; with a topic, the sections whose heading holds it, or else the lines that mention it",
+    },
     Command {
         name: "std",
         positionals: &["module?"],
@@ -275,9 +280,9 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "golden add",
-        positionals: &["file", "case", "args*"],
+        positionals: &["file", "case?", "args*"],
         options: &[("stdin", "FILE", "the case's standard input, the bytes of this file")],
-        summary: "write a golden case's input: the program's arguments after `--` (and --stdin); then check it and approve it",
+        summary: "write a golden case's input (no case: the file's own golden run's): the program's arguments after `--` (and --stdin); then check it and approve it",
     },
     Command {
         name: "golden approve",
@@ -970,6 +975,87 @@ pub fn explain(code: Option<&str>) -> Report {
     }
 }
 
-pub fn spec() -> Report {
-    Report::ok(json!({ "spec": SPEC }), SPEC.to_string())
+/// The spec's sections: (level, title, start, end) by byte, a section running to the next
+/// heading of its level or above.
+fn spec_sections(spec: &str) -> Vec<(usize, &str, usize, usize)> {
+    let mut heads: Vec<(usize, &str, usize)> = Vec::new();
+    let mut at = 0;
+    let mut fenced = false;
+    for line in spec.split_inclusive('\n') {
+        if line.starts_with("```") {
+            fenced = !fenced;
+        }
+        let level = line.bytes().take_while(|b| *b == b'#').count();
+        if !fenced && (2..=3).contains(&level) && line.as_bytes().get(level) == Some(&b' ') {
+            heads.push((level, line[level + 1..].trim(), at));
+        }
+        at += line.len();
+    }
+    heads
+        .iter()
+        .enumerate()
+        .map(|(i, (level, title, start))| {
+            let end = heads[i + 1..].iter().find(|(l, ..)| l <= level).map_or(spec.len(), |(.., s)| *s);
+            (*level, *title, *start, end)
+        })
+        .collect()
+}
+
+/// Lines of the spec shown when a topic names no section.
+const SPEC_LINES: usize = 40;
+
+/// The whole spec, or with `topic` the sections whose heading holds it (any case); when none
+/// does, the lines that mention it, under their sections.
+pub fn spec(topic: Option<&str>) -> Report {
+    let Some(topic) = topic.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Report::ok(json!({ "spec": SPEC }), SPEC.to_string());
+    };
+    let want = topic.to_lowercase();
+    let sections = spec_sections(SPEC);
+    let hits: Vec<&(usize, &str, usize, usize)> =
+        sections.iter().filter(|s| s.1.to_lowercase().contains(&want)).collect();
+    // A section and one inside it may both match: the outer one already holds the inner.
+    let outer: Vec<&&(usize, &str, usize, usize)> =
+        hits.iter().filter(|h| !hits.iter().any(|o| o.2 < h.2 && h.3 <= o.3)).collect();
+    if !outer.is_empty() {
+        let text: String = outer.iter().map(|s| &SPEC[s.2..s.3]).collect::<Vec<_>>().join("\n");
+        let titles: Vec<&str> = outer.iter().map(|s| s.1).collect();
+        return Report::ok(json!({ "spec": text, "sections": titles }), text);
+    }
+    let mut lines: Vec<(&str, usize, &str)> = Vec::new();
+    let mut at = 0;
+    for (n, line) in SPEC.split_inclusive('\n').enumerate() {
+        if line.to_lowercase().contains(&want) {
+            // The innermost section around the line: the last of those that hold it.
+            let under = sections.iter().rfind(|s| s.2 <= at && at < s.3).map_or("(before the first section)", |s| s.1);
+            lines.push((under, n + 1, line.trim_end()));
+        }
+        at += line.len();
+    }
+    if lines.is_empty() {
+        let titles: Vec<&str> = sections.iter().map(|s| s.1).collect();
+        return Report::usage(format!(
+            "the spec has no section or line about `{topic}`; its sections: {}",
+            titles.join(", ")
+        ));
+    }
+    let mut text = format!(
+        "no section of the spec is called `{topic}`; {} line(s) mention it (`anvil spec SECTION` prints one):\n",
+        lines.len()
+    );
+    let mut last = "";
+    for (under, n, line) in lines.iter().take(SPEC_LINES) {
+        if *under != last {
+            text.push_str(&format!("{under}\n"));
+            last = under;
+        }
+        let shown: String = line.chars().take(160).collect();
+        text.push_str(&format!("{n:>6}: {shown}\n"));
+    }
+    if lines.len() > SPEC_LINES {
+        text.push_str(&format!("... {} more in --json\n", lines.len() - SPEC_LINES));
+    }
+    let found: Vec<Value> =
+        lines.iter().map(|(under, n, line)| json!({ "section": under, "line": n, "text": line })).collect();
+    Report::ok(json!({ "topic": topic, "lines": found }), text)
 }

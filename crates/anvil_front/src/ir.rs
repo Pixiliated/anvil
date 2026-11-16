@@ -216,6 +216,13 @@ pub struct Func {
     pub captures: Option<usize>,
 }
 
+/// The panic of a function that reaches the end of its body without returning its value. The
+/// checker proves no program can (a `while true` with no `break` never ends), so only a mutant
+/// makes it happen; both backends say it alike.
+pub fn end_without_return(func: &str) -> String {
+    format!("`{func}` reached the end of its body without a return")
+}
+
 #[derive(Clone, Debug)]
 pub struct Test {
     pub name: String,

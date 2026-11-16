@@ -1,0 +1,9 @@
+exit: 101
+panic: slice 10..99 out of bounds for length 16 at tests/programs/append_slices.anv:31:17
+---
+alpha,beta
+alpha,betaalpta
+alpha,beta
+<café crème
+[inner
+00ff007800ff7900ff787a00ff7879

@@ -1,0 +1,33 @@
+// Appending a slice onto text that grows in place copies the range with no slice of its own; it
+// must check the range as a slice does, and read a source that shares the text being grown.
+
+fn wrapped(s: str, t: str) -> str {
+    return s + t[1..t.len() - 1];
+}
+
+fn main() uses io {
+    let words: str = "alpha beta gamma";
+    var out: str = "";
+    out = out + words[0..5] + "," + words[6..10];
+    print(out);
+    // The source shares the text being grown: it must still read the old bytes.
+    let copy: str = out;
+    out = out + copy[0..3] + copy[copy.len() - 2..copy.len()];
+    print(out);
+    print(copy);
+    // A character of several bytes is kept whole.
+    let accents: str = "café crème";
+    var t: str = "<";
+    t = t + accents[0..5] + accents[5..accents.len()];
+    print(t);
+    print(wrapped(s: "[", t: "(inner)"));
+    var b: bytes = b"";
+    let data: bytes = b"\x00\xffxyz";
+    for i in 0..data.len() {
+        b = b + data[i..i + 1] + data[0..i];
+    }
+    print(b.hex());
+    // Past the end: the same panic a slice gives.
+    out = out + words[10..99];
+    print(out);
+}
