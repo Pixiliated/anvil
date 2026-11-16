@@ -28,7 +28,7 @@ pub(super) enum Constraint {
 pub(super) const CONSTRAINTS: &[(&str, Constraint, &str)] = &[
     ("ordered", Constraint::Ordered, "i64, f64 and str, so <, <=, > and >= work"),
     ("text", Constraint::Text, "i64, f64, bool and str, so print and interpolation work"),
-    ("key", Constraint::Key, "i64 and str, so it can be a map key"),
+    ("key", Constraint::Key, "i64, str and bytes, so it can be a map key"),
 ];
 
 /// The name of a built-in constraint (interfaces are named by their declaration).
@@ -573,6 +573,7 @@ impl<'a> Checker<'a> {
             (Ty::I64 | Ty::Str, _) => true,
             (Ty::F64(_), Constraint::Ordered | Constraint::Text) => true,
             (Ty::Bool, Constraint::Text) => true,
+            (Ty::Bytes, Constraint::Key) => true,
             (Ty::Error, _) => true,
             _ => false,
         }

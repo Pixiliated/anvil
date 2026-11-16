@@ -1,0 +1,58 @@
+// Maps keyed by bytes: lines that need not be text, numbered in the order first seen, kept in
+// byte order, found again by their bytes.
+
+import std.list.{range};
+
+// Each distinct line of `data` (split at LF) numbered in the order it first appears.
+fn number_lines(data: bytes) -> Map[bytes, i64] {
+    var ids: Map[bytes, i64] = [:];
+    var start: i64 = 0;
+    for i in 0..data.len() + 1 {
+        if i == data.len() || data[i] == '\n' {
+            let line: bytes = data[start..i];
+            if !ids.has(line) {
+                ids.set(key: line, value: ids.len());
+            }
+            start = i + 1;
+        }
+    }
+    return ids;
+}
+
+// The id of a key, or -1.
+fn id_of(ids: Map[bytes, i64], key: bytes) -> i64 {
+    match ids.get(key) {
+        Some(v) => { return v; }
+        None => { return -1; }
+    }
+}
+
+fn main() uses io {
+    let data: bytes = b"b\xff\na\r\nb\xff\n\nZ\na\r\n";
+    let ids: Map[bytes, i64] = number_lines(data);
+    print(ids.len());
+    // In byte order: the empty line, `Z`, `a\r`, then `b\xff`.
+    for k in ids.keys() {
+        print("{k.hex()} {id_of(ids: ids, key: k)}");
+    }
+    print(id_of(ids: ids, key: b"a\r"));
+    print(id_of(ids: ids, key: b"a"));
+    var m: Map[bytes, i64] = [b"x": 1, b"\x00": 2];
+    m.set(key: b"x", value: 10);
+    m.remove(b"\x00");
+    print("{m.len()} {id_of(ids: m, key: b"x")} {m.has(b"\x00")}");
+    // Many keys: grown and found again.
+    var big: Map[bytes, i64] = [:];
+    for i in range(from: 0, to: 2000) {
+        big.set(key: "{i * 7919 % 2000}".to_bytes(), value: i);
+    }
+    var total: i64 = 0;
+    for v in big.values() {
+        total = total + v;
+    }
+    print("{big.len()} {total} {id_of(ids: big, key: b"1999")}");
+    // Grown past a small map: still in byte order, and the keys set first still found.
+    let keys: [bytes] = big.keys();
+    print("{keys[0].hex()} {keys[1].hex()} {keys[2].hex()} {keys[1999].hex()}");
+    print("{id_of(ids: big, key: b"0")} {id_of(ids: big, key: b"1919")}");
+}

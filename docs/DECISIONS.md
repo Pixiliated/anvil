@@ -860,6 +860,21 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M64 (v0.65)
+
+- **The later read no longer stops the move, rather than a check that says it does.** The life
+  maintainer wanted a warning when `w.cols` read late kept `w.cur` from moving; making the move
+  happen fixes the program instead of asking for a rewrite. The rule is conservative: no loop,
+  and nothing else in the whole function names the variable whole or a place that may hold the
+  one taken, so it needs no liveness by place.
+- **A reversed range is lowered to a `while`.** `(start..end).reversed()` steps a hidden counter
+  down before each round, so `continue` steps too and neither backend changes; it gives up the
+  bounds-check clearing of a loop counting up, which a loop counting down has not needed yet.
+- **Bytes literals keep no interpolation.** A brace is a byte in `b"..."` today; making `{x}` a hole
+  would change existing literals without a word, and `"...{x}".to_bytes()` already does it.
+- **Bytes keys are kept as text keys.** Natively bytes are the same object as text, ordered and
+  hashed byte by byte, so a map keyed by bytes is a map keyed by text with no checks on the bytes.
+
 ## M63 (v0.64)
 
 - **Places are part of a value, and parted paths are looked at again where they join.** A mutant

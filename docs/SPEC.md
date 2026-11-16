@@ -128,7 +128,7 @@ an expression or a signature, has no place in the layout and is an error (E0111)
 | `str` | immutable UTF-8 text: `"text"`, `"x = {x}"` |
 | `bytes` | immutable bytes, each 0..=255 (see Bytes) |
 | `[T]` | growable array of `T`: `[1, 2, 3]`, `[]` |
-| `Map[K, V]` | keys of type `i64` or `str`, each with one value: `["a": 1]`, `[:]` |
+| `Map[K, V]` | keys of type `i64`, `str` or `bytes`, each with one value: `["a": 1]`, `[:]` |
 | structs | declared with `struct` |
 | enums | declared with `enum` |
 | `Option[T]` | `Some(x)` or `None` |
@@ -234,7 +234,9 @@ was over after its loop.
 The last read of a **place** (a field or an element) moves the same way when nothing else in
 the statement reads that place, a place around it or one inside it, and either the statement
 writes the place again or the variable holding it is not read again and the place is reached
-by fields alone:
+by fields alone. A place reached by fields alone also moves out of a variable that is read again,
+when the statement is in no loop and nothing anywhere else in the function names the variable whole
+or a place that may hold this one: `let cur: [i64] = w.cur;` moves although `w.cols` is read later:
 
 ```
 bag.items = add(xs: bag.items, x: 1);                  // the field is handed over and back
@@ -476,6 +478,7 @@ extern "c/geo.c" fn gcd(a: i64, b: i64) -> i64 noalloc;  // from a C file next t
 if cond { } else if cond { } else { }
 while cond { }
 for i in start..end { }      // i64, end exclusive, both evaluated once
+for i in (start..end).reversed() { }   // end - 1 down to start, both evaluated once
 for x in array { }           // each element, in order
 match value { Variant(field) => { } ... }
 return value;  return;  break;  continue;
@@ -485,7 +488,12 @@ call(...);  array.push(x);
 Conditions must be `bool`. Nothing may follow `return`, `break` or `continue` in a block.
 
 `for x in array` runs over the array as it was when the loop started; changing the array
-inside the loop does not change which elements the loop visits.
+inside the loop does not change which elements the loop visits. `(start..end).reversed()` visits
+the numbers `start..end` would, last first, with no array made; a release build does not clear
+its bounds checks as it does a loop counting up.
+
+Bytes literals have no interpolation: braces in them are bytes. Write the text and convert it,
+`"@@ -{a},{b} @@".to_bytes() + line`.
 
 **`let x: T = e else { ... };`** (or `var`) unwraps: `e` is an `Option[T]` or a `Result[T, E]`, `x`
 is the value in it, and otherwise the block runs, which must leave by `return`, `break`, `continue`,
@@ -647,8 +655,9 @@ for name in ages.keys() {
 }
 ```
 
-- Keys are `i64` or `str` (E0408), and a map always visits them **in ascending order** (`str`
-  bytewise, so `"Z"` comes before `"a"`). The order never depends on history, so two maps with
+- Keys are `i64`, `str` or `bytes` (E0408), and a map always visits them **in ascending order**
+  (`str` and `bytes` bytewise, so `"Z"` comes before `"a"`). Bytes keys number lines that need not
+  be text: `ids.set(key: line, value: ids.len())`. The order never depends on history, so two maps with
   the same entries are the same value.
 - `m.get(k)` is an `Option` of the value; `m.has(k)` a `bool`; `m.keys()` and `m.values()`
   arrays in key order. There is no `for` over a map itself: loop over `keys()` or `values()`.

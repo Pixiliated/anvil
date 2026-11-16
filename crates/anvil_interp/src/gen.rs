@@ -16,7 +16,7 @@ use std::rc::Rc;
 pub enum Gen {
     Plain(Value),
     Array(Vec<Gen>),
-    /// Entries in key order; keys are i64 or str, which no sample fn makes.
+    /// Entries in key order; keys are i64, str or bytes, which no sample fn makes.
     Map(Vec<(Value, Gen)>),
     Struct(Vec<Gen>),
     Enum(usize, Vec<Gen>),

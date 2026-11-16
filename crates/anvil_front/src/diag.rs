@@ -347,7 +347,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
             "No text form. print and string interpolation take i64, f64, bool and str. Print structs \
                     field by field, arrays in a loop and enums with match."
         }
-        "E0408" => "Map key type. Map keys are i64 or str, which have one order every program agrees on, so iteration order is fixed.",
+        "E0408" => "Map key type. Map keys are i64, str or bytes, which have one order every program agrees on (bytes and str byte by byte), so iteration order is fixed.",
         "E0410" => {
             "Assigning a captured variable. A function literal gets a copy of every value it reads from the function around it, made when the literal is evaluated, so assigning one would change only the copy. Return the new value from the literal instead, or pass it in and out."
         }

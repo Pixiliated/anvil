@@ -69,6 +69,35 @@ impl Parser {
     fn peek(&self) -> &Tok {
         &self.toks[self.pos].tok
     }
+    /// Whether `(start..end).reversed()` comes next: a `(` holding a range, then `.reversed()`.
+    /// Anything else in parentheses is an expression, as `for x in (xs).reversed()` over an array.
+    fn reversed_range_ahead(&self) -> bool {
+        if self.peek() != &Tok::LParen {
+            return false;
+        }
+        let (mut depth, mut k, mut range) = (0usize, 0usize, false);
+        loop {
+            match self.peek_at(k) {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                Tok::DotDot if depth == 1 => range = true,
+                Tok::Eof => return false,
+                _ => {}
+            }
+            k += 1;
+        }
+        range
+            && self.peek_at(k + 1) == &Tok::Dot
+            && matches!(self.peek_at(k + 2), Tok::Ident(n) if n == "reversed")
+            && self.peek_at(k + 3) == &Tok::LParen
+            && self.peek_at(k + 4) == &Tok::RParen
+    }
+
     fn peek_at(&self, n: usize) -> &Tok {
         &self.toks[(self.pos + n).min(self.toks.len() - 1)].tok
     }
@@ -865,15 +894,28 @@ impl Parser {
                 self.bump();
                 let var = self.ident("loop variable")?;
                 self.expect(Tok::In)?;
-                // A range's ends may hold any arithmetic or bit operation, as `0..n >> 1`.
-                let s = self.bit_or(false)?;
-                if self.eat(&Tok::DotDot) {
+                // `(start..end).reversed()`: the same range, counting down.
+                if self.reversed_range_ahead() {
+                    self.bump();
+                    let s = self.bit_or(false)?;
+                    self.expect(Tok::DotDot)?;
                     let e = self.bit_or(false)?;
+                    for t in [Tok::RParen, Tok::Dot, Tok::Ident("reversed".into()), Tok::LParen, Tok::RParen] {
+                        self.expect(t)?;
+                    }
                     let body = self.block()?;
-                    StmtKind::For { var, start: s, end: e, body }
+                    StmtKind::For { var, start: s, end: e, body, reversed: true }
                 } else {
-                    let body = self.block()?;
-                    StmtKind::ForEach { var, iter: s, body }
+                    // A range's ends may hold any arithmetic or bit operation, as `0..n >> 1`.
+                    let s = self.bit_or(false)?;
+                    if self.eat(&Tok::DotDot) {
+                        let e = self.bit_or(false)?;
+                        let body = self.block()?;
+                        StmtKind::For { var, start: s, end: e, body, reversed: false }
+                    } else {
+                        let body = self.block()?;
+                        StmtKind::ForEach { var, iter: s, body }
+                    }
                 }
             }
             Tok::Match => {

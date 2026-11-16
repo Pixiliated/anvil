@@ -239,14 +239,47 @@ pub struct LetElse {
 
 #[derive(Clone, Debug)]
 pub enum StmtKind {
-    Let { mutable: bool, kw_span: Span, name: Ident, ty: TypeExpr, init: Expr, otherwise: Option<LetElse> },
-    Assign { target: Expr, value: Expr },
+    Let {
+        mutable: bool,
+        kw_span: Span,
+        name: Ident,
+        ty: TypeExpr,
+        init: Expr,
+        otherwise: Option<LetElse>,
+    },
+    Assign {
+        target: Expr,
+        value: Expr,
+    },
     Expr(Expr),
-    If { cond: Expr, then: Block, else_: Option<Box<Else>> },
-    While { cond: Expr, body: Block },
-    For { var: Ident, start: Expr, end: Expr, body: Block },
-    ForEach { var: Ident, iter: Expr, body: Block },
-    Match { scrutinee: Expr, arms: Vec<Arm>, span_end: Span },
+    If {
+        cond: Expr,
+        then: Block,
+        else_: Option<Box<Else>>,
+    },
+    While {
+        cond: Expr,
+        body: Block,
+    },
+    /// `for i in start..end`, or with `reversed`, `for i in (start..end).reversed()`: end - 1 down
+    /// to start.
+    For {
+        var: Ident,
+        start: Expr,
+        end: Expr,
+        body: Block,
+        reversed: bool,
+    },
+    ForEach {
+        var: Ident,
+        iter: Expr,
+        body: Block,
+    },
+    Match {
+        scrutinee: Expr,
+        arms: Vec<Arm>,
+        span_end: Span,
+    },
     Return(Option<Expr>),
     Break,
     Continue,

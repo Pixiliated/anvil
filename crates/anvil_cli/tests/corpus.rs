@@ -4453,6 +4453,20 @@ fn golden_add_writes_a_case_and_compare_times_a_second_mode() {
 }
 
 #[test]
+fn a_field_taken_while_another_is_read_later_is_moved_not_copied() {
+    let p = hello_project("field_moves");
+    // As the life maintainer wrote it: `cols` is read after the arrays are taken out of `w`.
+    p.write(
+        "src/w.anv",
+        "import std.list.{filled};\n\nstruct Work {\n    cur: [i64],\n    nxt: [i64],\n    cols: i64,\n}\n\nfn step(w: Work) -> Work {\n    let cur: [i64] = w.cur;\n    var nxt: [i64] = w.nxt;\n    for i in 0..cur.len() {\n        nxt[i] = cur[i] + 1;\n    }\n    return Work { cur: nxt, nxt: cur, cols: w.cols + 1 };\n}\n\ntest \"steps\" {\n    var w: Work = Work { cur: filled(x: 0, n: 1000), nxt: filled(x: 0, n: 1000), cols: 0 };\n    for _k in 0..300 {\n        w = step(w);\n    }\n    assert(w.cur[0] == 300 && w.cols == 300);\n}\n",
+    );
+    let text = String::from_utf8_lossy(&p.anvil(&["usage", "src/w.anv"]).stdout).to_string();
+    let line = text.lines().find(|l| l.contains("test \"steps\"")).unwrap_or("").to_string();
+    // Shared, the arrays were copied at their first write each round: 2.4 MB in all.
+    assert!(line.ends_with(" 0 copied"), "{text}");
+}
+
+#[test]
 fn parallel_workers_share_what_they_capture() {
     let p = hello_project("parallel_share");
     // A table of 200,000 numbers (1.6 MB) read by 8 workers: copied for each, the peak would be

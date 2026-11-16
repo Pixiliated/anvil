@@ -25,7 +25,7 @@ pub enum Ty {
     Struct(StructId),
     /// `[T]`: a growable array with value semantics (copied on write).
     Array(Box<Ty>),
-    /// `Map[K, V]`: keys (i64 or str) in ascending order, each with one value; a value like arrays.
+    /// `Map[K, V]`: keys (i64, str or bytes) in ascending order, each with one value; a value like arrays.
     Map(Box<Ty>, Box<Ty>),
     Enum(EnumId),
     /// A function value: a named function or a function literal with what it captured.

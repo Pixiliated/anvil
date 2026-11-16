@@ -54,7 +54,10 @@ pub fn mark(program: &mut Program) {
         bodies.push((Live::new(), &t.locals, &mut t.body));
     }
     for (pinned, locals, body) in bodies {
-        let walk = Walk { locals, pinned, handed: RefCell::new(Vec::new()), dead: RefCell::new(Vec::new()) };
+        let mut used = Vec::new();
+        uses(body, &mut used);
+        let walk =
+            Walk { locals, uses: used, pinned, handed: RefCell::new(Vec::new()), dead: RefCell::new(Vec::new()) };
         walk.block(body, &Live::new(), None, true);
         for d in walk.dead.into_inner() {
             // A generic's instances share their lines.
@@ -70,6 +73,65 @@ pub fn mark(program: &mut Program) {
             if !list.contains(&k) {
                 list.push(k);
             }
+        }
+    }
+}
+
+/// Every use of a local in `stmts`, read or written, as (local, place): what `occs` finds in each
+/// expression, and the place each assignment writes (whole for a `let`).
+fn uses(stmts: &[Stmt], out: &mut Vec<(LocalId, Vec<Seg>)>) {
+    let mut walk = OccWalk::default();
+    let mut exprs = |e: &Expr, out: &mut Vec<(LocalId, Vec<Seg>)>| {
+        let mut found = Vec::new();
+        occs(e, &mut found, None, None, &mut walk);
+        out.extend(found.into_iter().map(|o| (o.local, o.path)));
+    };
+    for s in stmts {
+        match s {
+            Stmt::Let(l, e) => {
+                out.push((*l, Vec::new()));
+                exprs(e, out);
+            }
+            Stmt::Assign(l, path, e, _) => {
+                out.push((*l, segs(path)));
+                for step in path {
+                    if let Step::Index { index, .. } = step {
+                        exprs(index, out);
+                    }
+                }
+                exprs(e, out);
+            }
+            Stmt::Expr(e) | Stmt::Return(Some(e)) => exprs(e, out),
+            Stmt::If(c, a, b) => {
+                exprs(c, out);
+                uses(a, out);
+                uses(b, out);
+            }
+            Stmt::While(c, body) => {
+                exprs(c, out);
+                uses(body, out);
+            }
+            Stmt::For(i, start, end, body) => {
+                out.push((*i, Vec::new()));
+                exprs(start, out);
+                exprs(end, out);
+                uses(body, out);
+            }
+            Stmt::ForEach { var, held, iter, body } => {
+                out.push((*var, Vec::new()));
+                out.push((*held, Vec::new()));
+                exprs(iter, out);
+                uses(body, out);
+            }
+            Stmt::Match { held, scrutinee, arms } => {
+                out.push((*held, Vec::new()));
+                exprs(scrutinee, out);
+                for arm in arms {
+                    out.extend(arm.bindings.iter().map(|(_, b)| (*b, Vec::new())));
+                    uses(&arm.body, out);
+                }
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::Reached(_) | Stmt::Drop(_) | Stmt::Line(_) => {}
         }
     }
 }
@@ -399,6 +461,8 @@ type HandedArg = (String, LocalId, Vec<Seg>, Option<&'static str>);
 
 struct Walk<'a> {
     locals: &'a [Local],
+    /// Every use of a local in the body, read or written, as the place it names (see `uses`).
+    uses: Vec<(LocalId, Vec<Seg>)>,
     pinned: Live,
     handed: RefCell<Vec<HandedArg>>,
     /// `let`s whose literal value is never read (see `Program::dead_inits`).
@@ -461,14 +525,21 @@ impl Walk<'_> {
     /// Marks the moves of one statement that evaluates `exprs`. `target` is the place inside a
     /// local the statement writes after evaluating everything; `written` is the local it
     /// overwrites whole, whose old value is then dead.
-    fn leaf(&self, exprs: Vec<&mut Expr>, target: Option<(LocalId, Vec<Seg>)>, written: Option<LocalId>, after: &Live) {
+    fn leaf(
+        &self,
+        exprs: Vec<&mut Expr>,
+        target: Option<(LocalId, Vec<Seg>)>,
+        written: Option<LocalId>,
+        after: &Live,
+        looping: bool,
+    ) {
         let mut all = Vec::new();
         let mut walk = OccWalk::default();
         for e in &exprs {
             occs(e, &mut all, None, None, &mut walk);
         }
         let (acts, whys): (Vec<Act>, Vec<&'static str>) =
-            (0..all.len()).map(|k| self.act(&all, k, target.as_ref(), written, after)).unzip();
+            (0..all.len()).map(|k| self.act(&all, k, target.as_ref(), written, after, looping)).unzip();
         for (o, (act, why)) in all.iter().zip(acts.iter().zip(&whys)) {
             if let (Some(site), true) = (&o.call, o.read) {
                 let kept = (*act == Act::Keep).then_some(*why);
@@ -491,6 +562,7 @@ impl Walk<'_> {
         target: Option<&(LocalId, Vec<Seg>)>,
         written: Option<LocalId>,
         after: &Live,
+        looping: bool,
     ) -> (Act, &'static str) {
         let o = &all[k];
         if !o.read {
@@ -525,6 +597,15 @@ impl Walk<'_> {
             if dead && by_fields(&o.path) && target.is_none_or(|t| !overlap(t, &o.path)) {
                 return (Act::Take, "");
             }
+            // Still live, but only for other fields: `let cur = w.cur;` before `w.cols` is read.
+            // Taken where nothing else in the function, before or after, uses the local whole or
+            // a place that may hold this one, and the statement runs once (not in a loop). A use
+            // of the local whole has the empty path, which overlaps every place, so it is counted.
+            let mine = all.iter().filter(|x| x.local == l && overlap(&x.path, &o.path)).count();
+            let anywhere = self.uses.iter().filter(|(u, p)| *u == l && overlap(p, &o.path)).count();
+            if !looping && by_fields(&o.path) && target.is_none_or(|t| !overlap(t, &o.path)) && anywhere == mine {
+                return (Act::Take, "");
+            }
         }
         if alone && dead {
             return (Act::Move, "");
@@ -552,7 +633,7 @@ impl Walk<'_> {
                 live.remove(l);
                 refs(e, &mut live);
                 if mark {
-                    self.leaf(vec![e], None, Some(*l), after);
+                    self.leaf(vec![e], None, Some(*l), after, lp.is_some());
                 }
                 live
             }
@@ -580,7 +661,7 @@ impl Walk<'_> {
                             exprs.push(index);
                         }
                     }
-                    self.leaf(exprs, target, written, after);
+                    self.leaf(exprs, target, written, after, lp.is_some());
                 }
                 live
             }
@@ -588,7 +669,7 @@ impl Walk<'_> {
                 let mut live = after.clone();
                 refs(e, &mut live);
                 if mark {
-                    self.leaf(vec![e], None, None, after);
+                    self.leaf(vec![e], None, None, after, lp.is_some());
                 }
                 live
             }
@@ -597,7 +678,7 @@ impl Walk<'_> {
                 if let Some(e) = e {
                     refs(e, &mut live);
                     if mark {
-                        self.leaf(vec![e], None, None, &Live::new());
+                        self.leaf(vec![e], None, None, &Live::new(), lp.is_some());
                     }
                 }
                 live
@@ -609,7 +690,7 @@ impl Walk<'_> {
                 let (in_a, in_b) = (self.block(a, after, lp, mark), self.block(b, after, lp, mark));
                 let mut live = union(&in_a, &in_b);
                 if mark {
-                    self.leaf(vec![c], None, None, &live);
+                    self.leaf(vec![c], None, None, &live, lp.is_some());
                     let mut held = live.clone();
                     left_holding(c, &mut held);
                     self.start_with_drops(a, &held, &in_a);
@@ -633,7 +714,7 @@ impl Walk<'_> {
                     starts.push(start);
                 }
                 if mark {
-                    self.leaf(vec![scrutinee], None, None, &live);
+                    self.leaf(vec![scrutinee], None, None, &live, lp.is_some());
                     let mut there = live.clone();
                     there.insert(*held);
                     left_holding(scrutinee, &mut there);
@@ -655,7 +736,7 @@ impl Walk<'_> {
             Stmt::For(i, start, end, body) => {
                 let mut live = self.looped(body, after, after, &[*i], None, mark);
                 if mark {
-                    self.leaf(vec![start, end], None, None, &live);
+                    self.leaf(vec![start, end], None, None, &live, lp.is_some());
                 }
                 live.remove(i);
                 refs(start, &mut live);
@@ -665,7 +746,7 @@ impl Walk<'_> {
             Stmt::ForEach { var, held, iter, body } => {
                 let mut live = self.looped(body, after, after, &[*held], Some(*var), mark);
                 if mark {
-                    self.leaf(vec![iter], None, None, &live);
+                    self.leaf(vec![iter], None, None, &live, lp.is_some());
                 }
                 live.remove(var);
                 live.remove(held);
@@ -1026,8 +1107,9 @@ mod tests {
         let src = format!(
             "{ADD}\n{BAG}\nfn keeps(b: Bag, rows: [[i64]], i: i64, j: i64) -> i64 {{\n    let a: [i64] = add(xs: b.items, x: b.items.len());\n\
              \x20   var r: [[i64]] = rows;\n    r[i] = add(xs: r[j], x: 0);\n    let c: [i64] = add(xs: r[0], x: 1);\n\
-             \x20   return a.len() + c.len() + r.len() + b.n;\n}}\n"
+             \x20   return a.len() + c.len() + r.len() + b.n + b.items.len();\n}}\n"
         );
+        // b.items is read again at the end; were only b.n read, b.items would be taken.
         let p = crate::compile(&SourceFile::new("t.anv", src)).unwrap_or_else(|d| panic!("{d:?}"));
         let handed: Vec<(String, String, Option<&str>)> = p
             .handed

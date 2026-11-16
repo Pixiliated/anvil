@@ -80,6 +80,7 @@ fn key_order(a: &Value, b: &Value) -> std::cmp::Ordering {
     match (a, b) {
         (Value::I64(x), Value::I64(y)) => x.cmp(y),
         (Value::Str(x), Value::Str(y)) => x.as_bytes().cmp(y.as_bytes()),
+        (Value::Bytes(x), Value::Bytes(y)) => x.as_slice().cmp(y.as_slice()),
         _ => unreachable!("map key {a:?}"),
     }
 }

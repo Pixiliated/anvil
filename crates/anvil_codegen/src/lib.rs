@@ -2438,7 +2438,8 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let info = self.be.pair_info(self.program, kt, vt);
                 let ti = self.data_ptr(info);
                 let cap = self.b.ins().iconst(I, entries.len() as i64);
-                let is_str = self.b.ins().iconst(I, (**kt == Ty::Str) as i64);
+                // Bytes are kept as text is, and compared and hashed byte by byte alike.
+                let is_str = self.b.ins().iconst(I, matches!(**kt, Ty::Str | Ty::Bytes) as i64);
                 let m = self.call_rt("anvil_map_new", &[ti, cap, is_str]).unwrap();
                 for (k, v) in entries {
                     let key = self.expr(k)[0];
@@ -2780,7 +2781,7 @@ impl<'a, 'b> Gen<'a, 'b> {
 
     /// Index of `key` in map `m`, or -(where it would go) - 1.
     fn map_find(&mut self, m: Value, kt: &Ty, key: Value) -> Value {
-        let name = if *kt == Ty::Str { "anvil_map_find_str" } else { "anvil_map_find_i64" };
+        let name = if matches!(*kt, Ty::Str | Ty::Bytes) { "anvil_map_find_str" } else { "anvil_map_find_i64" };
         self.call_rt(name, &[m, key]).unwrap()
     }
 

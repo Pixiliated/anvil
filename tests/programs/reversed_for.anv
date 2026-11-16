@@ -1,0 +1,67 @@
+// for i in (start..end).reversed(): end - 1 down to start, the ends evaluated once, start first.
+
+fn low(n: i64) -> i64 uses io {
+    print("low {n}");
+    return n;
+}
+
+fn high(n: i64) -> i64 uses io {
+    print("high {n}");
+    return n;
+}
+
+fn main() uses io {
+    var out: str = "";
+    for i in (0..5).reversed() {
+        out = out + "{i} ";
+    }
+    print(out);
+    // Empty, and backwards, as a range counting up would be.
+    for i in (3..3).reversed() {
+        print("never {i}");
+    }
+    for i in (5..2).reversed() {
+        print("never {i}");
+    }
+    // `continue` steps down too, and `break` leaves.
+    out = "";
+    for i in (0..10).reversed() {
+        if i % 3 == 0 {
+            continue;
+        }
+        if i < 2 {
+            break;
+        }
+        out = out + "{i} ";
+    }
+    print(out);
+    // Nested, with a range that depends on the outer counter.
+    out = "";
+    for i in (0..4).reversed() {
+        for j in (i..4).reversed() {
+            out = out + "{i}{j} ";
+        }
+    }
+    print(out);
+    // Each end evaluated once, low before high.
+    var n: i64 = 0;
+    for i in (low(2)..high(6)).reversed() {
+        n = n + i;
+    }
+    print(n);
+    // At the edges of i64.
+    var count: i64 = 0;
+    for i in (9223372036854775805..9223372036854775807).reversed() {
+        count = count + 1;
+        print(i);
+    }
+    for i in (-9223372036854775807 - 1..-9223372036854775807 + 1).reversed() {
+        count = count + 1;
+        print(i);
+    }
+    print(count);
+    // A parenthesised array is still an array: reversed() is its method.
+    for x in ([1, 2, 3]).reversed() {
+        print(x);
+    }
+}

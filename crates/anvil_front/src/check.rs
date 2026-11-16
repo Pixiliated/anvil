@@ -389,6 +389,8 @@ struct Body {
     captures: Vec<LocalId>,
     /// The name of the declared function whose branches these are; None in a test.
     owner: Option<Span>,
+    /// Statements the statement being checked needs before it (a reversed range's ends).
+    before: Vec<Stmt>,
 }
 
 impl Body {
@@ -1260,9 +1262,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Map keys are i64 or str: the two types with an order every program agrees on.
+    /// Map keys are i64, str or bytes: the types with an order every program agrees on.
     fn map_key(&mut self, k: &Ty, span: Span) -> bool {
-        if matches!(k, Ty::I64 | Ty::Str) {
+        if matches!(k, Ty::I64 | Ty::Str | Ty::Bytes) {
             return true;
         }
         if let Ty::Param(_) = k {
@@ -1274,8 +1276,8 @@ impl<'a> Checker<'a> {
         }
         let t = self.show(k);
         self.err(
-            Diagnostic::new("E0408", span, format!("map keys are i64 or str, not {t}"))
-                .note("keys are kept in order; key by an i64 id or a str name", None),
+            Diagnostic::new("E0408", span, format!("map keys are i64, str or bytes, not {t}"))
+                .note("keys are kept in order; key by an i64 id, a str name or the bytes themselves", None),
         );
         false
     }
@@ -1609,6 +1611,7 @@ impl<'a> Checker<'a> {
             enclosing: None,
             captures: Vec::new(),
             owner: None,
+            before: Vec::new(),
         }
     }
 
@@ -2687,6 +2690,7 @@ impl<'a> Checker<'a> {
                     });
                     out.push(Stmt::Line(id));
                 }
+                out.append(&mut b.before);
                 out.push(st);
             }
         }
@@ -2776,9 +2780,24 @@ impl<'a> Checker<'a> {
                 b.loop_depth -= 1;
                 Stmt::While(c, body)
             }
-            StmtKind::For { var, start, end, body } => {
+            StmtKind::For { var, start, end, body, reversed } => {
                 let s0 = self.expect(b, start, &Ty::I64);
                 let e0 = self.expect(b, end, &Ty::I64);
+                // Counting down: the ends held once, start then end, and a counter from the end
+                // that steps down before each round, so `continue` steps too.
+                // Their `let`s go before the loop once its body is checked: the body's own block
+                // would take them first.
+                let mut ends = Vec::new();
+                let held = reversed.then(|| (self.hidden(b, Ty::I64), self.hidden(b, Ty::I64)));
+                let (s0, e0) = match held {
+                    Some((lo, at)) => {
+                        ends.push(Stmt::Let(lo, s0));
+                        ends.push(Stmt::Let(at, e0));
+                        let int = |kind| Expr { kind, ty: Ty::I64 };
+                        (int(ExprKind::Local(lo)), int(ExprKind::Local(at)))
+                    }
+                    None => (s0, e0),
+                };
                 b.scopes.push(HashMap::new());
                 let meta = LocalMeta {
                     span: var.span,
@@ -2797,6 +2816,23 @@ impl<'a> Checker<'a> {
                 let body = self.marked(b, at, BranchKind::Loop, body);
                 b.loop_depth -= 1;
                 self.close_scope(b, end);
+                b.before.append(&mut ends);
+                if let Some((_, at)) = held {
+                    let int = |kind| Expr { kind, ty: Ty::I64 };
+                    let site = self.site(s.span);
+                    let less = ExprKind::IArith {
+                        op: IOp::Sub,
+                        l: Box::new(int(ExprKind::Local(at))),
+                        r: Box::new(int(ExprKind::Int(1))),
+                        overflow: overflow_message("-", &site),
+                        div_zero: String::new(),
+                    };
+                    let mut round =
+                        vec![Stmt::Assign(at, Vec::new(), int(less), site), Stmt::Let(id, int(ExprKind::Local(at)))];
+                    round.extend(body);
+                    let more = Expr { kind: ExprKind::Cmp(CmpOp::Gt, Box::new(e0), Box::new(s0)), ty: Ty::Bool };
+                    return Some(Stmt::While(more, round));
+                }
                 Stmt::For(id, s0, e0, body)
             }
             StmtKind::ForEach { var, iter, body } => {

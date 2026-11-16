@@ -612,8 +612,12 @@ impl Printer<'_> {
                 let head = self.cond_head("while ", cond);
                 self.block(&head, body, "");
             }
-            StmtKind::For { var, start, end, body } => {
-                let head = format!("for {} in {}..{}", var.name, self.expr(start), self.expr(end));
+            StmtKind::For { var, start, end, body, reversed } => {
+                let head = if *reversed {
+                    format!("for {} in ({}..{}).reversed()", var.name, self.expr(start), self.expr(end))
+                } else {
+                    format!("for {} in {}..{}", var.name, self.expr(start), self.expr(end))
+                };
                 self.block(&head, body, "");
             }
             StmtKind::ForEach { var, iter, body } => {

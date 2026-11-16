@@ -431,14 +431,21 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M64: What round eleven asked for (v0.65)
+- [x] Bytes as map keys
+- [x] `for i in (start..end).reversed()`
+- [x] A field moves out of a struct that is read again for other fields
+- [x] Left for next: interpolation in bytes literals stays out (DECISIONS, M64)
+
 ## M63: Proving ground, eleventh round (v0.64)
 - [x] Fresh agents built a word counter and a unified diff, and added a wrapping grid to round ten's
   game of life, from the specification alone; the word counter takes 0.51x Rust's time
 - [x] What they found: a survivor's differences lined up across paths that had parted; a test that
   loops hangs `test` with nothing said; `i + tz >> 3`; a long call ending a sum or a condition
   kept on one line; golden inputs written by hand; one program not timed in two modes
-- [ ] Left for next: bytes as map keys; a check that names a later read stopping a move; a
-  counting-down `for`; interpolation in bytes literals
+- [x] Left for next: bytes as map keys; a check that names a later read stopping a move (instead,
+  the read no longer stops it); a counting-down `for` (all in v0.65); interpolation in bytes
+  literals stays out (DECISIONS, M64)
 
 ## M62: What round ten asked for (v0.63)
 - [x] `parallel_map` keeps its workers between calls

@@ -3,6 +3,18 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.65.0
+- What round eleven asked for and did not get in v0.64.
+- Maps take `bytes` keys, in byte order, as `str` keys are: the diff agent hex-encoded every line
+  to number it, three times the bytes per line.
+- `for i in (start..end).reversed()` counts down, the ends evaluated once, start first; a
+  parenthesised array still takes its own `reversed()`.
+- A field read into a `let` moves out of its struct even when the struct is read again later for
+  other fields: `let cur: [i64] = w.cur; ... Work { ..., cols: w.cols }` no longer copies `cur` at
+  its first write (2.4 MB over 300 generations in the life maintainer's case), when the statement
+  is in no loop and nothing else uses `w` whole or that field.
+- Bytes literals stay without interpolation; the spec says how to build bytes from text.
+
 ## 0.64.0
 - Fresh agents tried v0.63 on three tasks from the specification alone: a word counter over a
   202 MB text with 400,000 different words, timed against Rust and C++; a unified diff whose edit

@@ -1,0 +1,112 @@
+// A field taken by a `let` while the struct is still read for other fields, and the cases where
+// it must not be taken: the same field read again, the struct used whole, a loop, a write.
+
+import std.list.{filled};
+
+struct Inner {
+    xs: [i64],
+    n: i64,
+}
+
+struct Work {
+    cur: [i64],
+    nxt: [i64],
+    cols: i64,
+    inner: Inner,
+}
+
+fn fresh(n: i64) -> Work {
+    return Work {
+        cur: filled(x: 1, n: n),
+        nxt: filled(x: 2, n: n),
+        cols: n,
+        inner: Inner { xs: [7, 8], n: 3 },
+    };
+}
+
+// Taken: only `cols` is read after, a field apart.
+fn step(w: Work) -> Work {
+    let cur: [i64] = w.cur;
+    var nxt: [i64] = w.nxt;
+    for i in 0..cur.len() {
+        nxt[i] = cur[i] + nxt[i];
+    }
+    return Work { cur: nxt, nxt: cur, cols: w.cols + 1, inner: w.inner };
+}
+
+// Not taken: the same field is read again.
+fn again(w: Work) -> i64 {
+    var c: [i64] = w.cur;
+    c[0] = 100;
+    return c[0] + w.cur[0];
+}
+
+// Not taken: the struct is used whole afterwards.
+fn whole(w: Work) -> Work uses io {
+    var c: [i64] = w.cur;
+    c[0] = 50;
+    print(c[0]);
+    return w;
+}
+
+// Not taken: the read is in a loop, which reads the field again next round.
+fn looped(w: Work) -> i64 {
+    var total: i64 = 0;
+    for _k in 0..3 {
+        var c: [i64] = w.cur;
+        c[0] = c[0] + 1;
+        total = total + c[0];
+    }
+    return total;
+}
+
+// Not taken: the field is written afterwards (the write is into the struct's own copy).
+fn rewritten(w: Work) -> i64 {
+    var v: Work = w;
+    let c: [i64] = v.cur;
+    v.cur[0] = 9;
+    return c[0] * 10 + v.cur[0];
+}
+
+// A field inside a field: `inner.xs` taken, `inner.n` read after; `inner` itself is not taken
+// while `inner.n` is read.
+fn nested(w: Work) -> i64 {
+    var xs: [i64] = w.inner.xs;
+    xs[0] = xs[0] + w.inner.n;
+    return xs[0] + xs[1] + w.cols;
+}
+
+struct Both {
+    c: [i64],
+    w: Work,
+}
+
+// Not taken: the struct is used whole in the same statement, which would hand it over with the
+// field already gone.
+fn same(w: Work) -> i64 {
+    let b: Both = Both { c: w.cur, w: w };
+    return b.c[0] * 10 + b.w.cur.len();
+}
+
+fn around(w: Work) -> i64 {
+    let inner: Inner = w.inner;
+    return inner.n + w.inner.xs[1];
+}
+
+fn main() uses io {
+    var w: Work = fresh(4);
+    for _k in 0..5 {
+        w = step(w);
+    }
+    print("{w.cur[0]} {w.nxt[0]} {w.cols}");
+    let a: Work = fresh(2);
+    print(again(a));
+    print(a.cur[0]);
+    let b: Work = whole(fresh(2));
+    print(b.cur[0]);
+    print(looped(fresh(2)));
+    print(rewritten(fresh(2)));
+    print(nested(fresh(2)));
+    print(around(fresh(2)));
+    print(same(fresh(2)));
+}
