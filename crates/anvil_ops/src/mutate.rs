@@ -1032,12 +1032,15 @@ fn differs(
             };
             let point = |(ka, kb): (Option<usize>, Option<usize>)| -> Point {
                 match (ka, kb) {
-                    (Some(x), Some(y)) if !parted(ka, kb) => Point::Value(Shown {
-                        line: place(&t.program, a.seen[x].line, false),
-                        what: a.seen[x].what,
-                        mutant: text(&b2, y),
-                        original: text(&a2, x),
-                    }),
+                    (Some(x), Some(y)) if !parted(ka, kb) => {
+                        let (mutant, original) = around_difference(&text(&b2, y), &text(&a2, x));
+                        Point::Value(Shown {
+                            line: place(&t.program, a.seen[x].line, false),
+                            what: a.seen[x].what,
+                            mutant,
+                            original,
+                        })
+                    }
                     _ => Point::Parted {
                         original: ka.map(|x| place(&t.program, a.seen[x].line, false)),
                         mutant: kb.map(|y| place(&mutant, b.seen[y].line, true)),
@@ -1447,4 +1450,43 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
     });
     let exit = if passed { EXIT_OK } else { EXIT_FAILED };
     Report { json, stdout: text, stderr: String::new(), exit, failed: !passed }
+}
+
+/// Two long texts of values cut to the part around where they first differ, `...` marking what is
+/// left out (round thirteen read a survivor's struct cut off before its differing field).
+fn around_difference(a: &str, b: &str) -> (String, String) {
+    let (ac, bc): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if ac.len() <= anvil_interp::SHOWN_CHARS && bc.len() <= anvil_interp::SHOWN_CHARS {
+        return (a.to_string(), b.to_string());
+    }
+    let at = ac.iter().zip(&bc).position(|(x, y)| x != y).unwrap_or(ac.len().min(bc.len()));
+    let cut = |cs: &[char]| {
+        let from = at.saturating_sub(60);
+        let to = (at + 100).min(cs.len());
+        let mut out = String::new();
+        if from > 0 {
+            out.push_str("...");
+        }
+        out.extend(&cs[from.min(to)..to]);
+        if to < cs.len() {
+            out.push_str("...");
+        }
+        out
+    };
+    (cut(&ac), cut(&bc))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::around_difference;
+
+    #[test]
+    fn long_values_are_cut_around_where_they_differ() {
+        let head = format!("Matcher {{ nfa: Nfa {{ kind: [0, 5], {} }}", "x".repeat(300));
+        let (a, b) = around_difference(&format!("{head}, found: 1 }}"), &format!("{head}, found: 0 }}"));
+        assert!(a.starts_with("...") && a.ends_with("found: 1 }"), "{a}");
+        assert!(b.ends_with("found: 0 }"), "{b}");
+        // Short values are left whole.
+        assert_eq!(around_difference("P { x: 1 }", "P { x: 2 }"), ("P { x: 1 }".to_string(), "P { x: 2 }".to_string()));
+    }
 }

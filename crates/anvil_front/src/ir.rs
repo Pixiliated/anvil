@@ -460,6 +460,10 @@ pub enum Builtin {
         message: String,
         op: CmpOp,
     },
+    /// `assert(a && b && ...)`: each arg is the assert of one part (Assert or AssertCmp), run in
+    /// order until one fails, so the false part is named with its sides. One statement, as the
+    /// `&&` was: it takes no more steps.
+    AssertAll,
     /// Stops the program with the message and the site.
     Panic {
         site: String,

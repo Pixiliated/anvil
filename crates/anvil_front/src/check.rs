@@ -1972,14 +1972,25 @@ impl<'a> Checker<'a> {
         } else if self.func_index.contains_key(&name.name) || self.generic_fns.contains_key(&name.name) {
             let who =
                 if meta.is_param { "a parameter; callers name it too, so rename it there as well" } else { "a local" };
-            self.err(Diagnostic::new("E0202", name.span, format!("`{}` is the name of a function", name.name)).note(
+            let mut d = Diagnostic::new("E0202", name.span, format!("`{}` is the name of a function", name.name)).note(
                 format!(
                     "a name means one thing in a function, so `{0}(...)` and `{0}` never read alike: give {who} \
                          a name for what it holds (`anvil refs FILE {0}` lists the function's uses)",
                     name.name
                 ),
                 None,
-            ));
+            );
+            // Where the function is: a function just added (round thirteen added helpers that clashed
+            // with old locals) is renamed in one place.
+            if let Some(&fid) = self.func_index.get(&name.name) {
+                if self.sigs[fid].module == self.module {
+                    d = d.note(
+                        "the function is declared here; renaming it may be the smaller change",
+                        Some(self.sigs[fid].span),
+                    );
+                }
+            }
+            self.err(d);
         } else if self.struct_index.contains_key(&name.name)
             || self.enum_index.contains_key(&name.name)
             || self.generic_types.contains_key(&name.name)
@@ -4075,13 +4086,14 @@ impl<'a> Checker<'a> {
                     let site = self.site(e.span);
                     return Expr { kind: ExprKind::StrConcat(Box::new(x), Box::new(y), site), ty: Ty::Bytes };
                 }
-                BinOp::Eq | BinOp::Ne => {
+                // Ordered as str is, byte by byte, a prefix first.
+                _ if op.is_comparison() => {
                     return Expr { kind: ExprKind::Cmp(cmp_op(op), Box::new(x), Box::new(y)), ty: Ty::Bool };
                 }
                 _ => {
                     self.err(
                         Diagnostic::new("E0302", e.span, format!("`{}` is not defined for bytes", op.text()))
-                            .note("bytes have + (joining), == and !=", None),
+                            .note("bytes have + (joining) and the comparisons", None),
                     );
                     return Self::err_expr();
                 }
@@ -4216,7 +4228,7 @@ impl<'a> Checker<'a> {
         } else if lt == Ty::Str || rt == Ty::Str {
             d = d.note("build text with interpolation: \"{a} and {b}\"", None);
         } else if lt == rt && matches!(lt, Ty::Array(_) | Ty::Struct(_) | Ty::Enum(_) | Ty::Map(..)) {
-            d = d.note("only i64, f64 and str are ordered; == and != compare any two values of one type", None);
+            d = d.note("only i64, f64, str and bytes are ordered; == and != compare any two values of one type", None);
         }
         self.err(d);
         Self::err_expr()
@@ -4737,18 +4749,29 @@ impl<'a> Checker<'a> {
                 if t != Ty::Bool {
                     return bad(self, "bool");
                 }
-                let message = format!("assertion failed at {site}: {}", self.text(arg.span));
-                // A comparison shows both sides when it fails.
-                if let ExprKind::Cmp(op, l, r) = &x.kind {
-                    if !matches!(l.ty, Ty::Param(_) | Ty::Error) {
-                        let sides = vec![(**l).clone(), (**r).clone()];
-                        return Expr {
-                            kind: ExprKind::Builtin(Builtin::AssertCmp { message, op: *op }, sides),
-                            ty: Ty::Void,
+                // `assert(a && b)` is `assert(a); assert(b);`, so the part that fails is the one
+                // named, with its sides; `b` still runs only when `a` held. An assert is a
+                // statement (it gives nothing), so the parts before the last go just before it.
+                let mut parts = Vec::new();
+                and_parts(arg, x, &mut parts);
+                let whole = self.text(arg.span).to_string();
+                let many = parts.len() > 1;
+                let mut asserts: Vec<Expr> = parts
+                    .into_iter()
+                    .map(|(a, x)| {
+                        let text = self.text(a.span).to_string();
+                        let message = if many {
+                            format!("assertion failed at {site}: {text}, in {whole}")
+                        } else {
+                            format!("assertion failed at {site}: {text}")
                         };
-                    }
+                        assert_one(message, x)
+                    })
+                    .collect();
+                if asserts.len() == 1 {
+                    return asserts.pop().expect("one part");
                 }
-                Expr { kind: ExprKind::Builtin(Builtin::Assert { message }, vec![x]), ty: Ty::Void }
+                Expr { kind: ExprKind::Builtin(Builtin::AssertAll, asserts), ty: Ty::Void }
             }
             "sqrt" => match &t {
                 Ty::F64(u) => match u.sqrt() {
@@ -5600,6 +5623,29 @@ fn always_returns(stmts: &[ast::Stmt]) -> bool {
         }
         _ => false,
     })
+}
+
+/// The parts of an asserted `a && b && ...`, in order, each with its source; anything else is
+/// one part.
+fn and_parts<'a>(a: &'a ast::Expr, x: Expr, out: &mut Vec<(&'a ast::Expr, Expr)>) {
+    match (&a.kind, x.kind) {
+        (AK::Binary(BinOp::And, al, ar), ExprKind::And(xl, xr)) => {
+            and_parts(al, *xl, out);
+            and_parts(ar, *xr, out);
+        }
+        (_, kind) => out.push((a, Expr { kind, ty: x.ty })),
+    }
+}
+
+/// An assert of one condition; a comparison shows both sides when it fails.
+fn assert_one(message: String, x: Expr) -> Expr {
+    if let ExprKind::Cmp(op, l, r) = &x.kind {
+        if !matches!(l.ty, Ty::Param(_) | Ty::Error) {
+            let sides = vec![(**l).clone(), (**r).clone()];
+            return Expr { kind: ExprKind::Builtin(Builtin::AssertCmp { message, op: *op }, sides), ty: Ty::Void };
+        }
+    }
+    Expr { kind: ExprKind::Builtin(Builtin::Assert { message }, vec![x]), ty: Ty::Void }
 }
 
 /// Whether a `break` in `stmts` leaves the loop they are the body of: one in a nested loop leaves

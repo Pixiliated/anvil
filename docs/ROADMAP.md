@@ -431,6 +431,17 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M67: Proving ground, thirteenth round (v0.68)
+- [x] Fresh agents built a regular-expression line matcher and a build order, and gave round
+  twelve's formatter sorted keys and a chosen indent, from the specification alone: 163/163,
+  88/88 and 262/262 hidden tests; the matcher takes 1.16x a lazy-DFA Rust's time, the build order
+  0.68x
+- [x] What they found: a failed assert cut bytes and structs before where they part, and did not
+  say which side of an `&&` was false; mutate cut long values the same way; no `<` on bytes;
+  E0202 did not point at the function that took the name; arguments cannot be any bytes
+- [ ] Left for next: a map's get-or-set; mutants of placeholder values overwritten before any
+  read, in fields and elements; `cost` over inputs that grow in depth
+
 ## M66: What round twelve asked for (v0.67)
 - [x] `x = e else { }`: an assignment unwraps an Option or a Result as a `let` does
 - [x] `allow` reasons over several lines

@@ -927,6 +927,58 @@ test "the total of a list and its double" for all xs: [i64] {
 }
 
 #[test]
+fn a_failed_assert_says_where_values_part_and_which_part_of_an_and() {
+    // Round thirteen: bytes in a struct were cut at 8 on both sides, before where they part, and
+    // `assert(a && b)` did not say which was false.
+    let p = hello_project("assert_where");
+    p.write(
+        "src/where.anv",
+        r#"struct Report {
+    out: bytes,
+    code: i64,
+}
+
+fn report(s: str) -> Report {
+    return Report { out: s.to_bytes(), code: 0 };
+}
+
+test "bytes in a struct" {
+    assert(report("-\n.\n/\n0\n9\nZ\n_\na\nab\n") == report("-\n.\n/\n0\n9\nZ\n_\nb\nab\n"));
+}
+
+test "a map" {
+    let m: Map[str, i64] = ["a": 1, "b": 2];
+    assert(m == ["a": 1, "b": 3]);
+}
+
+test "an and" {
+    let n: i64 = 812;
+    assert(n > 0 && n == 811 && n < 1000);
+}
+
+test "an and stops at the first false part" {
+    var xs: [i64] = [1];
+    assert(xs.len() == 2 && xs.pop() == 1);
+}
+
+test "bytes in order" {
+    assert(b"b" < b"a");
+}
+"#,
+    );
+    let out = String::from_utf8_lossy(&p.anvil(&["test", "src/where.anv"]).stdout).to_string();
+    assert!(out.contains(r#"first difference at field out, byte 14: ...b".\n/\n0\n9\nZ\n_\na\nab\n" and ...b".\n/\n0\n9\nZ\n_\nb\nab\n""#), "{out}");
+    assert!(out.contains("first difference at key \"b\": 2 and 3"), "{out}");
+    assert!(out.contains("assertion failed at src/where.anv:21:5: n == 811, in n > 0 && n == 811 && n < 1000\n  left:  812\n  right: 811"), "{out}");
+    assert!(out.contains("xs.len() == 2, in xs.len() == 2 && xs.pop() == 1\n  left:  1\n  right: 2"), "{out}");
+    // An assert compares bytes in their order: this one is false.
+    assert!(out.contains("FAIL \"bytes in order\""), "{out}");
+    // Natively each part runs too: the backends agree on which tests fail.
+    let native = String::from_utf8_lossy(&p.anvil(&["test", "src/where.anv", "--native"]).stdout).to_string();
+    assert!(!native.contains("disagree") && native.contains("0 passed, 5 failed"), "{native}");
+}
+
+#[test]
 fn an_allow_reason_goes_on_over_several_lines() {
     // Round twelve: reasons of 180-230 columns, which the layout left on one line.
     let p = hello_project("allow_lines");

@@ -4,7 +4,7 @@
 pub mod gen;
 mod show;
 pub mod values;
-pub use show::{show, SHOWN_BYTES, SHOWN_CHARS, SHOWN_ITEMS};
+pub use show::{difference, show, show_whole, SHOWN_BYTES, SHOWN_CHARS, SHOWN_ITEMS};
 
 use anvil_front::ir::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -240,16 +240,10 @@ impl std::ops::Deref for Indices {
 /// which may be past what is written of them.
 fn compared(x: &Value, y: &Value, ty: &Ty, program: &Program) -> String {
     let mut out = format!("  left:  {}\n  right: {}", show(x, ty, program), show(y, ty, program));
-    if let (Value::Array(a), Value::Array(b), Ty::Array(elem)) = (x, y, ty) {
-        match a.iter().zip(b.iter()).position(|(p, q)| p != q) {
-            Some(i) => out.push_str(&format!(
-                "\n  first difference at element {i}: {} and {}",
-                show(&a[i], elem, program),
-                show(&b[i], elem, program)
-            )),
-            None if a.len() != b.len() => out.push_str(&format!("\n  lengths {} and {}", a.len(), b.len())),
-            None => {}
-        }
+    // Where they part, inside fields, elements and entries, with text and bytes shown there:
+    // the two sides above may be cut off before it.
+    if let Some(d) = show::difference(x, y, ty, program) {
+        out.push_str(&format!("\n  {d}"));
     }
     out
 }
@@ -1621,7 +1615,8 @@ impl<'p, 'h> Interp<'p, 'h> {
         let line = r.line.map_or(values::NO_LINE, |l| l as u32);
         let program = self.program;
         if let Some(vals) = &mut r.values {
-            vals.keep(line, v, what, || show(v, ty, program));
+            // Whole: `mutate` cuts the two runs' texts around where they part, not before it.
+            vals.keep(line, v, what, || show_whole(v, ty, program));
         }
     }
 
@@ -2246,6 +2241,7 @@ impl<'p, 'h> Interp<'p, 'h> {
                 let b = self.eval(r, frame)?;
                 Value::Bool(match (&a, &b) {
                     (Value::Bool(x), Value::Bool(y)) => cmp(*op, x, y),
+                    (Value::Bytes(x), Value::Bytes(y)) => cmp(*op, x.as_slice(), y.as_slice()),
                     // Arrays, structs, enums and maps have == and != only.
                     _ if *op == CmpOp::Eq => a == b,
                     _ if *op == CmpOp::Ne => a != b,
@@ -2611,6 +2607,13 @@ impl<'p, 'h> Interp<'p, 'h> {
                 }
                 Value::Void
             }
+            // The first part ran as `x`; the rest in order, each failing for itself.
+            Builtin::AssertAll => {
+                for part in &args[1..] {
+                    self.eval(part, frame)?;
+                }
+                Value::Void
+            }
             Builtin::AssertCmp { message, op } => {
                 let y = self.eval(&args[1], frame)?;
                 let holds = match (&x, &y) {
@@ -2618,6 +2621,7 @@ impl<'p, 'h> Interp<'p, 'h> {
                     (Value::F64(a), Value::F64(c)) => cmp(*op, a, c),
                     (Value::Bool(a), Value::Bool(c)) => cmp(*op, a, c),
                     (Value::Str(a), Value::Str(c)) => cmp(*op, a.as_bytes(), c.as_bytes()),
+                    (Value::Bytes(a), Value::Bytes(c)) => cmp(*op, a.as_slice(), c.as_slice()),
                     _ => (x == y) == (*op == CmpOp::Eq),
                 };
                 if !holds {

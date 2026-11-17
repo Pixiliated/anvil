@@ -860,6 +860,20 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M67 (v0.68)
+
+- **A failed assert says where the two sides part**, through fields, elements, map keys and
+  variants, showing text and bytes around that place; the sides above it stay as `show` writes
+  them, which traces and tests also read.
+- **`assert(a && b)` asserts each part in turn, as one statement.** The false part is named with
+  its sides and short-circuiting is kept. Hoisting the parts into statements of their own was
+  tried first: it added a step per part, which an upgrade must not do to approved usage (nine
+  files here and four agent projects grew).
+- **Bytes are ordered byte by byte, as str is**, and meet `ordered`; natively the same comparison
+  as text runs, so no new runtime.
+- **Arguments stay text.** Windows hands programs UTF-16, so bytes that are not UTF-8 cannot
+  arrive as an argument there anyway; the spec says to pass such values in a file or on stdin.
+
 ## M66 (v0.67)
 
 - **A parameter a function only reads is borrowed.** The caller keeps the value alive for the

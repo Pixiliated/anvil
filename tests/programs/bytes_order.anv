@@ -1,0 +1,40 @@
+// Bytes are ordered as str is: byte by byte, each byte as a number from 0 to 255, a prefix first.
+// They meet `ordered`, so generic code sorts by them.
+
+import std.list.{sort_by_key};
+
+struct Member {
+    key: bytes,
+    at: i64,
+}
+
+fn key_of(m: Member) -> bytes {
+    return m.key;
+}
+
+fn main() uses io {
+    let pairs: [[bytes]] = [
+        [b"a", b"b"],
+        [b"ab", b"a"],
+        [b"", b"\x00"],
+        [b"\x7f", b"\x80"],
+        [b"\xff", b"\xfe\xff"],
+        [b"same", b"same"],
+    ];
+    for p in pairs {
+        let a: bytes = p[0];
+        let c: bytes = p[1];
+        print("{a < c} {a <= c} {a > c} {a >= c} {a == c}");
+    }
+    // Stable: the two `b` members keep their order.
+    let members: [Member] = [
+        Member { key: b"b", at: 0 },
+        Member { key: b"\xc3\xa9", at: 1 },
+        Member { key: b"A", at: 2 },
+        Member { key: b"b", at: 3 },
+        Member { key: b"", at: 4 },
+    ];
+    for m in sort_by_key(xs: members, key: key_of) {
+        print("{m.key.hex()} {m.at}");
+    }
+}

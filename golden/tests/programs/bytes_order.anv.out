@@ -1,0 +1,13 @@
+exit: 0
+---
+true true false false false
+false false true true false
+true true false false false
+true true false false false
+false false true true false
+false true false true true
+ 4
+41 2
+62 0
+62 3
+c3a9 1

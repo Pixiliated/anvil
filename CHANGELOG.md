@@ -3,6 +3,18 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.68.0
+- Proving ground, round thirteen: a regular-expression line matcher (163/163 hidden tests, 1.16x
+  a lazy-DFA Rust's CPU time), a build order (88/88, 0.68x) and sorted keys and indents for round
+  twelve's formatter (262/262), each by a fresh agent from the specification alone.
+- A failed assert on values other than numbers and text says where they first part, inside
+  fields, elements, map keys and variants, with bytes and text shown around that place.
+- `assert(a && b)` asserts each part: the false one is named with its sides.
+- `mutate` shows a survivor's long values around where they part.
+- `<`, `<=`, `>` and `>=` on bytes, byte by byte; bytes meet `ordered`.
+- E0202 points at the function that took the name.
+- The spec says arguments are text and how to pass bytes.
+
 ## 0.67.0
 - What round twelve asked for and did not get in v0.66.
 - `place = value else { ... };`: an assignment unwraps an Option or a Result into a variable, a

@@ -650,7 +650,7 @@ UTF-8.
 | `s.to_bytes()` | a `str`'s UTF-8 bytes |
 | `b.len()`, `b[i]` | the length; byte `i` as an `i64` 0..=255 (bounds-checked) |
 | `b[from..to]`, `a + b` | a slice; the two joined |
-| `a == b`, `a != b` | same bytes |
+| `a == b`, `a < b`, ... | same bytes; ordered byte by byte, a prefix first (see Equality) |
 | `b.to_str()` | `Option[str]`: `Some` when the bytes are UTF-8 |
 | `b.hex()` | two lowercase hex digits per byte: `"00ff"` |
 | `b.to_array()` | each byte as an `i64` |
@@ -713,7 +713,7 @@ let leaf: Tree[str] = Tree.Leaf("a");
 
 | Constraint | Types | Allows |
 |---|---|---|
-| `ordered` | i64, f64, str | `<`, `<=`, `>`, `>=` |
+| `ordered` | i64, f64, str, bytes | `<`, `<=`, `>`, `>=` |
 | `text` | i64, f64, bool, str | print, interpolation |
 | `key` | i64, str | map keys |
 
@@ -777,8 +777,9 @@ let a: f64[m^2] = Circle { r: 1.0[m] }.area();
 `==` and `!=` work on any two values of the same type, except functions and values that hold
 them (E0411). Arrays, structs, enums and maps are equal
 when every part is: the same length, fields, variant and payload, keys and values. Floats
-compare as IEEE values everywhere, so `[nan] != [nan]` and `[0.0] == [-0.0]`. Only `i64`, `f64`
-and `str` are ordered.
+compare as IEEE values everywhere, so `[nan] != [nan]` and `[0.0] == [-0.0]`. Only `i64`, `f64`,
+`str` and `bytes` are ordered; `str` and `bytes` byte by byte, each byte a number from 0 to 255, a
+prefix before what it begins (`b"ab" < b"b"`, `b"a" < b"ab"`, `b"\x7f" < b"\x80"`).
 
 ## Enums and match
 
@@ -904,7 +905,7 @@ target's bounds are checked.
 | `exit(code)` | ends the program with the code (0..=255, else a panic); nothing after it runs, so it ends a function's path like `return`; in a test it is a failure; needs `uses io` |
 | `env(name)` | `Option[str]`: the environment variable; names starting `ANVIL_` are the runtime's and read as `None`; needs `uses io` |
 | `list_dir(path)` | `Result[[str], FileError]`: the names in the directory, sorted bytewise; needs `uses fs` |
-| `assert(cond)` | panics if `cond` is false. A comparison of numbers, booleans or text also shows both sides, text quoted and, when long, cut to where the sides first differ. In a test, a comparison of anything else is written out beside the panic, and two arrays say where they part |
+| `assert(cond)` | panics if `cond` is false. A comparison of numbers, booleans or text also shows both sides, text quoted and, when long, cut to where the sides first differ. In a test, a comparison of anything else is written out beside the panic with where the two first part: `first difference at field out, byte 14: ...b".\n/\na"... and ...b".\n/\nb"...` (through fields, elements, map keys and variants, text and bytes shown around the place). `assert(a && b)` asserts each part in turn: the false one is named, with its sides, and `b` is not evaluated when `a` is false |
 | `sqrt(x)` | square root of an `f64`, halving the unit |
 | `abs(x)` | absolute value of `i64` (panics on `i64` minimum) or `f64` |
 | `to_f64(i)` | `i64` to dimensionless `f64` |
@@ -946,7 +947,9 @@ fn main() uses io, fs {
 ```
 
 - A program reads its **arguments** with `args()` and its **standard input** a line at a time
-  with `read_line()`. Both are io: a run of a program gives it both.
+  with `read_line()`. Both are io: a run of a program gives it both. Arguments are text: what
+  the system passes is read as UTF-8 (Windows passes UTF-16, which arrives as its UTF-8), so a
+  value that must be any bytes comes in a file or on stdin, not as an argument.
 - `read_file` and `write_file` take a path relative to the **working directory** (or absolute);
   `/` separates directories on every platform. Text is UTF-8 both ways and written byte for byte.
 - A failure is a `FileError`, a built-in enum whose variants are, in order, `NotFound` (no such
@@ -1444,7 +1447,8 @@ reason; one naming a column no mutant starts at is stale and lists the columns t
 A long reason of any `allow` goes on in strings on the lines after it, one level in, joined by a
 space: `allow mutants "a sentinel: callers ask only whether it is"` then `"below 0"`. A stale allow says
 how many of its mutants only usage killed (they change nothing but the steps taken, so its reason
-may still hold, kept true by a test's approved steps). Mutation testing is not part of `verify`: it runs every test once per mutant.
+may still hold, kept true by a test's approved steps). A survivor's values, when long, are shown around where the original's and the mutant's first
+part, not cut off before it. Mutation testing is not part of `verify`: it runs every test once per mutant.
 The standard library's modules, which ship in the binary, are measured by their own tests.
 
 `anvil-mcp` serves the same commands, except `watch` and `lsp`, as MCP tools over stdio (`type-at` is

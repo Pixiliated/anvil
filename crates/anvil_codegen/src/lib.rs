@@ -3148,11 +3148,12 @@ impl<'a, 'b> Gen<'a, 'b> {
                 };
                 self.b.ins().fcmp(cc, a, c)
             }
-            Ty::Bytes => {
+            Ty::Bytes if matches!(op, CmpOp::Eq | CmpOp::Ne) => {
                 let same = self.call_rt("anvil_str_eq", &[a, c]).unwrap();
                 self.b.ins().icmp_imm_s(icc, same, 1)
             }
-            Ty::Str => {
+            // Natively bytes are text's objects, ordered byte by byte alike.
+            Ty::Str | Ty::Bytes => {
                 let order = self.call_rt("anvil_str_cmp", &[a, c]).unwrap();
                 self.b.ins().icmp_imm_s(icc, order, 0)
             }
@@ -3548,6 +3549,12 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let found = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, r, 0);
                 return self.option(*eid, found, |_| vec![r]);
             }
+            Builtin::AssertAll => {
+                for part in bargs {
+                    self.expr(part);
+                }
+                return Vec::new();
+            }
             Builtin::AssertCmp { message, op } if matches!(bargs[0].ty, Ty::Bytes) => {
                 let a = self.expr(&bargs[0])[0];
                 let c = self.expr(&bargs[1])[0];
@@ -3787,6 +3794,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::LeadingZeros
             | Builtin::TrailingZeros
             | Builtin::AssertCmp { .. }
+            | Builtin::AssertAll
             | Builtin::StrFindFrom { .. }
             | Builtin::BytesWordAt { .. }
             | Builtin::BytesOf { .. }
