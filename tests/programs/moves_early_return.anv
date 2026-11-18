@@ -1,0 +1,57 @@
+// A field read into a call moves out of its struct when only uses before it name the struct
+// whole: an early `return g;` above the read cannot run after it. One that comes after (a branch
+// of the `if` whose condition reads the field) still keeps it.
+
+struct Groups {
+    sink: [i64],
+    flag: i64,
+    group: [i64],
+}
+
+fn put(s: [i64], b: i64) -> [i64] {
+    var t: [i64] = s;
+    t.push(b);
+    return t;
+}
+
+// The output buffer is handed on, not copied, on every flush.
+fn flush(g: Groups, last: bool) -> Groups {
+    if last && g.group.len() == 0 {
+        return g;
+    }
+    var s: [i64] = put(s: g.sink, b: g.flag);
+    for b in g.group {
+        s = put(s: s, b: b);
+    }
+    return Groups { sink: s, flag: 0, group: [] };
+}
+
+fn total(xs: [i64]) -> i64 {
+    var t: i64 = 0;
+    for x in xs {
+        t = t + x;
+    }
+    return t;
+}
+
+// Here the struct is returned whole after the field is read, in the branch: kept, so the
+// returned struct still holds its sink.
+fn checked(g: Groups) -> Groups {
+    if total(g.sink) > 10 {
+        return g;
+    }
+    return Groups { sink: [], flag: g.flag, group: g.group };
+}
+
+fn main() uses io {
+    var g: Groups = Groups { sink: [], flag: 0, group: [] };
+    for i in 0..200 {
+        g.flag = i % 8;
+        g.group = [i, i + 1, i + 2];
+        g = flush(g: g, last: false);
+    }
+    g = flush(g: g, last: true);
+    print("{g.sink.len()} {total(g.sink)}");
+    let kept: Groups = checked(Groups { sink: [5, 6, 7], flag: 1, group: [] });
+    print("{kept.sink.len()} {total(kept.sink)}");
+}

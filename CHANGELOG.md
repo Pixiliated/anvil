@@ -3,6 +3,17 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.70.0
+- Proving ground, round fourteen: a paragraph filler (104/104 hidden tests, 1.29x Rust's CPU time),
+  an LZSS compressor (114/114, 2.96x) and line numbers and case folding for round thirteen's
+  matcher (130/130), each by a fresh agent from the specification alone.
+- A field read moves out of its struct when only uses before it name the struct whole: an early
+  `return g;` no longer makes every later read of a field a copy.
+- A test that fails inside a function it called says where in the test.
+- `golden check` lists each case not approved yet with its arguments, stdin and first lines.
+- `mutate` negates a condition that has no operator of its own.
+- `compare` names one program in two modes by its arguments.
+
 ## 0.69.0
 - What round thirteen asked for and did not get in v0.68.
 - `m.get_or_set(key: k, value: v)`: the value held for `k`, set to `v` when there was none, in

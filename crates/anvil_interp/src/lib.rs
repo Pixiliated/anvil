@@ -343,6 +343,9 @@ pub struct Interp<'p, 'h> {
     written: HashMap<String, Rc<Vec<u8>>>,
     /// Running a test, where `exit` is a failure.
     in_test: bool,
+    /// In a test: the site of the test's own call that a panic left, when it panicked in a
+    /// function the test called.
+    test_call: Option<String>,
     depth: usize,
     /// Statements and loop iterations left before the run stops; None is unlimited.
     steps_left: Option<u64>,
@@ -688,6 +691,7 @@ impl<'p, 'h> Interp<'p, 'h> {
             random: Random::default(),
             written: HashMap::new(),
             in_test: false,
+            test_call: None,
             depth: 0,
             steps_left: max_steps,
             taken: 0,
@@ -783,7 +787,15 @@ pub fn run_test_with(
     }
     let r = it.block(&test.body, &mut frame);
     it.finish();
-    let sides = it.sides.take();
+    let mut sides = it.sides.take();
+    // Where in the test the panic came from, when it was in a function the test called.
+    if let Some(site) = it.test_call.take() {
+        let line = format!("  called from the test at {site}");
+        sides = Some(match sides {
+            Some(s) => format!("{s}\n{line}"),
+            None => line,
+        });
+    }
     match r.map_err(|u| *u) {
         Ok(_) => Ok(()),
         Err(Unwind::Panic(m)) => Err(TestFail::Panic(m, sides)),
@@ -1731,6 +1743,15 @@ impl<'p, 'h> Interp<'p, 'h> {
         let line = self.line_now();
         let result = self.call_body(fid, args);
         self.at_line(line);
+        // A panic leaving a call the test itself made: where in the test (round fourteen's failure
+        // named only the panic inside a helper twenty asserts called).
+        if self.in_test && self.depth == 1 && !site.is_empty() && self.test_call.is_none() {
+            if let Err(u) = &result {
+                if matches!(**u, Unwind::Panic(_)) {
+                    self.test_call = Some(site.to_string());
+                }
+            }
+        }
         if let (Some(r), Ok(v)) = (&mut self.rec, &result) {
             r.leave(Some(v), [self.taken, self.allocated, self.copied], self.depth);
         }

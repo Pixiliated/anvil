@@ -860,6 +860,16 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M69 (v0.70)
+
+- **A field move counts only the uses after it.** The statement is in no loop, so what comes
+  before it in the function cannot run after it; the uses come from the backward walk as it passes
+  each statement, read before the statement is marked (marked, `g.group` read last is
+  `Field(Move(g))`, which would look like a use of `g` whole). A branch beside the statement may
+  still be counted, which only keeps more.
+- **The test's call site goes beside the panic, not into it**, as the sides of a failed assert do:
+  native runs compare panics with the interpreter's, and only the interpreter knows the site.
+
 ## M68 (v0.69)
 
 - **`get_or_set` is `set` with a flag**, not an operation of its own: every analysis that knows

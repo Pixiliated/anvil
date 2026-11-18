@@ -979,6 +979,42 @@ test "bytes in order" {
 }
 
 #[test]
+fn smaller_things_round_fourteen_asked_for() {
+    let p = hello_project("round_fourteen");
+    // A failure inside a helper also says where in the test it was called from.
+    p.write(
+        "src/helper.anv",
+        "fn hits(n: i64) -> i64 {\n    if n < 0 {\n        panic(\"a bad pattern in a test\");\n    }\n    return n;\n}\n\n\
+         test \"many calls\" {\n    assert(hits(1) == 1);\n    assert(hits(-2) == 0);\n}\n",
+    );
+    p.write(
+        "src/pick.anv",
+        "pub fn pick(fold: bool) -> i64 {\n    if fold {\n        return 1;\n    }\n    return 0;\n}\n\n\
+         test \"pick\" {\n    assert(pick(true) == 1);\n}\n",
+    );
+    let out = String::from_utf8_lossy(&p.anvil(&["test", "src/helper.anv"]).stdout).to_string();
+    assert!(out.contains("called from the test at src/helper.anv:10:12"), "{out}");
+    // A condition with no operator is negated by mutate.
+    let v = json_of(&p.anvil(&["mutate", "src/pick.anv", "--json"]));
+    let negated = v["mutants"].as_array().unwrap().iter().find(|m| m["from"] == "fold" && m["to"] == "!fold");
+    assert_eq!(negated.map(|m| m["status"].clone()), Some(serde_json::json!("killed")), "{v}");
+    // Each case not approved yet is listed with what it is given and what it prints now.
+    p.write("src/hello.anv", "fn main() uses io {\n    print(\"{args().len()} {read_stdin().len()}\");\n}\n");
+    assert!(p.anvil(&["golden", "add", "src/hello.anv", "two", "--", "a", "b"]).status.success());
+    assert!(p.anvil(&["golden", "add", "src/hello.anv", "fed", "--stdin-text", "abc"]).status.success());
+    let out = String::from_utf8_lossy(&p.anvil(&["golden", "check", "src/hello.anv"]).stdout).to_string();
+    assert!(out.contains("  case `two`: `a` `b`\n"), "{out}");
+    assert!(out.contains("  case `fed`: no arguments, 3 byte(s) of stdin\n"), "{out}");
+    assert!(out.contains("    | 2 0\n") && out.contains("    | 0 3\n"), "{out}");
+    // One program timed in two modes is told apart by its arguments.
+    let out = String::from_utf8_lossy(
+        &p.anvil(&["compare", "src/hello.anv", "src/hello.anv", "--rounds", "3", "--", "x", "--", "y", "z"]).stdout,
+    )
+    .to_string();
+    assert!(out.contains("src/hello.anv -- x: ") && out.contains("src/hello.anv -- y z: "), "{out}");
+}
+
+#[test]
 fn mutate_lists_survivors_by_kind() {
     // Round thirteen read 86 survivors in one list to find the six that were real gaps.
     let p = hello_project("survivor_kinds");

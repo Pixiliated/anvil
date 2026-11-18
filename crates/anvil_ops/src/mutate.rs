@@ -157,6 +157,7 @@ impl Sites<'_> {
                 self.expr(e);
             }
             StmtKind::If { cond, then, else_ } => {
+                self.negate(cond);
                 self.expr(cond);
                 self.block(then);
                 match else_.as_deref() {
@@ -166,6 +167,7 @@ impl Sites<'_> {
                 }
             }
             StmtKind::While { cond, body } => {
+                self.negate(cond);
                 self.expr(cond);
                 self.block(body);
             }
@@ -193,6 +195,23 @@ impl Sites<'_> {
         }
     }
 
+    /// A condition with no operator of its own (`if fold`, `while more(xs)`) becomes its negation;
+    /// one with an operator is mutated there already (round fourteen's `if fold` had nothing to
+    /// mutate, so no test was shown to need it).
+    fn negate(&mut self, cond: &ast::Expr) {
+        if matches!(
+            cond.kind,
+            ExprKind::Name(_)
+                | ExprKind::Field(..)
+                | ExprKind::Call { .. }
+                | ExprKind::Method { .. }
+                | ExprKind::Index(..)
+        ) {
+            let text = self.text[cond.span.start..cond.span.end].to_string();
+            self.add(cond.span.start, cond.span.end, format!("!{text}"), &text, &format!("!{text}"));
+        }
+    }
+
     fn expr(&mut self, e: &ast::Expr) {
         match &e.kind {
             ExprKind::Int(v) => {
@@ -213,6 +232,7 @@ impl Sites<'_> {
             ExprKind::Float(..) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Name(_) | ExprKind::Result => {}
             ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Paren(x) => self.expr(x),
             ExprKind::If(c, a, b) => {
+                self.negate(c);
                 self.expr(c);
                 self.expr(a);
                 self.expr(b);

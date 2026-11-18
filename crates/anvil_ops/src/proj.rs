@@ -142,6 +142,13 @@ pub fn golden_check(root: &Path, file: Option<&str>, native: bool, release: bool
     let mut text = String::new();
     for c in &bad {
         text.push_str(&format!("{} {}: {}\n", c.status.to_uppercase(), c.file, c.detail.as_deref().unwrap_or("")));
+        let unapproved: Vec<String> = c
+            .each
+            .iter()
+            .filter(|e| e["status"] == "missing" && e["case"].as_str().is_some_and(|n| !n.is_empty()))
+            .map(|e| e["case"].as_str().unwrap_or("").to_string())
+            .collect();
+        text.push_str(&golden::unapproved_lines(&project, &c.file, &unapproved));
     }
     let backends = match (native, release) {
         (_, true) => "interpreter, native and release",

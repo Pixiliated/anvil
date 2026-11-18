@@ -235,8 +235,10 @@ The last read of a **place** (a field or an element) moves the same way when not
 the statement reads that place, a place around it or one inside it, and either the statement
 writes the place again or the variable holding it is not read again and the place is reached
 by fields alone. A place reached by fields alone also moves out of a variable that is read again,
-when the statement is in no loop and nothing anywhere else in the function names the variable whole
-or a place that may hold this one: `let cur: [i64] = w.cur;` moves although `w.cols` is read later:
+when the statement is in no loop and nothing that comes after it names the variable whole or a
+place that may hold this one (what comes before cannot run again after it, so an early
+`if done { return w; }` does not stop it): `let cur: [i64] = w.cur;` moves although `w.cols` is
+read later:
 
 ```
 bag.items = add(xs: bag.items, x: 1);                  // the field is handed over and back
@@ -908,7 +910,7 @@ target's bounds are checked.
 | `exit(code)` | ends the program with the code (0..=255, else a panic); nothing after it runs, so it ends a function's path like `return`; in a test it is a failure; needs `uses io` |
 | `env(name)` | `Option[str]`: the environment variable; names starting `ANVIL_` are the runtime's and read as `None`; needs `uses io` |
 | `list_dir(path)` | `Result[[str], FileError]`: the names in the directory, sorted bytewise; needs `uses fs` |
-| `assert(cond)` | panics if `cond` is false. A comparison of numbers, booleans or text also shows both sides, text quoted and, when long, cut to where the sides first differ. In a test, a comparison of anything else is written out beside the panic with where the two first part: `first difference at field out, byte 14: ...b".\n/\na"... and ...b".\n/\nb"...` (through fields, elements, map keys and variants, text and bytes shown around the place). `assert(a && b)` asserts each part in turn: the false one is named, with its sides, and `b` is not evaluated when `a` is false |
+| `assert(cond)` | panics if `cond` is false. A comparison of numbers, booleans or text also shows both sides, text quoted and, when long, cut to where the sides first differ. In a test, a comparison of anything else is written out beside the panic with where the two first part: `first difference at field out, byte 14: ...b".\n/\na"... and ...b".\n/\nb"...` (through fields, elements, map keys and variants, text and bytes shown around the place). `assert(a && b)` asserts each part in turn: the false one is named, with its sides, and `b` is not evaluated when `a` is false. A test that fails inside a function it called also says where in the test: `called from the test at FILE:LINE:COL` |
 | `sqrt(x)` | square root of an `f64`, halving the unit |
 | `abs(x)` | absolute value of `i64` (panics on `i64` minimum) or `f64` |
 | `to_f64(i)` | `i64` to dimensionless `f64` |
@@ -1237,7 +1239,8 @@ program that reads arguments, the environment or stdin is given them by `golden/
 `golden approve` report a file there that belongs to no program, and where it should be),
 written by hand, or by `anvil golden add FILE CASE -- ARGS` (`--stdin F` gives the bytes of F as
 its stdin, or `--stdin-text TEXT` the text itself, with nothing added; with no CASE it writes the
-file's own `golden/<file>.in`; an input already there is
+file's own `golden/<file>.in` (`golden check` lists each case not approved yet on lines of its own,
+with its arguments, its stdin's size and the first lines it prints now); an input already there is
 never written over): a line `arg: VALUE` per argument and
 `env: NAME=value` per variable, then
 `---`, then the stdin byte for byte (with no stdin, the `---` line may be left out). Without one,
@@ -1452,7 +1455,8 @@ A long reason of any `allow` goes on in strings on the lines after it, one level
 space: `allow mutants "a sentinel: callers ask only whether it is"` then `"below 0"`. A stale allow says
 how many of its mutants only usage killed (they change nothing but the steps taken, so its reason
 may still hold, kept true by a test's approved steps). A survivor's values, when long, are shown around where the original's and the mutant's first
-part, not cut off before it. Survivors are listed by kind, the likeliest test gaps first: those whose
+part, not cut off before it. A condition with no operator of its own (`if fold`, `while more(xs)`)
+is negated, as an operator is swapped. Survivors are listed by kind, the likeliest test gaps first: those whose
 value differed but that no test looked at, then those whose value never differed (an input no test
 gives, or a placeholder overwritten before any read), then those no test reaches; `--json` gives
 each one's `kind` and the counts in `survivor_kinds`. Mutation testing is not part of `verify`: it runs every test once per mutant.

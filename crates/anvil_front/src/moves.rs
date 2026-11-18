@@ -54,10 +54,13 @@ pub fn mark(program: &mut Program) {
         bodies.push((Live::new(), &t.locals, &mut t.body));
     }
     for (pinned, locals, body) in bodies {
-        let mut used = Vec::new();
-        uses(body, &mut used);
-        let walk =
-            Walk { locals, uses: used, pinned, handed: RefCell::new(Vec::new()), dead: RefCell::new(Vec::new()) };
+        let walk = Walk {
+            locals,
+            later: RefCell::new(Vec::new()),
+            pinned,
+            handed: RefCell::new(Vec::new()),
+            dead: RefCell::new(Vec::new()),
+        };
         walk.block(body, &Live::new(), None, true);
         for d in walk.dead.into_inner() {
             // A generic's instances share their lines.
@@ -461,8 +464,10 @@ type HandedArg = (String, LocalId, Vec<Seg>, Option<&'static str>);
 
 struct Walk<'a> {
     locals: &'a [Local],
-    /// Every use of a local in the body, read or written, as the place it names (see `uses`).
-    uses: Vec<(LocalId, Vec<Seg>)>,
+    /// The uses, read or written, of the statements the backward walk has passed: those that come
+    /// after the one being marked (and, of an `if` or a `match`, perhaps a branch beside it, which
+    /// only makes the rule they serve keep more). See `uses`.
+    later: RefCell<Vec<(LocalId, Vec<Seg>)>>,
     pinned: Live,
     handed: RefCell<Vec<HandedArg>>,
     /// `let`s whose literal value is never read (see `Program::dead_inits`).
@@ -498,7 +503,12 @@ impl Walk<'_> {
                 Stmt::Line(id) => self.dead.borrow_mut().extend(unlined.drain(..).map(|n| (n, *id))),
                 _ => {}
             }
+            // Its uses as written: once marked, `g.group` read last is `Field(Move(g))`, which would
+            // read as a use of `g` whole.
+            let mut its = Vec::new();
+            uses(std::slice::from_ref(&s), &mut its);
             let before = self.stmt(&mut s, &live, lp, true);
+            self.later.borrow_mut().extend(its);
             let held = holding_after(&s, &before);
             out.extend(self.drops(&held, &live).into_iter().rev());
             out.push(s);
@@ -598,12 +608,14 @@ impl Walk<'_> {
                 return (Act::Take, "");
             }
             // Still live, but only for other fields: `let cur = w.cur;` before `w.cols` is read.
-            // Taken where nothing else in the function, before or after, uses the local whole or
-            // a place that may hold this one, and the statement runs once (not in a loop). A use
-            // of the local whole has the empty path, which overlaps every place, so it is counted.
-            let mine = all.iter().filter(|x| x.local == l && overlap(&x.path, &o.path)).count();
-            let anywhere = self.uses.iter().filter(|(u, p)| *u == l && overlap(p, &o.path)).count();
-            if !looping && by_fields(&o.path) && target.is_none_or(|t| !overlap(t, &o.path)) && anywhere == mine {
+            // Taken where nothing that comes after uses the local whole or a place that may hold
+            // this one, and the statement runs once (not in a loop), so nothing before it can run
+            // again after it: `if done { return w; }` above the read does not keep it (round
+            // fourteen's compressor copied its output buffer for that). A use of the local whole
+            // has the empty path, which overlaps every place, so it is counted; this statement's
+            // other reads are `apart` already.
+            let later = self.later.borrow().iter().any(|(u, p)| *u == l && overlap(p, &o.path));
+            if !looping && by_fields(&o.path) && target.is_none_or(|t| !overlap(t, &o.path)) && !later {
                 return (Act::Take, "");
             }
         }

@@ -431,6 +431,18 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M69: Proving ground, fourteenth round (v0.70)
+- [x] Fresh agents built a paragraph filler and an LZSS compressor, and gave round thirteen's
+  matcher line numbers and case folding, from the specification alone: 104/104, 114/114 and
+  130/130 hidden tests; the filler takes 1.29x Rust's time, the compressor 2.96x
+- [x] What they found: an early `return g;` kept a later field read from moving, so a refactor
+  copied the compressor's output buffer each flush (636,800 bytes in the golden that shows it);
+  a failure inside a helper did not say where in the test; unapproved golden cases on one
+  900-column line; `mutate` did not negate `if fold`; `compare` named one program in two modes
+  alike
+- [ ] Left for next: a written file's bytes in its golden; `xs.truncate(n)`; `hot` by line; the
+  compressor's 3x Rust
+
 ## M68: What round thirteen asked for (v0.69)
 - [x] `m.get_or_set(key: k, value: v)`: one lookup to number names as they come
 - [x] `mutate` lists survivors by kind, the likeliest test gaps first

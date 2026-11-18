@@ -780,6 +780,55 @@ pub fn check_file(
     done
 }
 
+/// Lines printed now in each output shown for a case not approved yet.
+const PREVIEW_LINES: usize = 3;
+
+/// For `golden check`: each case of `file` with no approved output, a line or few of its own, with
+/// what it is given and the start of what it prints now (round fourteen read 14 such cases off one
+/// 900-character line, then each file by hand).
+pub(crate) fn unapproved_lines(project: &Project, file: &str, cases: &[String]) -> String {
+    let mut out = String::new();
+    for case in cases {
+        let name = format!("{file}.{case}");
+        let given = match read_input(project, &name) {
+            Ok(i) => {
+                let args: Vec<String> = i.args.iter().map(|a| format!("`{a}`")).collect();
+                let args = if args.is_empty() { "no arguments".to_string() } else { args.join(" ") };
+                if i.stdin.is_empty() {
+                    args
+                } else {
+                    format!("{args}, {} byte(s) of stdin", i.stdin.len())
+                }
+            }
+            Err(e) => e,
+        };
+        out.push_str(&format!(
+            "  case `{case}`: {given}
+"
+        ));
+        let now = out_dir(project).join(format!("{name}.out"));
+        if let Ok(text) = std::fs::read(&now) {
+            let text = String::from_utf8_lossy(&text);
+            let lines: Vec<&str> = text.lines().collect();
+            for l in lines.iter().take(PREVIEW_LINES) {
+                let shown: String = l.chars().take(100).collect();
+                out.push_str(&format!(
+                    "    | {shown}
+"
+                ));
+            }
+            if lines.len() > PREVIEW_LINES {
+                out.push_str(&format!(
+                    "    | ... {} more line(s) in {}\n",
+                    lines.len() - PREVIEW_LINES,
+                    rel(project, &now)
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// Runs a golden that has no approved output yet and writes what it prints to out/golden, so it
 /// can be read before it is approved; says where, or why it could not.
 fn preview(project: &Project, name: &str, program: Program, max_steps: Option<u64>) -> String {

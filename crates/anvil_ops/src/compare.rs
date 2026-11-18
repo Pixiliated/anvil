@@ -592,6 +592,12 @@ pub fn compare(
         "b_args": b_args,
     });
     let mut text = String::new();
+    // One program in two modes is told apart by its arguments, not its name, which is the same
+    // (round fourteen read "src/lz.anv is 4.79x as fast as src/lz.anv").
+    let (la, lb) = match b_args {
+        Some(rest) => (format!("{a} -- {}", input.args.join(" ")), format!("{b} -- {}", rest.join(" "))),
+        None => (a.to_string(), b.to_string()),
+    };
     // A run that fails is rarely what was meant to be timed: say so before the times.
     for (i, file) in [a, b].iter().enumerate() {
         if exits[i] != 0 {
@@ -599,10 +605,9 @@ pub fn compare(
             text.push_str(&format!("{file} exited {}{said}\n", exits[i]));
         }
     }
-    for s in [&v["a"], &v["b"]] {
+    for (s, label) in [(&v["a"], &la), (&v["b"], &lb)] {
         text.push_str(&format!(
-            "{}: {:.3} s at best, {:.3} s typically\n",
-            s["file"].as_str().unwrap_or(""),
+            "{label}: {:.3} s at best, {:.3} s typically\n",
             s["min"].as_f64().unwrap_or(0.0),
             s["median"].as_f64().unwrap_or(0.0),
         ));
@@ -610,7 +615,7 @@ pub fn compare(
     let percent = noise * 100.0;
     match winner {
         Some(w) => {
-            let (fast, slow) = if w == "a" { (a, b) } else { (b, a) };
+            let (fast, slow) = if w == "a" { (&la, &lb) } else { (&lb, &la) };
             let ratio = v["ratio"].as_f64().unwrap_or(0.0);
             text.push_str(&format!("{fast} is {ratio:.2}x as fast as {slow}; these runs move by {percent:.1}%\n"));
         }
