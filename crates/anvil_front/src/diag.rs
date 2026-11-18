@@ -339,7 +339,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
         }
         "E0406" => {
             "Unknown method. Arrays have len(), push(x) and pop(); str has len(), contains, find, \
-                    starts_with, ends_with and split; maps have len(), has, get, set, remove, keys and values. \
+                    starts_with, ends_with and split; maps have len(), has, get, set, get_or_set, remove, keys and values. \
                     push, pop, set and remove change the value in place, so they need a var. Other types \
                     have no methods: write a function."
         }

@@ -163,7 +163,13 @@ pub fn golden_check(root: &Path, file: Option<&str>, native: bool, release: bool
 /// `golden add FILE CASE -- ARGS`: writes the case's input, `<file>.<case>.in`, with its arguments
 /// and, from `stdin`, its standard input. It is checked and approved like any other golden.
 /// Writes a golden case's input; with no case, the input of the file's own golden run.
-pub fn golden_add(root: &Path, file: &str, case: Option<&str>, args: &[String], stdin: Option<&str>) -> Report {
+/// `stdin` is a file whose bytes are the case's stdin, or `Text(..)` the text itself.
+pub enum Stdin<'a> {
+    File(&'a str),
+    Text(&'a str),
+}
+
+pub fn golden_add(root: &Path, file: &str, case: Option<&str>, args: &[String], stdin: Option<Stdin>) -> Report {
     let project = try_or_usage!(Project::discover(root));
     let rel = try_or_usage!(select(&project, root, Some(file))).remove(0);
     if let Some(case) =
@@ -181,20 +187,26 @@ pub fn golden_add(root: &Path, file: &str, case: Option<&str>, args: &[String], 
         return Report::usage(format!("{shown} is already there: edit it, or remove it to write it again"));
     }
     let mut bytes: Vec<u8> = args.iter().flat_map(|a| format!("arg: {a}\n").into_bytes()).collect();
-    if let Some(f) = stdin {
-        match std::fs::read(root.join(f)) {
+    match stdin {
+        Some(Stdin::File(f)) => match std::fs::read(root.join(f)) {
             Ok(input) => {
                 bytes.extend_from_slice(b"---\n");
                 bytes.extend(input);
             }
             Err(e) => return Report::usage(format!("cannot read {f}: {e}")),
+        },
+        // The text as given, with nothing added: a short input needs no file of its own.
+        Some(Stdin::Text(t)) => {
+            bytes.extend_from_slice(b"---\n");
+            bytes.extend_from_slice(t.as_bytes());
         }
+        None => {}
     }
     let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, &bytes));
     if let Err(e) = written {
         return Report::error(format!("cannot write {shown}: {e}"));
     }
-    let v = json!({ "ok": true, "file": rel, "case": case, "input": shown, "args": args, "stdin": stdin.is_some() });
+    let v = json!({ "ok": true, "file": rel, "case": case, "input": shown, "args": args, "stdin": bytes.windows(4).any(|w| w == b"---\n") });
     let text = format!(
         "wrote {shown}: `anvil golden check {rel}` shows what the case prints, and `anvil golden approve {rel}` approves it\n"
     );

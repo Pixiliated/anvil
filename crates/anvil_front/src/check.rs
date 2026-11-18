@@ -5171,7 +5171,7 @@ impl<'a> Checker<'a> {
         let m = method.name.as_str();
         // The receiver's type says whose method this is. Built-in mutating methods need the
         // receiver as a place, so its type is learned quietly first.
-        let mutating = matches!(m, "push" | "pop" | "set" | "remove");
+        let mutating = matches!(m, "push" | "pop" | "set" | "get_or_set" | "remove");
         let pre = if mutating { None } else { Some(self.expr(b, receiver)) };
         let rt = match &pre {
             Some(x) => x.ty.clone(),
@@ -5185,9 +5185,9 @@ impl<'a> Checker<'a> {
         if self.has_methods(&rt) {
             return self.user_method(b, e, receiver, (rt, pre), method, args);
         }
-        // `set` and `replace` name their two arguments, like any call with two parameters; the
+        // `set`, `get_or_set` and `replace` name their two arguments, like any call with two parameters; the
         // rest take one or none.
-        if m != "set" && m != "replace" && m != "find_from" {
+        if m != "set" && m != "get_or_set" && m != "replace" && m != "find_from" {
             for a in args {
                 if let Some(n) = &a.name {
                     self.err(Diagnostic::new("E0304", n.span, format!("`{m}` takes positional arguments")).fix1(
@@ -5368,7 +5368,7 @@ impl<'a> Checker<'a> {
                          checked_div, checked_neg, bit_len, leading_zeros and trailing_zeros"
                     }
                     Ty::Bytes => "bytes have len, to_str, hex, to_array and word_at",
-                    Ty::Map(..) => "maps have len, has, get, set, remove, keys and values",
+                    Ty::Map(..) => "maps have len, has, get, set, get_or_set, remove, keys and values",
                     _ => "only arrays, str and maps have methods; write a function that takes the value",
                 };
                 let mut d = Diagnostic::new("E0406", method.span, format!("{t} has no method `{m}`")).note(have, None);
@@ -5484,8 +5484,36 @@ impl<'a> Checker<'a> {
                         key: Box::new(key),
                         value: Box::new(value),
                         at: self.site(e.span),
+                        get: false,
                     },
                     ty: Ty::Void,
+                }
+            }
+            // One lookup where `get`, then `set` on a miss, takes two or three (round thirteen's
+            // build order numbered every name so).
+            ("get_or_set", Ty::Map(k, v)) => {
+                // It reads the map, as `get` does.
+                b.meta[local].used = true;
+                self.note_alloc(b, e.span, "`get_or_set`");
+                let params = vec![("key".to_string(), *k), ("value".to_string(), *v.clone())];
+                if self.check_args("get_or_set", e.span, args, &params, None) != Some(true) {
+                    for a in args {
+                        self.expr(b, &a.value);
+                    }
+                    return Self::err_expr();
+                }
+                let key = self.expect(b, &args[0].value, &params[0].1);
+                let value = self.expect(b, &args[1].value, &params[1].1);
+                Expr {
+                    kind: ExprKind::MapSet {
+                        local,
+                        path,
+                        key: Box::new(key),
+                        value: Box::new(value),
+                        at: self.site(e.span),
+                        get: true,
+                    },
+                    ty: *v,
                 }
             }
             ("remove", Ty::Map(k, _)) => {

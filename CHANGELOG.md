@@ -3,6 +3,14 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.69.0
+- What round thirteen asked for and did not get in v0.68.
+- `m.get_or_set(key: k, value: v)`: the value held for `k`, set to `v` when there was none, in
+  one lookup.
+- `mutate` lists survivors by kind: values that differed and no test looked at, values that never
+  differed, code no test reaches; `--json` gives each one's kind and the counts.
+- `golden add FILE CASE --stdin-text TEXT` writes a case whose stdin is TEXT.
+
 ## 0.68.0
 - Proving ground, round thirteen: a regular-expression line matcher (163/163 hidden tests, 1.16x
   a lazy-DFA Rust's CPU time), a build order (88/88, 0.68x) and sorted keys and indents for round

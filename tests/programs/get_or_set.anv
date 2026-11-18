@@ -1,0 +1,42 @@
+// `m.get_or_set(key: k, value: v)`: the value the map holds for `k`, set to `v` when it held none,
+// in one lookup. The value is evaluated either way.
+
+struct Names {
+    ids: Map[bytes, i64],
+    seen: [bytes],
+}
+
+fn intern(n: Names, name: bytes) -> Names {
+    var out: Names = n;
+    let id: i64 = out.ids.get_or_set(key: name, value: out.ids.len());
+    if id == out.seen.len() {
+        out.seen.push(name);
+    }
+    return out;
+}
+
+fn main() uses io {
+    var n: Names = Names { ids: [:], seen: [] };
+    for w in [b"lib", b"app", b"lib", b"util", b"app", b"lib"] {
+        n = intern(n: n, name: w);
+    }
+    for k in n.ids.keys() {
+        let name: str = k.to_str() else {
+            return;
+        };
+        let id: i64 = n.ids.get(k) else {
+            return;
+        };
+        print("{name} {id}");
+    }
+    print(n.seen.len());
+    // Values that hold references: kept when there, given back either way.
+    var groups: Map[str, [str]] = [:];
+    let first: [str] = groups.get_or_set(key: "a", value: ["x"]);
+    let again: [str] = groups.get_or_set(key: "a", value: ["y", "z"]);
+    print("{first.len()} {again.len()} {again[0]} {groups.len()}");
+    // The map shared with another variable is copied before it changes.
+    let before: Map[str, [str]] = groups;
+    let fresh: [str] = groups.get_or_set(key: "b", value: ["w"]);
+    print("{fresh[0]} {groups.len()} {before.len()}");
+}

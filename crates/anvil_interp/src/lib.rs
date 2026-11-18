@@ -2115,7 +2115,7 @@ impl<'p, 'h> Interp<'p, 'h> {
                 }
                 Value::Map(Rc::new(out))
             }
-            ExprKind::MapSet { local, path, key, value, at } => {
+            ExprKind::MapSet { local, path, key, value, at, get } => {
                 let k = self.eval(key, frame)?;
                 let v = self.eval(value, frame)?;
                 let indices = self.indices(path, frame)?;
@@ -2124,16 +2124,25 @@ impl<'p, 'h> Interp<'p, 'h> {
                         self.allocated += self.copy_of(entries, 16, at);
                         let entries = Rc::make_mut(entries);
                         match find_key(entries, &k) {
-                            Ok(at) => entries[at].1 = v,
+                            // `get_or_set` keeps what is there and gives it.
+                            Ok(at) if *get => entries[at].1.clone(),
+                            Ok(at) => {
+                                entries[at].1 = v;
+                                Value::Void
+                            }
                             Err(at) => {
                                 self.allocated += 16;
-                                entries.insert(at, (k, v));
+                                entries.insert(at, (k, v.clone()));
+                                if *get {
+                                    v
+                                } else {
+                                    Value::Void
+                                }
                             }
                         }
                     }
                     other => unreachable!("set on {other:?}"),
                 }
-                Value::Void
             }
             ExprKind::MapRemove { local, path, key, missing, at: at_site } => {
                 let k = self.eval(key, frame)?;

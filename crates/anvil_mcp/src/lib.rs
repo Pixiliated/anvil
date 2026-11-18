@@ -320,6 +320,8 @@ pub struct GoldenAddArgs {
     pub args: Option<Vec<String>>,
     /// A file whose bytes are main's stdin in this case.
     pub stdin: Option<String>,
+    /// main's stdin in this case, this text as it is (instead of `stdin`).
+    pub stdin_text: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -680,7 +682,15 @@ impl AnvilServer {
         file, its stdin. Then golden_check shows what the case prints and golden_approve approves it.")]
     async fn golden_add(&self, Parameters(a): Parameters<GoldenAddArgs>) -> Result<CallToolResult, ErrorData> {
         self.op(move |root| {
-            anvil_ops::golden_add(root, &a.file, a.case.as_deref(), &a.args.unwrap_or_default(), a.stdin.as_deref())
+            let stdin = match (a.stdin.as_deref(), a.stdin_text.as_deref()) {
+                (Some(_), Some(_)) => {
+                    return anvil_ops::Report::usage("give `stdin` or `stdin_text`, not both");
+                }
+                (Some(f), None) => Some(anvil_ops::Stdin::File(f)),
+                (None, Some(t)) => Some(anvil_ops::Stdin::Text(t)),
+                (None, None) => None,
+            };
+            anvil_ops::golden_add(root, &a.file, a.case.as_deref(), &a.args.unwrap_or_default(), stdin)
         })
         .await
     }

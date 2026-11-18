@@ -979,6 +979,59 @@ test "bytes in order" {
 }
 
 #[test]
+fn mutate_lists_survivors_by_kind() {
+    // Round thirteen read 86 survivors in one list to find the six that were real gaps.
+    let p = hello_project("survivor_kinds");
+    p.write(
+        "src/kinds.anv",
+        r#"pub fn noisy(n: i64) -> i64 {
+    return n * 3;
+}
+
+pub fn label(n: i64) -> i64 {
+    if n > 100 {
+        return 1;
+    }
+    return 0;
+}
+
+pub fn unused(n: i64) -> i64 {
+    return n + 7;
+}
+
+test "some" {
+    let seen: i64 = noisy(3);
+    assert(seen > 0);
+    assert(label(5) == 0);
+}
+"#,
+    );
+    let out = p.anvil(&["mutate", "src/kinds.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let lost = text.find("whose value differed, but no test or golden looked at it").expect(&text);
+    let never = text.find("whose value never differed in any test").expect(&text);
+    let unreached = text.find("that no test or golden runs").expect(&text);
+    assert!(lost < never && never < unreached, "the likeliest gaps first: {text}");
+    let v = json_of(&p.anvil(&["mutate", "src/kinds.anv", "--json"]));
+    for kind in ["lost", "never_differed", "unreached"] {
+        assert!(v["survivor_kinds"][kind].as_u64().unwrap() > 0, "{kind}: {v}");
+    }
+    // Each in its own: `n * 3` gives another value no test asserts on; `n > 100` gives the same for
+    // every input a test gives; `unused` runs in no test.
+    let kind_of = |function: &str, from: &str| {
+        v["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["function"] == function && m["from"] == from && m["status"] == "survived")
+            .map(|m| m["kind"].as_str().unwrap().to_string())
+    };
+    assert_eq!(kind_of("noisy", "*").as_deref(), Some("lost"), "{v}");
+    assert_eq!(kind_of("label", ">").as_deref(), Some("never_differed"), "{v}");
+    assert_eq!(kind_of("unused", "+").as_deref(), Some("unreached"), "{v}");
+}
+
+#[test]
 fn an_allow_reason_goes_on_over_several_lines() {
     // Round twelve: reasons of 180-230 columns, which the layout left on one line.
     let p = hello_project("allow_lines");
@@ -4604,6 +4657,13 @@ fn golden_add_writes_a_case_and_compare_times_a_second_mode() {
     assert!(own.status.success(), "{}", String::from_utf8_lossy(&own.stderr));
     let written = std::fs::read_to_string(p.0.join("golden/src/hello.anv.in")).unwrap();
     assert_eq!(written, "arg: one\n---\nignored\n");
+    // A short stdin given inline, as it is (round thirteen wrote a file for each one-line JSON).
+    let inline = p.anvil(&["golden", "add", "src/hello.anv", "json", "--stdin-text", "{\"a\": 1}"]);
+    assert!(inline.status.success(), "{}", String::from_utf8_lossy(&inline.stderr));
+    let written = std::fs::read_to_string(p.0.join("golden/src/hello.anv.json.in")).unwrap();
+    assert_eq!(written, "---\n{\"a\": 1}");
+    let both = p.anvil(&["golden", "add", "src/hello.anv", "both", "--stdin", "stdin.txt", "--stdin-text", "x"]);
+    assert_eq!(both.status.code(), Some(2), "{}", String::from_utf8_lossy(&both.stderr));
     assert!(p.anvil(&["golden", "approve", "src/hello.anv"]).status.success());
     let out = std::fs::read_to_string(p.0.join("golden/src/hello.anv.two.out")).unwrap();
     assert!(out.ends_with("2\n"), "{out}");

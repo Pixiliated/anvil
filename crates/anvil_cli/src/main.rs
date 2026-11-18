@@ -186,7 +186,15 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
         "usage approve" => anvil_ops::usage_approve(root, pos(0), steps),
         "golden check" => anvil_ops::golden_check(root, pos(0), native, p.options.contains_key("release"), steps),
         "golden approve" => anvil_ops::golden_approve(root, file, steps),
-        "golden add" => anvil_ops::golden_add(root, file, pos(1), &p.rest, text("stdin")),
+        "golden add" => {
+            let stdin = match (text("stdin"), text("stdin-text")) {
+                (Some(_), Some(_)) => return Err("--stdin and --stdin-text cannot both be given".into()),
+                (Some(f), None) => Some(anvil_ops::Stdin::File(f)),
+                (None, Some(t)) => Some(anvil_ops::Stdin::Text(t)),
+                (None, None) => None,
+            };
+            anvil_ops::golden_add(root, file, pos(1), &p.rest, stdin)
+        }
         "record query" => anvil_ops::record_query(root, pos(0), p.options.contains_key("open")),
         "record decide" => anvil_ops::record_decide(root, file, pos(1)),
         "record status" => anvil_ops::record_status(root, file, pos(1).unwrap()),

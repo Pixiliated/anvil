@@ -431,6 +431,13 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M68: What round thirteen asked for (v0.69)
+- [x] `m.get_or_set(key: k, value: v)`: one lookup to number names as they come
+- [x] `mutate` lists survivors by kind, the likeliest test gaps first
+- [x] `golden add --stdin-text TEXT`: a short stdin without a file
+- [ ] Left for next: knowing a placeholder overwritten before any read, in fields and elements;
+  `cost` over inputs a named sample fn grows (deep documents)
+
 ## M67: Proving ground, thirteenth round (v0.68)
 - [x] Fresh agents built a regular-expression line matcher and a build order, and gave round
   twelve's formatter sorted keys and a chosen indent, from the specification alone: 163/163,
@@ -439,8 +446,8 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] What they found: a failed assert cut bytes and structs before where they part, and did not
   say which side of an `&&` was false; mutate cut long values the same way; no `<` on bytes;
   E0202 did not point at the function that took the name; arguments cannot be any bytes
-- [ ] Left for next: a map's get-or-set; mutants of placeholder values overwritten before any
-  read, in fields and elements; `cost` over inputs that grow in depth
+- [x] Left for next: a map's get-or-set, and survivors by kind (v0.69); placeholder fields and
+  `cost` over depth still open (M68)
 
 ## M66: What round twelve asked for (v0.67)
 - [x] `x = e else { }`: an assignment unwraps an Option or a Result as a `let` does

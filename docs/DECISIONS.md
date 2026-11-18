@@ -860,6 +860,18 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M68 (v0.69)
+
+- **`get_or_set` is `set` with a flag**, not an operation of its own: every analysis that knows
+  what `set` does to a map (moves, uniqueness, borrowing) already knows it. Its value is
+  evaluated either way, so when it runs never depends on what the map holds.
+- **Survivors are grouped, not judged.** Telling a placeholder overwritten before any read from a
+  missing test input needs dataflow through fields and array elements; the group "never differed"
+  holds both, after the group most likely to be a real gap, which is what round thirteen asked
+  for. Knowing placeholders exactly stays open.
+- **`--stdin-text` takes the text as it is**: no escapes are read and nothing is added, so what
+  the shell passes is what the program reads.
+
 ## M67 (v0.68)
 
 - **A failed assert says where the two sides part**, through fields, elements, map keys and

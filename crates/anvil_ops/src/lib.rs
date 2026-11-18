@@ -32,7 +32,7 @@ pub use measure::measure;
 pub use mutate::mutate;
 pub use proj::{
     fmt, golden_add, golden_approve, golden_check, list, record_decide, record_export, record_import_roadmap,
-    record_query, record_status, review, verify, watch,
+    record_query, record_status, review, verify, watch, Stdin,
 };
 pub use query::{complete_in, refs_in, type_at_in};
 pub use testing::{test, PROPERTY_CASES};
@@ -281,7 +281,10 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "golden add",
         positionals: &["file", "case?", "args*"],
-        options: &[("stdin", "FILE", "the case's standard input, the bytes of this file")],
+        options: &[
+            ("stdin", "FILE", "the case's standard input, the bytes of this file"),
+            ("stdin-text", "TEXT", "the case's standard input, this text as it is"),
+        ],
         summary: "write a golden case's input (no case: the file's own golden run's): the program's arguments after `--` (and --stdin); then check it and approve it",
     },
     Command {

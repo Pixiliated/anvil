@@ -2532,7 +2532,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 }
                 vec![m]
             }
-            ExprKind::MapSet { local, path, key, value, at: site } => {
+            ExprKind::MapSet { local, path, key, value, at: site, get } => {
                 let k = self.expr(key)[0];
                 let vals = self.expr(value);
                 let indices = self.indices(path);
@@ -2544,19 +2544,31 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let replace = self.b.create_block();
                 let insert = self.b.create_block();
                 let merge = self.b.create_block();
+                let vlay = self.layout(&value.ty);
+                // With `get`, the value the map then holds, with a reference of its own.
+                let result: Vec<Value> = if *get {
+                    vlay.iter().map(|s| self.b.append_block_param(merge, s.ty)).collect()
+                } else {
+                    Vec::new()
+                };
                 self.b.ins().brif(found, replace, &[], insert, &[]);
                 self.b.switch_to_block(replace);
                 self.b.seal_block(replace);
                 let addr = self.elem_at(m, at, size);
                 let vaddr = self.b.ins().iadd_imm_s(addr, SLOT);
-                let vlay = self.layout(&value.ty);
                 let old = self.load(vaddr, &vlay);
-                self.release(&vlay, &old);
-                self.store(vaddr, &vals);
+                if *get {
+                    // What is there stays; the new value is dropped and the old one given.
+                    self.release(&vlay, &vals);
+                    self.retain(&vlay, &old);
+                } else {
+                    self.release(&vlay, &old);
+                    self.store(vaddr, &vals);
+                }
                 // The map keeps its own key; the new one is dropped.
                 let klay = self.layout(&key.ty);
                 self.release(&klay, &[k]);
-                self.b.ins().jump(merge, &[]);
+                self.b.ins().jump(merge, &args(if *get { &old } else { &[] }));
                 self.b.switch_to_block(insert);
                 self.b.seal_block(insert);
                 let pos = self.b.ins().bnot(at);
@@ -2564,10 +2576,13 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.store(slot, &[k]);
                 let vslot = self.b.ins().iadd_imm_s(slot, SLOT);
                 self.store(vslot, &vals);
-                self.b.ins().jump(merge, &[]);
+                if *get {
+                    self.retain(&vlay, &vals);
+                }
+                self.b.ins().jump(merge, &args(if *get { &vals } else { &[] }));
                 self.b.switch_to_block(merge);
                 self.b.seal_block(merge);
-                Vec::new()
+                result
             }
             ExprKind::MapRemove { local, path, key, missing, at: site } => {
                 let k = self.expr(key)[0];

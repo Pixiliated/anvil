@@ -687,6 +687,9 @@ for name in ages.keys() {
   arrays in key order. There is no `for` over a map itself: loop over `keys()` or `values()`.
 - `set` and `remove` change the map in place, so they need a `var`; `set` names its arguments
   like any call with two parameters.
+- `m.get_or_set(key: k, value: v)` is the value `m` holds for `k`, after setting it to `v` when
+  it held none: one lookup where `get` and then `set` take two. `v` is evaluated either way. It
+  numbers names as they come: `let id: i64 = ids.get_or_set(key: name, value: ids.len());`.
 - A literal `[k: v, ...]` that repeats a key panics. `[:]` needs an expected type.
 - Maps are values like arrays: assigning or passing one gives an independent copy. So does reading
   a value out with `get` while the map still holds it: to change an array held in a map, take it
@@ -1197,7 +1200,7 @@ anvil list                                  files: functions, tests, main, golde
 anvil golden check [FILE] [--native] [--release]
                                             compare output with approved goldens
 anvil golden approve FILE                   approve a program's current output
-anvil golden add FILE [CASE] [--stdin F] [-- ARGS]
+anvil golden add FILE [CASE] [--stdin F | --stdin-text TEXT] [-- ARGS]
                                             write a case's input: its arguments and stdin
                                             (no CASE: the file's own golden run's)
 anvil api [FILE]                            public APIs against their approved ones
@@ -1233,7 +1236,8 @@ program that reads arguments, the environment or stdin is given them by `golden/
 (the file's path from the project root, so `golden/src/main.anv.in` for `src/main.anv`; `verify` and
 `golden approve` report a file there that belongs to no program, and where it should be),
 written by hand, or by `anvil golden add FILE CASE -- ARGS` (`--stdin F` gives the bytes of F as
-its stdin; with no CASE it writes the file's own `golden/<file>.in`; an input already there is
+its stdin, or `--stdin-text TEXT` the text itself, with nothing added; with no CASE it writes the
+file's own `golden/<file>.in`; an input already there is
 never written over): a line `arg: VALUE` per argument and
 `env: NAME=value` per variable, then
 `---`, then the stdin byte for byte (with no stdin, the `---` line may be left out). Without one,
@@ -1448,7 +1452,10 @@ A long reason of any `allow` goes on in strings on the lines after it, one level
 space: `allow mutants "a sentinel: callers ask only whether it is"` then `"below 0"`. A stale allow says
 how many of its mutants only usage killed (they change nothing but the steps taken, so its reason
 may still hold, kept true by a test's approved steps). A survivor's values, when long, are shown around where the original's and the mutant's first
-part, not cut off before it. Mutation testing is not part of `verify`: it runs every test once per mutant.
+part, not cut off before it. Survivors are listed by kind, the likeliest test gaps first: those whose
+value differed but that no test looked at, then those whose value never differed (an input no test
+gives, or a placeholder overwritten before any read), then those no test reaches; `--json` gives
+each one's `kind` and the counts in `survivor_kinds`. Mutation testing is not part of `verify`: it runs every test once per mutant.
 The standard library's modules, which ship in the binary, are measured by their own tests.
 
 `anvil-mcp` serves the same commands, except `watch` and `lsp`, as MCP tools over stdio (`type-at` is

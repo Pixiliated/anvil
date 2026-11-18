@@ -712,13 +712,16 @@ pub enum ExprKind {
         duplicate: String,
     },
     /// `m.set(key: k, value: v)` on the map at a place: replaces or inserts. `at` is its site,
-    /// named by `profile` for a copy it makes (as for push, pop and remove).
+    /// named by `profile` for a copy it makes (as for push, pop and remove). With `get`, it is
+    /// `m.get_or_set(key: k, value: v)`: a value already there is kept, and the value the map then
+    /// holds for `k` is the result (`v` is evaluated either way).
     MapSet {
         local: LocalId,
         path: Vec<Step>,
         key: Box<Expr>,
         value: Box<Expr>,
         at: String,
+        get: bool,
     },
     /// `m.remove(k)` on the map at a place; panics with `missing` if the key is absent.
     MapRemove {

@@ -1282,6 +1282,9 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
     let mut slower_in_span = vec![0usize; excused.len()];
     let mut slower_in_fn: HashMap<&str, usize> = HashMap::new();
     let mut allowed_lines = String::new();
+    // Survivors by kind, the likeliest test gaps first: a value that differed and was lost, one that
+    // never differed (a placeholder, or an input no test gives), then code no test reaches.
+    let mut by_kind: [Vec<String>; 3] = Default::default();
     for (m, v) in list.iter().zip(verdicts) {
         let v = match v.expect("every mutant ran") {
             Ok(v) => v,
@@ -1345,10 +1348,14 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
                 if let Some(d) = &v.differs {
                     why.push_str(&d.said());
                 }
-                text.push_str(&format!(
-                    "{file}:{l}:{c} survived: `{}` to `{}` in `{}`; {why}\n",
-                    m.from, m.to, m.function
-                ));
+                let kind = match (&v.differs, v.reached) {
+                    (_, false) => 2,
+                    (Some(Differs::Never { .. }), _) => 1,
+                    _ => 0,
+                };
+                result["kind"] = json!(SURVIVOR_KINDS[kind].0);
+                by_kind[kind]
+                    .push(format!("{file}:{l}:{c} survived: `{}` to `{}` in `{}`; {why}\n", m.from, m.to, m.function));
             }
         }
         result["status"] = json!(status);
@@ -1361,6 +1368,14 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
             result["differs"] = d.json();
         }
         results.push(result);
+    }
+    // A header for each kind only when they are of more than one kind.
+    let kinds = by_kind.iter().filter(|k| !k.is_empty()).count();
+    for (k, lines) in by_kind.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+        if kinds > 1 {
+            text.push_str(&format!("{file}: {} survivor(s) {}:\n", lines.len(), SURVIVOR_KINDS[k].1));
+        }
+        lines.iter().for_each(|line| text.push_str(line));
     }
     text.push_str(&allowed_lines);
     // How a stale allow's mutants were killed, when usage did some of it.
@@ -1447,10 +1462,21 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         "ok": passed, "file": file, "mutants": results, "killed": killed, "survived": survived,
         "allowed": allowed_to_survive, "invalid": invalid, "score": score, "against": names, "stale_allows": stale,
         "nothing_to_mutate": nothing, "killed_by_usage": by_usage, "test_helpers": helpers, "unread_values": unread,
+        "survivor_kinds": SURVIVOR_KINDS.iter().zip(&by_kind).map(|((k, _), l)| (k.to_string(), json!(l.len()))).collect::<serde_json::Map<_, _>>(),
     });
     let exit = if passed { EXIT_OK } else { EXIT_FAILED };
     Report { json, stdout: text, stderr: String::new(), exit, failed: !passed }
 }
+
+/// The kinds survivors are listed by, with what each means: the likeliest test gaps first.
+const SURVIVOR_KINDS: [(&str, &str); 3] = [
+    ("lost", "whose value differed, but no test or golden looked at it: a test that asserts on it would kill them"),
+    (
+        "never_differed",
+        "whose value never differed in any test: give an input that tells them apart, or allow a placeholder",
+    ),
+    ("unreached", "that no test or golden runs"),
+];
 
 /// Two long texts of values cut to the part around where they first differ, `...` marking what is
 /// left out (round thirteen read a survivor's struct cut off before its differing field).
