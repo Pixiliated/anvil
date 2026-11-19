@@ -30,6 +30,11 @@ pub fn parse(toks: Vec<Token>) -> (File, Vec<Diagnostic>) {
             Err(d) => {
                 errors.push(d);
                 p.pos = p.pos.max(start + 1);
+                // Past the braces the broken item opened, so a keyword inside it (`unit` and `test`
+                // start items too) does not start another broken item and another error.
+                if let Some(end) = p.item_end(start).filter(|end| *end > p.pos) {
+                    p.pos = end;
+                }
                 // `fn(` is a function literal or type inside the broken item, not the next item.
                 while !matches!(
                     p.peek(),
@@ -148,8 +153,34 @@ impl Parser {
                 Ok(Ident { name, span })
             }
             Tok::Result => Err(self.unexpected(what).note("`result` is reserved for ensures clauses", None)),
+            // Round fifteen's sudoku named a local `unit` and read six errors that never said why.
+            tok if crate::lexer::KEYWORDS.contains(&tok.text()) => {
+                let word = tok.text();
+                Err(Diagnostic::new(
+                    "E0100",
+                    self.span(),
+                    format!("expected {what}, found `{word}`, which is a keyword and cannot be a name"),
+                )
+                .note(format!("{}; choose another name, such as `{word}_`", keyword_use(word)), None))
+            }
             _ => Err(self.unexpected(what)),
         }
+    }
+
+    /// Where the item starting at token `start` ends: after the `}` that closes the first `{` it
+    /// opens. None when it opens none, or never closes it.
+    fn item_end(&self, start: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for (i, t) in self.toks.iter().enumerate().skip(start) {
+            match t.tok {
+                Tok::LBrace => depth += 1,
+                Tok::RBrace if depth == 1 => return Some(i + 1),
+                Tok::RBrace => depth = depth.saturating_sub(1),
+                Tok::Eof => return None,
+                _ => {}
+            }
+        }
+        None
     }
 
     /// `sample fn`: `sample` is a name everywhere else.
@@ -1542,4 +1573,26 @@ impl Parser {
         };
         Ok(Expr { kind, span: start.to(self.prev_span()) })
     }
+}
+
+/// What a keyword is for, said when it is written where a name goes.
+fn keyword_use(word: &str) -> String {
+    let what = match word {
+        "unit" => "it declares a unit of measure",
+        "test" => "it starts a test block",
+        "self" => "it names the value a method is called on",
+        "result" => "it names the result in an ensures clause",
+        "allow" => "it switches off a finding",
+        "requires" | "ensures" => "it starts a contract clause",
+        "uses" => "it lists a function's effects",
+        "noalloc" => "it promises a function does not allocate",
+        "extern" => "it declares a C function",
+        "interface" => "it declares an interface",
+        "const" => "it declares a constant",
+        "import" => "it imports a file",
+        "pub" => "it makes an item public",
+        "true" | "false" => "it is a bool value",
+        _ => "it is part of the language's syntax",
+    };
+    format!("`{word}` is a keyword: {what}")
 }

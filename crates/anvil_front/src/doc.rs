@@ -19,7 +19,9 @@ fn lines_above(text: &str, offset: usize) -> Vec<(usize, &str)> {
         let prev_start = text[..line_start - 1].rfind('\n').map_or(0, |i| i + 1);
         let line = text[prev_start..line_start - 1].trim_end_matches('\r');
         let trimmed = line.trim_start();
-        if trimmed.starts_with("allow ") {
+        // An `allow` line, or a line of strings that goes on with its reason (round fifteen's
+        // machine lost the doc above a two-line reason, the form the spec shows).
+        if trimmed.starts_with("allow ") || trimmed.starts_with('"') {
             line_start = prev_start;
             continue;
         }

@@ -2467,6 +2467,7 @@ impl<'p, 'h> Interp<'p, 'h> {
             }
             Builtin::LeadingZeros => Value::I64((x.as_i64() as u64).leading_zeros() as i64),
             Builtin::TrailingZeros => Value::I64((x.as_i64() as u64).trailing_zeros() as i64),
+            Builtin::CountOnes => Value::I64(x.as_i64().count_ones() as i64),
             Builtin::BytesOf { site } => {
                 let Value::Array(items) = x else { unreachable!("bytes_of {x:?}") };
                 let mut out = Vec::with_capacity(items.len());
@@ -2596,18 +2597,23 @@ impl<'p, 'h> Interp<'p, 'h> {
                 }
                 Value::Void
             }
-            Builtin::PrintRaw => {
+            Builtin::PrintRaw | Builtin::EPrintRaw => {
                 // Bytes go out as they are; a trace shows them as text, invalid UTF-8 replaced.
                 let raw: &[u8] = match &x {
                     Value::Bytes(b) => b,
                     other => other.as_str().as_bytes(),
                 };
+                let stderr = matches!(b, Builtin::EPrintRaw);
                 if let Some(r) = &mut self.rec {
                     let (step, depth) = (self.taken, self.depth);
                     let text = String::from_utf8_lossy(raw).into_owned();
-                    r.event(None, || Event::Print { step, depth, text, stderr: false });
+                    r.event(None, || Event::Print { step, depth, text, stderr });
                 }
-                self.out.write_all(raw).expect("stdout write failed");
+                if stderr {
+                    self.host.stderr.write_all(raw).expect("stderr write failed");
+                } else {
+                    self.out.write_all(raw).expect("stdout write failed");
+                }
                 Value::Void
             }
             Builtin::Panic { site } => return panic(format!("{} ({site})", x.as_str())),

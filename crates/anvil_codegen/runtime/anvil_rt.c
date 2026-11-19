@@ -597,6 +597,11 @@ void anvil_print_raw(const AnvStr *s) {
     WRITE_BYTES(s->bytes, 1, (size_t)s->len, stdout);
 }
 
+void anvil_eprint_raw(const AnvStr *s) {
+    FILE *f = stream_of(1);
+    WRITE_BYTES(s->bytes, 1, (size_t)s->len, f);
+}
+
 void anvil_print_line(const AnvStr *s, int64_t stream) {
     FILE *f = stream_of(stream);
     WRITE_BYTES(s->bytes, 1, (size_t)s->len, f);
@@ -719,6 +724,7 @@ typedef struct {
     int64_t message_len;
     int64_t *first_panic; /* the smallest index that panicked so far */
     Wake *wake;           /* signalled once finished or parked */
+    int on_caller;        /* run by the thread that called parallel_map: a panic is its own */
 } Job;
 
 static THREAD_LOCAL Job *current_job = NULL;
@@ -745,8 +751,15 @@ static void end_alone(void) {
 
 /* A panic in a worker: keep it, and stop this thread here without unwinding (the program
  * panics once the other workers are done, with the panic of the smallest index). */
+static void panic_bytes(const char *p, int64_t len);
+
 static void worker_panic(const char *p, int64_t len) {
     Job *job = current_job;
+    /* The only worker, on the caller's thread: the program panics here, as a loop would. */
+    if (job->on_caller) {
+        current_job = NULL;
+        panic_bytes(p, len);
+    }
     job->message = xmalloc((size_t)len + 1);
     memcpy(job->message, p, (size_t)len);
     job->message_len = len;
@@ -2347,13 +2360,18 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
     if (workers > n) workers = n;
     Job *jobs = xmalloc(sizeof(Job) * (size_t)workers);
     int64_t first_panic = INT64_MAX;
+    /* One worker runs on the calling thread, so `anvil hot` (which samples the main thread on
+     * Windows) sees the work, and nothing waits on a hand-over. */
+    int on_caller = workers == 1;
     /* A worker can itself call parallel_map: it starts threads of its own and waits for them like
      * the main thread does, since the helpers may all be busy with the call it is part of. */
     Job *outer = current_job;
     current_job = NULL;
     Wake own;
     Wake *wake = &helpers_done;
-    if (outer) {
+    if (on_caller) {
+        wake = NULL;
+    } else if (outer) {
         wake_init(&own);
         wake = &own;
     } else {
@@ -2368,8 +2386,18 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
     for (int64_t k = 0; k < workers; k++) {
         int64_t lo = n * k / workers, hi = n * (k + 1) / workers;
         anvil_retain((AnvObj *)f);
-        Job job = {work, f, slice_shared(in, lo, hi), out, lo, lo, 0, -1, NULL, 0, &first_panic, wake};
+        Job job = {work, f, slice_shared(in, lo, hi), out, lo, lo, 0, -1, NULL, 0, &first_panic, wake, on_caller};
         jobs[k] = job;
+    }
+    if (on_caller) {
+        current_job = &jobs[0];
+        work(f, jobs[0].in, out, 0);
+        current_job = outer;
+        thaw(&frozen);
+        anvil_release((AnvObj *)jobs[0].in);
+        anvil_release((AnvObj *)jobs[0].f);
+        free(jobs);
+        return out;
     }
     int64_t seen = wake_seen(wake);
     for (int64_t k = 0; k < workers; k++) {

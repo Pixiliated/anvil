@@ -645,6 +645,10 @@ pub fn usage_approve(root: &Path, file: Option<&str>, max_steps: Option<u64>) ->
         for u in &c.measured.runs {
             text.push_str(&format!("    {}\n", u.line()));
         }
+        // What changed is said as `usage` found it before this approval ("is not approved yet").
+        if !c.changes.is_empty() {
+            text.push_str("  as found before approving:\n");
+        }
         for ch in &c.changes {
             text.push_str(&format!("  {}\n", ch.text));
         }
@@ -655,6 +659,13 @@ pub fn usage_approve(root: &Path, file: Option<&str>, max_steps: Option<u64>) ->
     }
     if done.is_empty() {
         text.push_str("nothing to approve: every usage is already approved\n");
+    } else {
+        // A last line that says it worked, as `golden approve` ends (round fifteen read the changes
+        // listed last as a failure).
+        text.push_str(&format!(
+            "approved the usage of {} file(s); `anvil usage` now finds them as approved\n",
+            done.len()
+        ));
     }
     Report::ok(json!({ "ok": true, "approved": done }), text)
 }

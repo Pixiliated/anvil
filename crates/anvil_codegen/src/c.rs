@@ -54,6 +54,7 @@ ANV_INLINE uint8_t anv_ssub(uint64_t a, uint64_t b, uint64_t *r) { int64_t o; ui
 ANV_INLINE uint8_t anv_smul(uint64_t a, uint64_t b, uint64_t *r) { int64_t o; uint8_t f = _mul_overflow_i64((int64_t)a, (int64_t)b, &o); *r = (uint64_t)o; return f; }
 ANV_INLINE uint64_t anv_clz(uint64_t x) { unsigned long i; return _BitScanReverse64(&i, x) ? 63 - i : 64; }
 ANV_INLINE uint64_t anv_ctz(uint64_t x) { unsigned long i; return _BitScanForward64(&i, x) ? i : 64; }
+ANV_INLINE uint64_t anv_popcnt(uint64_t x) { return (uint64_t)__popcnt64(x); }
 ANV_INLINE uint64_t anv_smulhi(uint64_t a, uint64_t b) { return (uint64_t)__mulh((int64_t)a, (int64_t)b); }
 ANV_INLINE uint64_t anv_bswap(uint64_t x) { return _byteswap_uint64(x); }
 #else
@@ -64,6 +65,7 @@ ANV_INLINE uint8_t anv_ssub(uint64_t a, uint64_t b, uint64_t *r) { int64_t o; ui
 ANV_INLINE uint8_t anv_smul(uint64_t a, uint64_t b, uint64_t *r) { int64_t o; uint8_t f = __builtin_mul_overflow((int64_t)a, (int64_t)b, &o); *r = (uint64_t)o; return f; }
 ANV_INLINE uint64_t anv_clz(uint64_t x) { return x ? (uint64_t)__builtin_clzll(x) : 64; }
 ANV_INLINE uint64_t anv_ctz(uint64_t x) { return x ? (uint64_t)__builtin_ctzll(x) : 64; }
+ANV_INLINE uint64_t anv_popcnt(uint64_t x) { return (uint64_t)__builtin_popcountll(x); }
 ANV_INLINE uint64_t anv_smulhi(uint64_t a, uint64_t b) { return (uint64_t)(int64_t)(((__int128)(int64_t)a * (int64_t)b) >> 64); }
 ANV_INLINE uint64_t anv_bswap(uint64_t x) { return __builtin_bswap64(x); }
 #endif
@@ -506,6 +508,7 @@ fn instruction(w: &mut Writer, inst: cranelift_codegen::ir::Inst) -> Result<(), 
                 Opcode::Clz if t == types::I64 => format!("anv_clz({x})"),
                 Opcode::Bswap if t == types::I64 => format!("anv_bswap({x})"),
                 Opcode::Ctz if t == types::I64 => format!("anv_ctz({x})"),
+                Opcode::Popcnt if t == types::I64 => format!("anv_popcnt({x})"),
                 Opcode::Bitcast if t == types::I64 && to == types::F64 => format!("anv_f64({x})"),
                 Opcode::Bitcast if t == types::F64 && to == types::I64 => format!("anv_bits({x})"),
                 _ => return Err(format!("the release backend cannot write `{opcode}` from {t} to {to}")),
@@ -614,6 +617,18 @@ fn instruction(w: &mut Writer, inst: cranelift_codegen::ir::Inst) -> Result<(), 
         InstructionData::Brif { arg, blocks: [then, otherwise], .. } => {
             let (t, e) = (w.goto(&then)?, w.goto(&otherwise)?);
             w.line(format!("if ({}) {t} else {e}", w.v(arg)));
+        }
+        // A match's jump table: the C compiler makes its own of the `switch`.
+        InstructionData::BranchTable { arg, table, .. } => {
+            let jt = &w.f.dfg.jump_tables[table];
+            let default = jt.default_block();
+            let entries: Vec<BlockCall> = jt.as_slice().to_vec();
+            let mut s = format!("switch ((uint32_t){}) {{ ", w.v(arg));
+            for (i, call) in entries.iter().enumerate() {
+                write!(s, "case {i}: {} ", w.goto(call)?).unwrap();
+            }
+            write!(s, "default: {} }}", w.goto(&default)?).unwrap();
+            w.line(s);
         }
         InstructionData::Trap { .. } => w.line("abort();".into()),
         InstructionData::CondTrap { opcode, arg, .. } => {

@@ -33,7 +33,7 @@ use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::function::FunctionParameters;
 use cranelift_codegen::ir::{
     types, AbiParam, AliasRegionData, Block, BlockArg, ExternalName, FuncRef, Function, GlobalValueData, Inst,
-    InstBuilder, MemFlagsData, Opcode, Signature, TrapCode, Type, UserExternalName, UserFuncName, Value,
+    InstBuilder, JumpTableData, MemFlagsData, Opcode, Signature, TrapCode, Type, UserExternalName, UserFuncName, Value,
 };
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
@@ -167,6 +167,11 @@ enum Entry<'e> {
 
 const I: Type = types::I64;
 
+/// A `match` on an enum of this many variants or more goes through a jump table (a C `switch` in
+/// release builds) rather than comparing the tag with each in turn: round fifteen's stack machine
+/// dispatched 23 instruction kinds, and wrote a tree of `if`s by hand to beat the chain.
+const JUMP_TABLE_VARIANTS: usize = 4;
+
 /// The alias region of the store of a statement's line, which the release backend makes volatile.
 pub(crate) const LINE_REGION: u32 = 3;
 
@@ -184,6 +189,7 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_str_from_bool", &[I], &[I]),
     ("anvil_print_line", &[I, I], &[]),
     ("anvil_print_raw", &[I], &[]),
+    ("anvil_eprint_raw", &[I], &[]),
     ("anvil_panic_at", &[I, I], &[]),
     ("anvil_panic_sides", &[I, I, I, I], &[]),
     ("anvil_str_find_from", &[I, I, I, I], &[I]),
@@ -1771,6 +1777,63 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let merge = self.b.create_block();
                 let known = self.known.clone();
                 let mut after_arms: Option<unique::Known> = None;
+                let variant_count = self.program.enums[eid].variants.len();
+                if variant_count >= JUMP_TABLE_VARIANTS {
+                    // One block per variant, from the table: it binds the variant's fields and goes
+                    // to the body of its arm.
+                    let entries: Vec<Block> = (0..variant_count).map(|_| self.b.create_block()).collect();
+                    let missing = self.b.create_block();
+                    let bits = self.b.func.dfg.value_type(tag).bits();
+                    let index = match bits {
+                        32 => tag,
+                        b if b < 32 => self.b.ins().uextend(types::I32, tag),
+                        _ => self.b.ins().ireduce(types::I32, tag),
+                    };
+                    let none: &[BlockArg] = &[];
+                    let default = self.b.func.dfg.block_call(missing, none);
+                    let calls: Vec<_> = entries.iter().map(|e| self.b.func.dfg.block_call(*e, none)).collect();
+                    let table = self.b.create_jump_table(JumpTableData::new(default, &calls));
+                    self.b.ins().br_table(index, table);
+                    for e in &entries {
+                        self.b.seal_block(*e);
+                    }
+                    self.b.switch_to_block(missing);
+                    self.b.seal_block(missing);
+                    self.b.ins().trap(TrapCode::user(1).unwrap());
+                    let mut filled = vec![false; variant_count];
+                    for arm in arms {
+                        self.known = known.clone();
+                        let body = self.b.create_block();
+                        for (v, binds) in arm.variants() {
+                            filled[v] = true;
+                            self.b.switch_to_block(entries[v]);
+                            self.bind_fields(*held, eid, v, &binds);
+                            self.b.ins().jump(body, &[]);
+                        }
+                        self.b.switch_to_block(body);
+                        self.b.seal_block(body);
+                        self.block(&arm.body);
+                        self.b.ins().jump(merge, &[]);
+                        let mut here = std::mem::take(&mut self.known);
+                        if !unique::leaves(&arm.body) {
+                            if let Some(before) = &after_arms {
+                                here.meet(before);
+                            }
+                            after_arms = Some(here);
+                        }
+                    }
+                    // A match lists every variant, so none is left; were one left, it would trap.
+                    for (v, done) in filled.iter().enumerate() {
+                        if !done {
+                            self.b.switch_to_block(entries[v]);
+                            self.b.ins().trap(TrapCode::user(1).unwrap());
+                        }
+                    }
+                    self.known = after_arms.unwrap_or(known);
+                    self.b.switch_to_block(merge);
+                    self.b.seal_block(merge);
+                    return;
+                }
                 for (k, arm) in arms.iter().enumerate() {
                     self.known = known.clone();
                     let last = k + 1 == arms.len();
@@ -3433,9 +3496,10 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let got = self.b.ins().icmp_imm_s(IntCC::NotEqual, line, 0);
                 return self.option(*eid, got, |_| vec![line]);
             }
-            Builtin::PrintRaw => {
+            Builtin::PrintRaw | Builtin::EPrintRaw => {
                 let (t, owned) = self.borrow(&bargs[0]);
-                self.call_rt("anvil_print_raw", &[t[0]]);
+                let f = if matches!(bi, Builtin::PrintRaw) { "anvil_print_raw" } else { "anvil_eprint_raw" };
+                self.call_rt(f, &[t[0]]);
                 if owned {
                     self.release_one(t[0]);
                 }
@@ -3704,6 +3768,10 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let a = self.expr(&bargs[0])[0];
                 return vec![self.b.ins().ctz(a)];
             }
+            Builtin::CountOnes => {
+                let a = self.expr(&bargs[0])[0];
+                return vec![self.b.ins().popcnt(a)];
+            }
             Builtin::BytesOf { site } => {
                 let xs = self.expr(&bargs[0])[0];
                 let s = self.str_obj(site);
@@ -3872,6 +3940,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::UnsignedLt
             | Builtin::LeadingZeros
             | Builtin::TrailingZeros
+            | Builtin::CountOnes
             | Builtin::AssertCmp { .. }
             | Builtin::AssertAll
             | Builtin::StrFindFrom { .. }
@@ -3895,6 +3964,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::ArrReversed
             | Builtin::EPrint
             | Builtin::PrintRaw
+            | Builtin::EPrintRaw
             | Builtin::Panic { .. }
             | Builtin::ReadStdin
             | Builtin::Exit { .. }

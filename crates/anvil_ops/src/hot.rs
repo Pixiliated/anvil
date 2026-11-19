@@ -143,6 +143,8 @@ fn run(exe: &Path, input: &Input, cwd: &Path, samples: &Path) -> Result<i32, Str
         .envs(input.env.iter().map(|(k, v)| (k, v)))
         .env("ANVIL_FS", "memory")
         .env("ANVIL_SAMPLE", samples)
+        // One worker, which runs on the main thread, so parallel_map's work is sampled.
+        .env("ANVIL_THREADS", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -308,7 +310,7 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
     };
     let mut text = format!(
         "{}: {} samples over a run of {} ms (starting and ending the process included), exit code {}; time \
-         differs from run to run\n",
+         differs from run to run (to time a change, `anvil compare` the old and the new)\n",
         file, v["samples"], v["ms"], v["exit"]
     );
     if v["samples"] == 0 {

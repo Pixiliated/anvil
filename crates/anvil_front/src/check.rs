@@ -38,6 +38,7 @@ pub const BUILTINS: &[&str] = &[
     "read_bytes",
     "write_bytes",
     "eprint",
+    "eprint_raw",
     "exit",
     "env",
     "list_dir",
@@ -72,6 +73,7 @@ pub const BUILTIN_SIGNATURES: &[(&str, &str)] = &[
     ("read_bytes", "read_bytes(path: str) -> Result[bytes, FileError] uses fs: the whole file"),
     ("write_bytes", "write_bytes(path: str, data: bytes) -> Result[i64, FileError] uses fs: replaces the file"),
     ("eprint", "eprint(x) uses io: like print, to stderr"),
+    ("eprint_raw", "eprint_raw(text: str) uses io: like print_raw, to stderr"),
     ("exit", "exit(code: i64) uses io: ends the program with the code"),
     ("env", "env(name: str) -> Option[str] uses io: an environment variable"),
     ("list_dir", "list_dir(path: str) -> Result[[str], FileError] uses fs: the names in a directory, sorted"),
@@ -126,6 +128,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("i64", "unsigned_lt", "unsigned_lt(other: i64) -> bool"),
     ("i64", "leading_zeros", "leading_zeros() -> i64"),
     ("i64", "trailing_zeros", "trailing_zeros() -> i64"),
+    ("i64", "count_ones", "count_ones() -> i64"),
     ("bytes", "len", "len() -> i64"),
     ("bytes", "to_str", "to_str() -> Option[str]"),
     ("bytes", "hex", "hex() -> str"),
@@ -4517,6 +4520,79 @@ impl<'a> Checker<'a> {
 
     /// Argument count and naming rules shared by functions and enum variants. None when the
     /// count is wrong (arguments cannot be matched to parameters); otherwise whether names are right.
+    /// For a call that leaves out parameters and names the arguments it gives: each one left out,
+    /// in parameter order, with the plain value of its type to change (`fold: false`); none when a
+    /// type has no such value. Rounds fourteen and fifteen added a parameter and wrote it into a
+    /// dozen calls by hand.
+    fn missing_args_fix(
+        &self,
+        call_span: Span,
+        args: &[ast::Arg],
+        params: &[(String, Ty)],
+    ) -> Option<(String, Vec<Edit>)> {
+        if args.len() >= params.len() {
+            return None;
+        }
+        let plain = |t: &Ty| -> Option<String> {
+            let shown = self.show(t);
+            Some(match t {
+                Ty::I64 => "0".to_string(),
+                Ty::Bool => "false".to_string(),
+                Ty::Str => "\"\"".to_string(),
+                Ty::Bytes => "b\"\"".to_string(),
+                Ty::Array(_) => "[]".to_string(),
+                _ if shown == "f64" => "0.0".to_string(),
+                _ if shown.starts_with("Option[") => "None".to_string(),
+                _ => return None,
+            })
+        };
+        // The call's `)`: where arguments go when none come after.
+        let close = Span::new(call_span.end - 1, call_span.end - 1);
+        if params.len() == 1 {
+            let v = plain(&params[0].1)?;
+            return Some((format!("add the argument: {v}"), vec![Edit { span: close, text: v }]));
+        }
+        let given: Vec<usize> = args
+            .iter()
+            .map(|a| a.name.as_ref().and_then(|n| params.iter().position(|(p, _)| *p == n.name)))
+            .collect::<Option<Vec<usize>>>()?;
+        if given.windows(2).any(|w| w[0] >= w[1]) {
+            return None;
+        }
+        let mut edits = Vec::new();
+        let mut added = Vec::new();
+        for (k, (p, t)) in params.iter().enumerate() {
+            if given.contains(&k) {
+                continue;
+            }
+            let v = plain(t)?;
+            added.push(format!("{p}: {v}"));
+            // Before the first given argument that comes after it, or else after the last one.
+            match given.iter().position(|g| *g > k) {
+                Some(j) => {
+                    let at = args[j].name.as_ref().map_or(args[j].value.span, |n| n.span).at_start();
+                    edits.push(Edit { span: at, text: format!("{p}: {v}, ") })
+                }
+                None if args.is_empty() && edits.is_empty() => {
+                    edits.push(Edit { span: close, text: format!("{p}: {v}") })
+                }
+                None if args.is_empty() => edits.push(Edit { span: close, text: format!(", {p}: {v}") }),
+                None => {
+                    edits.push(Edit { span: args[args.len() - 1].value.span.at_end(), text: format!(", {p}: {v}") })
+                }
+            }
+        }
+        // Insertions at one place become one edit, so no order of applying them can swap them.
+        let mut merged: Vec<Edit> = Vec::new();
+        for e in edits {
+            match merged.last_mut() {
+                Some(last) if last.span == e.span => last.text.push_str(&e.text),
+                _ => merged.push(e),
+            }
+        }
+        Some((format!("add the missing argument(s) with plain values to change: {}", added.join(", ")), merged))
+    }
+
     fn check_args(
         &mut self,
         name: &str,
@@ -4527,14 +4603,16 @@ impl<'a> Checker<'a> {
     ) -> Option<bool> {
         if args.len() != params.len() {
             let list = params.iter().map(|(n, t)| format!("{n}: {}", self.show(t))).collect::<Vec<_>>().join(", ");
-            self.err(
-                Diagnostic::new(
-                    "E0303",
-                    call_span,
-                    format!("`{name}` takes {} argument(s), found {}", params.len(), args.len()),
-                )
-                .note(format!("signature: {name}({list})"), sig_span),
-            );
+            let mut d = Diagnostic::new(
+                "E0303",
+                call_span,
+                format!("`{name}` takes {} argument(s), found {}", params.len(), args.len()),
+            )
+            .note(format!("signature: {name}({list})"), sig_span);
+            if let Some((label, edits)) = self.missing_args_fix(call_span, args, params) {
+                d = d.fix(FixKind::ChangesMeaning, label, edits);
+            }
+            self.err(d);
             return None;
         }
         let e_span = call_span;
@@ -4645,7 +4723,7 @@ impl<'a> Checker<'a> {
         }
         // Recorded first, so an error in an argument cannot also report the effect as unused.
         match name {
-            "print" | "print_raw" | "eprint" | "exit" | "env" => {
+            "print" | "print_raw" | "eprint" | "eprint_raw" | "exit" | "env" => {
                 self.note_effect(b, Effect::Io, callee.span, &format!("`{name}`"))
             }
             "list_dir" => self.note_effect(b, Effect::Fs, callee.span, "`list_dir`"),
@@ -4855,11 +4933,12 @@ impl<'a> Checker<'a> {
                 }
                 Expr { kind: ExprKind::Builtin(Builtin::Panic { site }, vec![x]), ty: Ty::Void }
             }
-            "print_raw" => {
+            "print_raw" | "eprint_raw" => {
                 if t != Ty::Str && t != Ty::Bytes {
                     return bad(self, "a str or bytes");
                 }
-                Expr { kind: ExprKind::Builtin(Builtin::PrintRaw, vec![x]), ty: Ty::Void }
+                let b = if name == "print_raw" { Builtin::PrintRaw } else { Builtin::EPrintRaw };
+                Expr { kind: ExprKind::Builtin(b, vec![x]), ty: Ty::Void }
             }
             "env" => {
                 if t != Ty::Str {
@@ -5203,7 +5282,7 @@ impl<'a> Checker<'a> {
         let want_args = match m {
             "pop" | "len" | "keys" | "values" | "trim" | "parse_i64" | "parse_f64" | "to_bytes" | "to_str" | "hex"
             | "to_array" | "to_upper" | "to_lower" | "chars" | "sorted" | "reversed" | "bit_len" | "leading_zeros"
-            | "trailing_zeros" | "checked_neg" | "swap_bytes" => Some(0),
+            | "trailing_zeros" | "count_ones" | "checked_neg" | "swap_bytes" => Some(0),
             "push" | "remove" | "has" | "get" | "contains" | "find" | "starts_with" | "ends_with" | "split" | "xor"
             | "unsigned_shr" | "unsigned_lt" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "mul_hi"
             | "saturating_add" | "saturating_sub" | "saturating_mul" | "saturating_pow" | "join" | "fixed"
@@ -5330,6 +5409,7 @@ impl<'a> Checker<'a> {
             ("unsigned_lt", Ty::I64) => (Builtin::UnsignedLt, Ty::Bool),
             ("leading_zeros", Ty::I64) => (Builtin::LeadingZeros, Ty::I64),
             ("trailing_zeros", Ty::I64) => (Builtin::TrailingZeros, Ty::I64),
+            ("count_ones", Ty::I64) => (Builtin::CountOnes, Ty::I64),
             ("to_bytes", Ty::Str) => (Builtin::StrToBytes, Ty::Bytes),
             ("to_str", Ty::Bytes) => (Builtin::BytesToStr, self.option_of(Ty::Str)),
             ("hex", Ty::Bytes) => (Builtin::BytesHex, Ty::Str),
@@ -5366,7 +5446,7 @@ impl<'a> Checker<'a> {
                     Ty::I64 => {
                         "i64 has xor, unsigned_shr, unsigned_lt, swap_bytes, wrapping_add, wrapping_sub, wrapping_mul, mul_hi, saturating_add, \
                          saturating_sub, saturating_mul, saturating_pow, checked_add, checked_sub, checked_mul, \
-                         checked_div, checked_neg, bit_len, leading_zeros and trailing_zeros"
+                         checked_div, checked_neg, bit_len, leading_zeros, trailing_zeros and count_ones"
                     }
                     Ty::Bytes => "bytes have len, to_str, hex, to_array and word_at",
                     Ty::Map(..) => "maps have len, has, get, set, get_or_set, remove, keys and values",

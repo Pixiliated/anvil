@@ -323,7 +323,7 @@ do. There are four:
 
 | Effect | Performed by |
 |---|---|
-| `io` | `print`, `print_raw`, `eprint`, `exit`, `args`, `env`, `read_line`, `read_stdin` |
+| `io` | `print`, `print_raw`, `eprint`, `eprint_raw`, `exit`, `args`, `env`, `read_line`, `read_stdin` |
 | `fs` | `read_file`, `write_file`, `read_bytes`, `write_bytes`, `list_dir` |
 | `clock` | `clock_ns` |
 | `random` | `random_below`, `random_f64`, `random_seed` |
@@ -433,8 +433,8 @@ all good ones.
 
 ### Doc comments
 
-The `//` lines right above an item, field or variant (above its `allow` lines), with no blank
-line between, are its **documentation**. `outline`, `std`, `type-at`, completion, hover and the
+The `//` lines right above an item, field or variant (above its `allow` lines, and the lines a
+long reason goes on in), with no blank line between, are its **documentation**. `outline`, `std`, `type-at`, completion, hover and the
 docs site show it with the signature, so whoever uses an item reads its doc, not its source.
 
 ```
@@ -881,7 +881,8 @@ other way; write `(i + tz) >> 3` or `i + (tz >> 3)`.
   zero divisor; `MIN / -1` overflows). Testing a saturating result against a wrapping one is not
   the same: `69 * MIN` saturates and wraps to the same value.
 - `a.leading_zeros()` and `a.trailing_zeros()` count the zero bits above the highest set bit and below
-  the lowest, `a` taken as unsigned: 64 for 0. Each is one machine instruction.
+  the lowest, `a` taken as unsigned: 64 for 0; `a.count_ones()` counts its set bits (64 for -1). Each
+  is one machine instruction.
 - `a.bit_len()` is the number of bits it takes to write `a` taken as unsigned: 0 for 0, 8 for 255,
   64 for a negative. It is what a logarithmic `steps` bound is written with.
 - `if c { a } else { b }` is a value, of the type both branches have, each branch one expression;
@@ -907,12 +908,13 @@ target's bounds are checked.
 |---|---|
 | `print(x)` | writes the text of `x` (`i64`, `f64`, `bool` or `str`), then a newline; needs `uses io` |
 | `print_raw(text)` | writes the `str`, or `bytes` as they are, with no newline; needs `uses io` |
+| `eprint_raw(text)` | the same, to stderr: an error message can show bytes that are not UTF-8 as they are |
 | `eprint(x)` | the same as `print`, to stderr; needs `uses io` |
 | `panic(message)` | stops the program with `panic: <message> (<where>)`. It ends a path like `return`, and a branch that ends in it needs no test |
 | `exit(code)` | ends the program with the code (0..=255, else a panic); nothing after it runs, so it ends a function's path like `return`; in a test it is a failure; needs `uses io` |
 | `env(name)` | `Option[str]`: the environment variable; names starting `ANVIL_` are the runtime's and read as `None`; needs `uses io` |
 | `list_dir(path)` | `Result[[str], FileError]`: the names in the directory, sorted bytewise; needs `uses fs` |
-| `assert(cond)` | panics if `cond` is false. A comparison of numbers, booleans or text also shows both sides, text quoted and, when long, cut to where the sides first differ. In a test, a comparison of anything else is written out beside the panic with where the two first part: `first difference at field out, byte 14: ...b".\n/\na"... and ...b".\n/\nb"...` (through fields, elements, map keys and variants, text and bytes shown around the place). `assert(a && b)` asserts each part in turn: the false one is named, with its sides, and `b` is not evaluated when `a` is false. A test that fails inside a function it called also says where in the test: `called from the test at FILE:LINE:COL` |
+| `assert(cond)` | panics if `cond` is false. A comparison of numbers, booleans or text also shows both sides, text quoted and, when long, cut to where the sides first differ. In a test, a comparison of anything else is written out beside the panic with where the two first part: `first difference at field out, byte 14: ...b".\n/\na"... and ...b".\n/\nb"...` (through fields, elements, map keys and variants, text and bytes shown around the place). `assert(a && b)` asserts each part in turn: the false one is named, with its sides, and `b` is not evaluated when `a` is false. A test that fails inside a function it called also says where in the test: `called from the test at FILE:LINE:COL`. What a test prints (`print` in a test that `uses io`) is shown after it, failed or passed, a line `  | ` each (`  ! ` for eprint), the first 40, and all of it in `--json` |
 | `sqrt(x)` | square root of an `f64`, halving the unit |
 | `abs(x)` | absolute value of `i64` (panics on `i64` minimum) or `f64` |
 | `to_f64(i)` | `i64` to dimensionless `f64` |
@@ -1085,6 +1087,10 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
 - Build binary output a word at a time: gather eight bytes into an `i64` and append
   `words.word_bytes(n)`, rather than one `[i64]` element per byte through `bytes_of`. A Huffman
   decoder that did so ran 1.2x to 1.4x as fast.
+- A `match` on an enum of four or more variants goes straight to its arm through a jump table (a
+  `switch` in release builds); on fewer, it compares the tag with each in turn. Dispatch over an
+  enum of instructions needs no hand-written tree of `if`s: a 10-kind interpreter loop ran 1.20x as
+  fast as the chain of compares it replaced.
 - A call that passes an array, map, text or bytes touches its reference count going in and coming
   out. In the hottest loop, pass the integers the callee needs, or write its few lines in place: a
   word counter measured 1.07x for one such call.
@@ -1246,7 +1252,10 @@ written by hand, or by `anvil golden add FILE CASE -- ARGS` (`--stdin F` gives t
 its stdin, or `--stdin-text TEXT` the text itself, with nothing added; with no CASE it writes the
 file's own `golden/<file>.in` (`golden check` lists each case not approved yet on lines of its own,
 with its arguments, its stdin's size and the first lines it prints now); an input already there is
-never written over): a line `arg: VALUE` per argument and
+never written over): a line `arg: VALUE` per argument (`arg-quoted: "> "` for one with spaces or
+tabs at an end, or control characters, which an editor could strip or a line could not hold: in
+double quotes, with the escapes `\"`, `\\`, `\n`, `\r`, `\t` and `\u{1b}`; `golden add` writes that
+form for those) and
 `env: NAME=value` per variable, then
 `---`, then the stdin byte for byte (with no stdin, the `---` line may be left out). Without one,
 it runs with none of them. A program can
@@ -1315,8 +1324,9 @@ could not prove they have one. It is built with its lines: each statement stores
 starts, so each sample also names the line running then, inlined code included, and the ten lines
 with the most samples are listed with their source (a call's time goes to the lines it runs; the
 store costs a little on each statement). With `--release` it samples a release build, as a program ships;
-more is compiled into its caller there. The numbers differ from run to run and nothing compares them; on
-Windows only the main thread is sampled, so `parallel_map`'s workers show as waiting. `anvil profile`
+more is compiled into its caller there. The numbers differ from run to run and nothing compares them. It
+runs one `parallel_map` worker, as `measure` does, and a single worker runs on the thread that called
+`parallel_map`, so the work is sampled where it is done. `anvil profile`
 is the exact count, in the interpreter, of steps, bytes and copies; use `hot` first to see whether
 they are what costs.
 
@@ -1387,8 +1397,9 @@ covered by the files that import it):
   its steps or bytes grow faster than the bound does (quadratic against linear, say), the bound holds
   for the sizes checked but will break for larger ones, and that is a finding too. A function with effects,
   or a function parameter, is not checked (`verify --json` says so in `contracts`).
-- **`undocumented`**: a `pub` function, method, struct, enum, interface or unit with no doc
-  comment.
+- **`undocumented`**: a `pub` function, method, struct, enum, interface, unit or constant with no
+  doc comment (one doc above a run of constants, one per line with no blank line between, covers
+  each of them).
 
 Fix a finding with a test, for `contract` in the function or its contract, and for
 `undocumented` with a doc; where that cannot be, write `allow untested "reason"` (or

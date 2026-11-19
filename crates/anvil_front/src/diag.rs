@@ -478,8 +478,9 @@ pub const LINTS: &[(&str, &str)] = &[
     ),
     (
         "undocumented",
-        "A pub item (function, method, struct, enum, interface or unit) with no doc comment: the \
-         `//` lines right above it (above its `allow` lines), with no blank line between. outline, \
+        "A pub item (function, method, struct, enum, interface, unit or constant) with no doc \
+         comment: the `//` lines right above it (above its `allow` lines), with no blank line \
+         between; one doc above a run of constants, one per line, covers each. outline, \
          std, completion, hover and the docs site show the doc with the signature, so whoever \
          uses the item reads it instead of the source. A doc line `// example: EXPR` is also a \
          test of the file: EXPR must be true. Write the doc; for a function that truly needs none, \

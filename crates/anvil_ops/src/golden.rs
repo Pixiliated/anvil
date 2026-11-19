@@ -69,16 +69,85 @@ impl Input {
             }
             if let Some(a) = line.strip_prefix("arg: ") {
                 args.push(a.to_string());
+            } else if let Some(q) = line.strip_prefix("arg-quoted: ") {
+                args.push(unquote(q).map_err(|e| format!("`{line}`: {e}"))?);
             } else if let Some(kv) = line.strip_prefix("env: ") {
                 let Some((k, v)) = kv.split_once('=').filter(|(k, _)| !k.is_empty()) else {
                     return Err(format!("`{line}` is not `env: NAME=value`"));
                 };
                 env.push((k.to_string(), v.to_string()));
             } else {
-                return Err(format!("unknown line `{line}`; expected `arg: `, `env: ` or `---`"));
+                return Err(format!("unknown line `{line}`; expected `arg: `, `arg-quoted: `, `env: ` or `---`"));
             }
         }
     }
+}
+
+/// The line an input file gives an argument on: `arg: VALUE` as it is, or `arg-quoted: "..."` when
+/// VALUE has blanks at an end or control characters, which an editor could strip or no line could
+/// hold (round fifteen's `-p '> '` rested on a trailing space).
+pub fn arg_line(a: &str) -> String {
+    let blank_end = a.starts_with([' ', '\t']) || a.ends_with([' ', '\t']);
+    if !blank_end && !a.chars().any(char::is_control) {
+        return format!("arg: {a}\n");
+    }
+    let mut q = String::from("arg-quoted: \"");
+    for c in a.chars() {
+        match c {
+            '"' => q.push_str("\\\""),
+            '\\' => q.push_str("\\\\"),
+            '\n' => q.push_str("\\n"),
+            '\r' => q.push_str("\\r"),
+            '\t' => q.push_str("\\t"),
+            c if c.is_control() => q.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c => q.push(c),
+        }
+    }
+    q.push_str("\"\n");
+    q
+}
+
+/// The text of `"..."` with `\"`, `\\`, `\n`, `\r`, `\t` and `\u{HEX}` escapes.
+fn unquote(q: &str) -> Result<String, String> {
+    let inner = q
+        .strip_prefix('"')
+        .and_then(|r| r.strip_suffix('"'))
+        .filter(|_| q.len() >= 2)
+        .ok_or("the value must be in double quotes")?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            return Err("a `\"` inside must be written `\\\"`".into());
+        }
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('u') => {
+                let rest: String = chars.by_ref().take_while(|&c| c != '}').collect();
+                let code = rest
+                    .strip_prefix('{')
+                    .and_then(|h| u32::from_str_radix(h, 16).ok())
+                    .and_then(char::from_u32)
+                    .ok_or("`\\u` takes a character's number in hex in braces: `\\u{1b}`")?;
+                out.push(code);
+            }
+            other => {
+                return Err(format!(
+                    "unknown escape `\\{}`; the escapes are \\\" \\\\ \\n \\r \\t \\u{{HEX}}",
+                    other.map_or(String::new(), String::from)
+                ))
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The files of the golden directory that belong to no project file, each with what is wrong.

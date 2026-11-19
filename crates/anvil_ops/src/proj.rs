@@ -184,16 +184,13 @@ pub fn golden_add(root: &Path, file: &str, case: Option<&str>, args: &[String], 
     {
         return Report::usage(format!("a case is named with letters, digits, `-` and `_`, not `{case}`"));
     }
-    if let Some(a) = args.iter().find(|a| a.contains('\n') || a.contains('\r')) {
-        return Report::usage(format!("{a:?} has a line break, which an `arg:` line cannot hold"));
-    }
     let name = case.map_or(rel.clone(), |c| format!("{rel}.{c}"));
     let path = golden::input_path(&project, &name);
     let shown = path.strip_prefix(&project.root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
     if path.exists() {
         return Report::usage(format!("{shown} is already there: edit it, or remove it to write it again"));
     }
-    let mut bytes: Vec<u8> = args.iter().flat_map(|a| format!("arg: {a}\n").into_bytes()).collect();
+    let mut bytes: Vec<u8> = args.iter().flat_map(|a| golden::arg_line(a).into_bytes()).collect();
     match stdin {
         Some(Stdin::File(f)) => match std::fs::read(root.join(f)) {
             Ok(input) => {
@@ -591,6 +588,21 @@ fn contract_findings(
     out
 }
 
+/// An offset on the first line of the run of `const` lines, with no blank line between, that the
+/// line holding `offset` belongs to.
+fn first_of_const_run(text: &str, offset: usize) -> usize {
+    let mut start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    while start > 0 {
+        let prev = text[..start - 1].rfind('\n').map_or(0, |i| i + 1);
+        let line = text[prev..start - 1].trim();
+        if !(line.starts_with("const ") || line.starts_with("pub const ")) {
+            break;
+        }
+        start = prev;
+    }
+    start
+}
+
 /// The `undocumented` lint: every pub item needs a doc comment, since the tools show it, with the
 /// signature, to whoever uses the item instead of its source.
 fn undocumented(src: &anvil_front::span::SourceFile, add: &mut impl FnMut(&str, String, String)) {
@@ -613,7 +625,10 @@ fn undocumented(src: &anvil_front::span::SourceFile, add: &mut impl FnMut(&str, 
             Item::Const(c) if c.public => ("const", c.name.name.clone(), c.name.span, &[][..]),
             _ => continue,
         };
-        let documented = anvil_front::doc::doc_above(&src.text, span.start).is_some();
+        // A doc above a run of constants, one per line, covers each of them (round fifteen's
+        // machine had 23 instruction kinds under one).
+        let at = if what == "const" { first_of_const_run(&src.text, span.start) } else { span.start };
+        let documented = anvil_front::doc::doc_above(&src.text, at).is_some();
         let allowed = allows.iter().any(|a| a.lint.name == "undocumented");
         let (l, c) = src.line_col(span.start);
         match (documented, allowed) {

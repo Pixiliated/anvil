@@ -1,0 +1,26 @@
+// `count_ones` counts the set bits of an i64 taken as unsigned, in each backend.
+
+fn total(n: i64) -> i64 {
+    var t: i64 = 0;
+    for i in 0..n {
+        t = t + (i * 2654435761).count_ones();
+    }
+    return t;
+}
+
+fn main() uses io {
+    let edges: [i64] = [
+        0,
+        1,
+        -1,
+        0x3fe,
+        255,
+        9223372036854775807,
+        -9223372036854775807 - 1,
+        0x5555_5555_5555_5555,
+    ];
+    for x in edges {
+        print("{x}: {x.count_ones()}");
+    }
+    print("total {total(100000)}");
+}

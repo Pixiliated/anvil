@@ -431,6 +431,21 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M71: Proving ground, fifteenth round (v0.72)
+- [x] Fresh agents built a stack-machine assembler and interpreter and a sudoku solver, and gave
+  round fourteen's filler justified and quoted output, from the specification alone: 220/220,
+  24/24 and 183/183 hidden tests; the machine takes 1.19x to 1.60x Rust's time, the solver 0.24x
+  (a better search than the reference's)
+- [x] What they found: no `count_ones`; `unit` as a name gave six errors that never said it is a
+  keyword; what a passing test printed went nowhere; `hot` saw nothing inside `parallel_map`; no
+  way to write bytes to stderr; `match` was a chain of compares; a doc above a two-line `allow`
+  reason was lost; constants were linted against the spec; E0303 offered no fix for a new
+  parameter (asked twice); `usage approve` ended as if it had failed; a golden argument's trailing
+  space was invisible
+- [ ] Left for next: a growable byte buffer; variants sharing field slots (each `[Op]` element is
+  48 bytes); a hint when a later read keeps a value from moving into a call that writes it;
+  `filled` costing the interpreter a step per element
+
 ## M70: What round fourteen asked for (v0.71)
 - [x] `xs.truncate(n)`: keep the first n elements, in place
 - [x] A golden shows the bytes of each small file a run wrote (text, or hex beside ASCII), checked
@@ -439,8 +454,8 @@ What the fastest programs in other languages do with bytes, written so an agent 
   arrays checked in a loop gives each function's real share (it said 0.0%)
 - [x] `mutate` says up front how long the whole run could take; `measure` says its time is a wall
   clock and names `-- ARGS` in the spec
-- [ ] Left for next: naming the later read that keeps a field from moving; one `allow mutants`
-  over several statements; a fix that adds a missing named argument (E0303)
+- [x] Left for next: the E0303 fix (v0.72); naming the later read that keeps a field from moving
+  and one `allow mutants` over several statements still open (M71)
 
 ## M69: Proving ground, fourteenth round (v0.70)
 - [x] Fresh agents built a paragraph filler and an LZSS compressor, and gave round thirteen's

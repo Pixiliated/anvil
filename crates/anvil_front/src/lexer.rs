@@ -789,8 +789,16 @@ fn lex_number(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
         }
         Ok(Token { tok: Tok::Float(v), span })
     } else {
-        let v: i64 =
-            clean.parse().map_err(|_| Diagnostic::new("E0003", span, "integer literal does not fit in i64"))?;
+        let v: i64 = clean.parse().map_err(|_| {
+            let d = Diagnostic::new("E0003", span, "integer literal does not fit in i64");
+            // `-9223372036854775808` is `-` applied to a literal one too big (round fifteen's
+            // machine wanted the least i64 among its test values).
+            if clean == "9223372036854775808" {
+                d.note("the least i64 is `-9223372036854775807 - 1`, or `0x8000_0000_0000_0000`", None)
+            } else {
+                d.note("an i64 is from -9223372036854775807 - 1 to 9223372036854775807", None)
+            }
+        })?;
         Ok(Token { tok: Tok::Int(v), span })
     }
 }

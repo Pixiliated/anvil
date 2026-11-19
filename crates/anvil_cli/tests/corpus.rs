@@ -123,9 +123,14 @@ fn release_builds_are_deterministic_and_do_what_native_builds_do() {
     let dir = std::env::temp_dir().join(format!("anvil_release_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let exe = |name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    for program in
-        ["examples/projectile.anv", "tests/programs/ffi.anv", "tests/programs/checked.anv", "tests/programs/bits.anv"]
-    {
+    for program in [
+        "examples/projectile.anv",
+        "tests/programs/ffi.anv",
+        "tests/programs/checked.anv",
+        "tests/programs/bits.anv",
+        "tests/programs/match_table.anv",
+        "tests/programs/count_ones.anv",
+    ] {
         for name in ["a", "b"] {
             let out = anvil(&["build", program, "--release", "-o", exe(name).to_str().unwrap()]);
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -1012,6 +1017,96 @@ fn smaller_things_round_fourteen_asked_for() {
     )
     .to_string();
     assert!(out.contains("src/hello.anv -- x: ") && out.contains("src/hello.anv -- y z: "), "{out}");
+}
+
+#[test]
+fn what_round_fifteen_asked_for() {
+    let p = hello_project("round_fifteen");
+    // A keyword where a name goes says so, once per item.
+    p.write(
+        "src/kw.anv",
+        "fn f(n: i64) -> i64 {\n    var unit: i64 = -1;\n    if n > 2 {\n        unit = n * 2;\n    }\n    return unit + 1;\n}\n",
+    );
+    let v = p.json(&["check", "src/kw.anv"]);
+    let ds = v["diagnostics"].as_array().unwrap();
+    assert_eq!(ds.len(), 1, "{v}");
+    assert!(ds[0]["message"].as_str().unwrap().contains("`unit`, which is a keyword and cannot be a name"), "{v}");
+    assert!(ds[0].to_string().contains("it declares a unit of measure"), "{v}");
+    // E0003 says how to write the least i64.
+    p.write("src/least.anv", "fn main() uses io {\n    let x: i64 = -9223372036854775808;\n    print(\"{x}\");\n}\n");
+    let v = p.json(&["check", "src/least.anv"]);
+    assert!(v.to_string().contains("the least i64 is `-9223372036854775807 - 1`"), "{v}");
+    // A passing test shows what it printed.
+    p.write(
+        "src/probe.anv",
+        "fn twice(n: i64) -> i64 {\n    return n * 2;\n}\n\ntest \"probe\" uses io {\n    print(\"found {twice(21)}\");\n    eprint(\"note\");\n    assert(twice(1) == 2);\n}\n",
+    );
+    let out = String::from_utf8_lossy(&p.anvil(&["test", "src/probe.anv"]).stdout).to_string();
+    assert!(out.contains("\"probe\" passed, and printed:\n  | found 42\n  ! note\n"), "{out}");
+    let v = p.json(&["test", "src/probe.anv"]);
+    assert_eq!(v["tests"][0]["output"], "found 42\n", "{v}");
+    // E0303 offers the missing named arguments, with plain values, in parameter order.
+    p.write(
+        "src/args.anv",
+        "fn fill(text: str, width: i64, prefix: str, justify: bool) -> i64 {\n    if justify {\n        return width + text.len() + prefix.len();\n    }\n    return width;\n}\n\nfn main() uses io {\n    let a: i64 = fill(width: 3, justify: true);\n    let b: i64 = fill(text: \"a\", width: 3);\n    print(\"{a} {b}\");\n}\n",
+    );
+    let v = p.json(&["check", "src/args.anv"]);
+    let src = std::fs::read_to_string(p.0.join("src/args.anv")).unwrap();
+    // Two left out at one place come as one edit, so no order of applying them swaps them.
+    let wants = [
+        "fill(text: \"\", width: 3, prefix: \"\", justify: true)",
+        "fill(text: \"a\", width: 3, prefix: \"\", justify: false)",
+    ];
+    for (k, want) in wants.iter().enumerate() {
+        let fix = &v["diagnostics"][k]["fixes"][0];
+        let mut fixed = src.clone();
+        let mut edits: Vec<&serde_json::Value> = fix["edits"].as_array().unwrap().iter().collect();
+        edits.sort_by_key(|e| std::cmp::Reverse(e["range"]["start"]["offset"].as_u64().unwrap()));
+        for e in edits {
+            let (a, b) = (
+                e["range"]["start"]["offset"].as_u64().unwrap() as usize,
+                e["range"]["end"]["offset"].as_u64().unwrap() as usize,
+            );
+            fixed.replace_range(a..b, e["text"].as_str().unwrap());
+        }
+        assert!(fixed.contains(want), "{fixed}");
+    }
+    // eprint_raw writes bytes to stderr as they are.
+    p.write("src/raw.anv", "fn main() uses io {\n    eprint_raw(b\"bad \\xff\\n\");\n}\n");
+    let out = p.anvil(&["run", "src/raw.anv"]);
+    assert_eq!(out.stderr, b"bad \xff\n");
+    // A golden argument with a blank at an end is quoted, and runs as it was given.
+    p.write("src/echo.anv", "fn main() uses io {\n    for a in args() {\n        print(\"[{a}]\");\n    }\n}\n");
+    assert!(p.anvil(&["golden", "add", "src/echo.anv", "quoted", "--", "> ", "plain", "two\nlines"]).status.success());
+    let input = std::fs::read_to_string(p.0.join("golden/src/echo.anv.quoted.in")).unwrap();
+    assert_eq!(input, "arg-quoted: \"> \"\narg: plain\narg-quoted: \"two\\nlines\"\n");
+    let out = String::from_utf8_lossy(&p.anvil(&["golden", "approve", "src/echo.anv"]).stdout).to_string();
+    assert!(out.contains("[> ]\n[plain]\n[two\nlines]\n"), "{out}");
+    // usage approve ends saying it approved.
+    let out = String::from_utf8_lossy(&p.anvil(&["usage", "approve", "src/echo.anv"]).stdout).to_string();
+    assert!(
+        out.trim_end().ends_with("approved the usage of 1 file(s); `anvil usage` now finds them as approved"),
+        "{out}"
+    );
+    // A doc above an allow whose reason goes on is kept; one above a run of constants covers it.
+    p.write(
+        "src/docs.anv",
+        "// A machine about to run.\nallow mutants \"zeros only to have a value\"\n    \"and more\"\npub fn start(n: i64) -> i64 {\n    return n + 1;\n}\n\n// Instruction kinds.\npub const POP: i64 = 1;\npub const DUP: i64 = 2;\n\npub const LONE: i64 = 3;\n\ntest \"start\" {\n    assert(start(POP + DUP + LONE) == 7);\n}\n",
+    );
+    let out = String::from_utf8_lossy(&p.anvil(&["outline", "src/docs.anv"]).stdout).to_string();
+    assert!(out.contains("// A machine about to run."), "{out}");
+    let out = String::from_utf8_lossy(&p.anvil(&["verify"]).stdout).to_string();
+    assert!(out.contains("[undocumented] pub const `LONE`"), "{out}");
+    assert!(!out.contains("`DUP` has no doc") && !out.contains("`start` has no doc"), "{out}");
+    // hot samples a parallel_map's work: it runs one worker, on the main thread.
+    p.write(
+        "src/par.anv",
+        "fn work(n: i64) -> i64 {\n    var t: i64 = 0;\n    for i in 0..n {\n        t = (t * 31 + i) % 1000003;\n    }\n    return t;\n}\n\nfn main() uses io {\n    let xs: [i64] = [60000000, 60000000, 60000000, 60000000];\n    let ys: [i64] = xs.parallel_map(fn(n: i64) -> i64 {\n        return work(n);\n    });\n    print(\"{ys[0]}\");\n}\n",
+    );
+    let v = p.json(&["hot", "src/par.anv"]);
+    let rows = v["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["kind"], "function", "{v}");
+    assert!(rows[0]["percent"].as_f64().unwrap() > 50.0, "{v}");
 }
 
 #[test]

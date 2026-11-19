@@ -450,6 +450,8 @@ pub enum Builtin {
     Print,
     /// The text, or bytes as they are, with no newline.
     PrintRaw,
+    /// `PrintRaw` to stderr (round fifteen's machine could not echo a token that is not UTF-8).
+    EPrintRaw,
     Assert {
         message: String,
     },
@@ -614,6 +616,9 @@ pub enum Builtin {
     /// lowest; 64 for 0.
     LeadingZeros,
     TrailingZeros,
+    /// `a.count_ones()`: the set bits of `a` taken as unsigned (round fifteen's sudoku counted a
+    /// cell's candidates with a table).
+    CountOnes,
     /// `x.swap_bytes()`: the eight bytes in the other order, so `b.word_at(i).swap_bytes()` reads
     /// them big-endian, as text orders them.
     SwapBytes,

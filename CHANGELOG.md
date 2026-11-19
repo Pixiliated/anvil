@@ -3,6 +3,25 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.72.0
+- Proving ground, round fifteen: a stack-machine assembler and interpreter (220/220 hidden tests,
+  1.19x to 1.60x Rust's CPU time), a sudoku solver (24/24, 0.24x) and justified and quoted output
+  for round fourteen's filler (183/183), each by a fresh agent from the specification alone.
+- `a.count_ones()` counts an i64's set bits; `eprint_raw(b)` writes text or bytes to stderr as they
+  are.
+- A `match` on an enum of four or more variants dispatches through a jump table: 1.20x as fast on
+  an interpreter loop in release builds.
+- A keyword where a name goes is named as one, with what it is for, and the rest of the item is not
+  reported again; E0003 says how to write the least i64.
+- A test that passes and prints shows what it printed; `--json` has it for every test.
+- `hot` runs one `parallel_map` worker, which runs on the main thread, so its work is sampled; it
+  says to time a change with `compare`.
+- E0303 offers to add the missing named arguments, with plain values to change.
+- `usage approve` ends with a line that says it approved; `golden add` writes an argument with blanks
+  at an end or control characters as `arg-quoted: "..."`.
+- A doc comment above an `allow` whose reason goes on to more lines is kept; a doc above a run of
+  constants covers each of them, and the spec says constants are linted.
+
 ## 0.71.0
 - What round fourteen asked for and did not get in v0.70.
 - `xs.truncate(n)` keeps the first `n` elements of an array in place.

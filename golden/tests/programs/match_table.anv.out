@@ -1,0 +1,10 @@
+exit: 0
+---
+nothing: 0
+label hello: 15
+nothing: 0
+from 2: 7
+round or even: 48
+from 3: 15
+round or even: 36
+total 121, spun 1210000

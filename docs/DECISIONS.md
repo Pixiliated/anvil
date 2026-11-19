@@ -860,6 +860,20 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M71 (v0.72)
+
+- **A `match` of four or more variants is a jump table.** Cranelift's `br_table`, written as a C
+  `switch` in release builds; each variant's own block binds its fields and goes to its arm. Fewer
+  variants keep the compares, which are as fast for Option and Result.
+- **A single `parallel_map` worker runs on the calling thread**, so `hot` (which samples the main
+  thread on Windows, and runs one worker) sees the work, and nothing waits on a hand-over. Its
+  panic is the program's at once, as a loop's would be.
+- **E0303's fix fills in plain values** (`0`, `false`, `""`, `[]`, `None`) and changes meaning: it
+  makes the call compile, and the value is the reader's to choose. A type with no plain value gets
+  no fix.
+- **`arg-quoted:` is a second key, not quotes in `arg:`**, so every `.in` file written before means
+  what it meant.
+
 ## M70 (v0.71)
 
 - **`hot` finds lines by a store, not by debug information.** Each statement of a program built

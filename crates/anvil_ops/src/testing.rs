@@ -371,9 +371,16 @@ pub fn test(
                     r.shrinks
                 ));
             }
-            for line in r.output.lines() {
-                text.push_str(&format!("  | {line}\n"));
-            }
+            push_printed(&mut text, r);
+        } else if !r.output.is_empty() || !r.errors.is_empty() {
+            // A test that passed and printed says what (round fifteen's sudoku printed from a probe
+            // and found its lines nowhere).
+            v["output"] = json!(r.output);
+            text.push_str(&format!("\"{}\" passed, and printed:\n", r.name));
+            push_printed(&mut text, r);
+        }
+        if !r.errors.is_empty() {
+            v["errors"] = json!(r.errors);
         }
         tests.push(v);
     }
@@ -408,5 +415,22 @@ pub fn test(
         stderr: String::new(),
         exit: if failed == 0 { EXIT_OK } else { EXIT_FAILED },
         failed: failed > 0,
+    }
+}
+
+/// The most lines of a test's output its report shows.
+const PRINTED_LINES: usize = 40;
+
+/// What a test printed, `  | ` before each line and `  ! ` before each eprint line, cut at
+/// PRINTED_LINES (all of it is in `--json`).
+fn push_printed(text: &mut String, r: &Ran) {
+    let lines: Vec<String> =
+        r.output.lines().map(|l| format!("  | {l}")).chain(r.errors.lines().map(|l| format!("  ! {l}"))).collect();
+    for line in lines.iter().take(PRINTED_LINES) {
+        text.push_str(line);
+        text.push('\n');
+    }
+    if lines.len() > PRINTED_LINES {
+        text.push_str(&format!("  ... and {} more line(s), all in --json\n", lines.len() - PRINTED_LINES));
     }
 }
