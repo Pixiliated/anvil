@@ -1,0 +1,4 @@
+exit: 101
+panic: truncate to a length outside 0..=len() at tests/programs/array_truncate_negative.anv:6:5
+---
+3 0

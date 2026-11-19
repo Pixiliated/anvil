@@ -860,6 +860,23 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M70 (v0.71)
+
+- **`hot` finds lines by a store, not by debug information.** Each statement of a program built
+  for `hot` stores its line's index in a global the sampler reads beside the address. It works the
+  same through Cranelift and through the C compiler (where the store is volatile, so it is neither
+  dropped nor moved out of a loop), and inlined code keeps its own lines; reading MSVC's debug
+  information would have served one backend. The store costs a little on every statement, and a
+  sample taken just after a call returns counts for the callee's last line.
+- **A golden's shown bytes are checked, not trusted.** They are derived from the file, so reading
+  a golden rebuilds them and compares them with its length and hash: a hand edit fails loudly.
+  Native runs list no bytes, and two written files are the same when path, length and hash are.
+- **`truncate` panics past the end**, unlike Rust's, which does nothing there: keeping more
+  elements than an array has is a mistake, said where it happens.
+- **The compressor's 3x is its design.** `hot` puts 42% of its time on one write in `insert`, which
+  enters every position in 16 hash chains, one per match length (1.5 MB of tables, written
+  at random); the Rust reference keeps one chain. Nothing in the compiler to change.
+
 ## M69 (v0.70)
 
 - **A field move counts only the uses after it.** The statement is in no loop, so what comes

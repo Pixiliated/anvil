@@ -2251,6 +2251,21 @@ impl<'p, 'h> Interp<'p, 'h> {
                     other => unreachable!("pop from {other:?}"),
                 }
             }
+            ExprKind::Truncate { local, path, len, message, at } => {
+                let n = self.eval(len, frame)?.as_i64();
+                let indices = self.indices(path, frame)?;
+                match self.place_mut(&mut frame[*local], path, &indices)? {
+                    Value::Array(items) => {
+                        self.allocated += self.copy_of(items, 8, at);
+                        if n < 0 || n as usize > items.len() {
+                            return panic(message.clone());
+                        }
+                        Rc::make_mut(items).truncate(n as usize);
+                    }
+                    other => unreachable!("truncate of {other:?}"),
+                }
+                Value::Void
+            }
             ExprKind::Try { held, inner, .. } => {
                 // Nothing reads `held`, and it is let go of before anything could tell.
                 let _ = held;

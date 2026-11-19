@@ -234,6 +234,12 @@ pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<Str
             _ => {}
         }
     }
+    // Data the runtime defines (the line sampling reads), by its address.
+    for (id, d) in decls.get_data_objects() {
+        if d.linkage == Linkage::Import {
+            writeln!(out, "extern unsigned char {}[];", names.data(id)).unwrap();
+        }
+    }
     // Data: bytes as they are, with the addresses of functions and other data written in at start.
     let mut fixups = String::new();
     for (id, desc) in &program.data {
@@ -522,10 +528,19 @@ fn instruction(w: &mut Writer, inst: cranelift_codegen::ir::Inst) -> Result<(), 
             };
             w.line(format!("{} = {e};", res(0)));
         }
-        InstructionData::Store { opcode, args: [value, base], offset, .. } => {
+        InstructionData::Store { opcode, args: [value, base], offset, flags } => {
             let a = w.addr(base, offset.into());
             let x = w.v(value);
             let s = match opcode {
+                // A statement's line is stored for sampling to read at any moment: the C compiler
+                // must neither drop it nor move it out of a loop.
+                Opcode::Store
+                    if w.f.dfg.mem_flags[flags]
+                        .alias_region()
+                        .is_some_and(|r| w.f.dfg.alias_regions[r].user_id == crate::LINE_REGION) =>
+                {
+                    format!("*(volatile {} *){a} = {x};", c_type(w.ty(value))?)
+                }
                 Opcode::Store => format!("*({} *){a} = {x};", c_type(w.ty(value))?),
                 Opcode::Istore8 => format!("*(uint8_t *){a} = (uint8_t){x};"),
                 Opcode::Istore16 => format!("*(uint16_t *){a} = (uint16_t){x};"),

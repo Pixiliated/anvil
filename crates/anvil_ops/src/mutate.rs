@@ -1240,6 +1240,9 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         }
     }
     let mut programs: Vec<Program> = Vec::new();
+    // How long the unchanged runs take, for an estimate up front (round fourteen's compressor
+    // waited 40 minutes for 222 mutants with nothing to say how long).
+    let started = Instant::now();
     for f in &names {
         let program = match compile_lines(disk, f) {
             Ok(p) => p,
@@ -1265,7 +1268,15 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
     let total = list.len();
     let show = crate::PROGRESS.load(Ordering::Relaxed);
     if show {
-        eprintln!("mutate: {total} mutant(s) of {file}, against {}, on {threads} thread(s)", names.join(", "));
+        let once = started.elapsed().as_secs_f64();
+        let most = once * total as f64 / threads.max(1) as f64;
+        eprintln!(
+            "mutate: {total} mutant(s) of {file}, against {}, on {threads} thread(s); the unchanged runs took \
+             {once:.1} s, so at most about {} if every mutant ran them all (each runs only those that reach \
+             its line, cheapest first, until one notices)",
+            names.join(", "),
+            duration(most)
+        );
     }
     let next = AtomicUsize::new(0);
     let finished = Mutex::new((vec![None; total], 0usize, 0usize, Instant::now()));
@@ -1500,6 +1511,17 @@ const SURVIVOR_KINDS: [(&str, &str); 3] = [
 
 /// Two long texts of values cut to the part around where they first differ, `...` marking what is
 /// left out (round thirteen read a survivor's struct cut off before its differing field).
+/// Seconds as a person reads them: `40 s`, `12 min`, `2.5 h`.
+fn duration(secs: f64) -> String {
+    if secs < 90.0 {
+        format!("{secs:.0} s")
+    } else if secs < 5400.0 {
+        format!("{:.0} min", secs / 60.0)
+    } else {
+        format!("{:.1} h", secs / 3600.0)
+    }
+}
+
 fn around_difference(a: &str, b: &str) -> (String, String) {
     let (ac, bc): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     if ac.len() <= anvil_interp::SHOWN_CHARS && bc.len() <= anvil_interp::SHOWN_CHARS {

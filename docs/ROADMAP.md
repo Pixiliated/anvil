@@ -431,6 +431,17 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M70: What round fourteen asked for (v0.71)
+- [x] `xs.truncate(n)`: keep the first n elements, in place
+- [x] A golden shows the bytes of each small file a run wrote (text, or hex beside ASCII), checked
+  against its length and hash
+- [x] `hot` names the lines time goes to, inlined code included, on both backends; its list of
+  arrays checked in a loop gives each function's real share (it said 0.0%)
+- [x] `mutate` says up front how long the whole run could take; `measure` says its time is a wall
+  clock and names `-- ARGS` in the spec
+- [ ] Left for next: naming the later read that keeps a field from moving; one `allow mutants`
+  over several statements; a fix that adds a missing named argument (E0303)
+
 ## M69: Proving ground, fourteenth round (v0.70)
 - [x] Fresh agents built a paragraph filler and an LZSS compressor, and gave round thirteen's
   matcher line numbers and case folding, from the specification alone: 104/104, 114/114 and
@@ -440,8 +451,8 @@ What the fastest programs in other languages do with bytes, written so an agent 
   a failure inside a helper did not say where in the test; unapproved golden cases on one
   900-column line; `mutate` did not negate `if fold`; `compare` named one program in two modes
   alike
-- [ ] Left for next: a written file's bytes in its golden; `xs.truncate(n)`; `hot` by line; the
-  compressor's 3x Rust
+- [x] Left for next: a written file's bytes, `xs.truncate(n)` and `hot` by line (v0.71); the
+  compressor's 3x is its design (DECISIONS, M70)
 
 ## M68: What round thirteen asked for (v0.69)
 - [x] `m.get_or_set(key: k, value: v)`: one lookup to number names as they come

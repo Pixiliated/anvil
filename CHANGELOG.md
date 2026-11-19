@@ -3,6 +3,16 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.71.0
+- What round fourteen asked for and did not get in v0.70.
+- `xs.truncate(n)` keeps the first `n` elements of an array in place.
+- A golden shows the bytes of each file of at most 512 bytes a run wrote: `text:` lines, or
+  `bytes:` lines of hex with ASCII beside them, checked against the file's length and hash.
+- `hot` lists the ten lines with the most samples, with their source, through both backends; its
+  list of arrays a loop checks gives each function's real share of the time.
+- `mutate` says up front how long the unchanged runs took and the longest the whole run could take.
+- `measure` says its time is a wall clock and that `compare` charges CPU time.
+
 ## 0.70.0
 - Proving ground, round fourteen: a paragraph filler (104/104 hidden tests, 1.29x Rust's CPU time),
   an LZSS compressor (114/114, 2.96x) and line numbers and case folding for round thirteen's

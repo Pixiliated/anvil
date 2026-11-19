@@ -206,9 +206,17 @@ impl Walk<'_> {
                 }
             }
             // Changes the array the local holds in place, after a check of its own.
-            ExprKind::Push { .. } | ExprKind::Pop { .. } | ExprKind::MapSet { .. } | ExprKind::MapRemove { .. } => {
-                if let (ExprKind::Pop { local, path, .. } | ExprKind::MapRemove { local, path, .. }, Some(shrunk)) =
-                    (&e.kind, self.shrunk.as_deref_mut())
+            ExprKind::Push { .. }
+            | ExprKind::Pop { .. }
+            | ExprKind::Truncate { .. }
+            | ExprKind::MapSet { .. }
+            | ExprKind::MapRemove { .. } => {
+                if let (
+                    ExprKind::Pop { local, path, .. }
+                    | ExprKind::Truncate { local, path, .. }
+                    | ExprKind::MapRemove { local, path, .. },
+                    Some(shrunk),
+                ) = (&e.kind, self.shrunk.as_deref_mut())
                 {
                     if !path.iter().any(|step| matches!(step, Step::Index { .. })) {
                         shrunk.insert(*local);
@@ -336,6 +344,7 @@ fn not_held(body: &[Stmt]) -> HashSet<LocalId> {
             | ExprKind::Take { local: l, .. }
             | ExprKind::Push { local: l, .. }
             | ExprKind::Pop { local: l, .. }
+            | ExprKind::Truncate { local: l, .. }
             | ExprKind::MapSet { local: l, .. }
             | ExprKind::MapRemove { local: l, .. } => {
                 out.insert(*l);

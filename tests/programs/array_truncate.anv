@@ -1,0 +1,46 @@
+// `xs.truncate(n)` keeps the first n elements in place: numbers, text that must be let go of,
+// an array in a struct's field, and an array another name still holds, which is copied first.
+
+struct Lines {
+    names: [str],
+    width: i64,
+}
+
+fn show(xs: [i64]) -> str {
+    var out: str = "";
+    for x in xs {
+        out = out + " {x}";
+    }
+    return out;
+}
+
+fn main() uses io {
+    var xs: [i64] = [];
+    for i in 0..100000 {
+        xs.push(i * 3);
+    }
+    xs.truncate(5);
+    print("kept{show(xs)}");
+    xs.truncate(5);
+    xs.truncate(0);
+    print("emptied: {xs.len()}");
+    xs.push(7);
+    print("grows again{show(xs)}");
+
+    var l: Lines = Lines { names: [], width: 4 };
+    for i in 0..6 {
+        l.names.push("name {i}");
+    }
+    l.names.truncate(2);
+    print("{l.names.len()} names, the last {l.names[1]}, width {l.width}");
+
+    let kept: [i64] = [1, 2, 3, 4];
+    var mine: [i64] = kept;
+    mine.truncate(1);
+    print("mine{show(mine)}, kept{show(kept)}");
+
+    var grid: [[str]] = [["a", "b", "c"], ["d"]];
+    grid[0].truncate(1);
+    grid.truncate(1);
+    print("grid {grid.len()} row(s), {grid[0].len()} in the first");
+}

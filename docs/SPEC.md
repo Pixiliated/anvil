@@ -534,6 +534,7 @@ the value's type: `d = parse_digit(text[i]) else why { return Err(why); };`.
 var xs: [i64] = [3, 1, 4];
 xs.push(1);                  // append
 let last: i64 = xs.pop();    // remove and return the last element
+xs.truncate(2);              // keep the first 2 elements
 xs[0] = 10;
 let n: i64 = xs.len();
 let grid: [[i64]] = [[1, 2], [3, 4]];
@@ -542,9 +543,10 @@ let all: [i64] = xs + mid;   // xs's elements, then mid's
 ```
 
 - Indexing is bounds-checked: `xs[i]` with `i < 0` or `i >= len` panics with the index, the
-  length and the location. `pop` on an empty array panics.
-- `push` and `pop` change the array in place, so they need a `var` (or a field or element of
-  one). `xs.pop();` on its own drops the last element: `pop` is the one call whose value may go
+  length and the location. `pop` on an empty array panics, and so does `truncate(n)` unless
+  `0 <= n <= xs.len()`.
+- `push`, `pop` and `truncate` change the array in place, so they need a `var` (or a field or
+  element of one). `xs.pop();` on its own drops the last element: `pop` is the one call whose value may go
   unused.
 - `[]` needs an expected type from context (a typed `let`, a parameter, a field, a return);
   the right side of `xs + []` takes the left's.
@@ -889,8 +891,8 @@ other way; write `(i + tz) >> 3` or `i + (tz >> 3)`.
   The escapes are `\n \r \t \\ \'`. Compare it with the elements of `bytes`.
 - Struct literal: `Body { mass: 1.0[kg], pos: 0.0[m] }`, every field once, in declaration
   order.
-- Built-in types have built-in methods: `len()` on `str`, `bytes`, arrays and maps; `push(x)`
-  and `pop()` on arrays; the str methods (see Text); `get`, `has`, `set`, `remove`, `keys` and
+- Built-in types have built-in methods: `len()` on `str`, `bytes`, arrays and maps; `push(x)`,
+  `pop()` and `truncate(n)` on arrays; the str methods (see Text); `get`, `has`, `set`, `remove`, `keys` and
   `values` on maps; the bit and wrapping methods on `i64`; the bytes methods (see Bytes).
   Structs and enums have the methods declared for them (see Methods and interfaces).
 - No operator overloading, no implicit conversions, no truthiness.
@@ -1231,8 +1233,11 @@ anvil watch [--native] [--runs N]           verify, and again after every change
 
 A **golden** (`golden/<file>.out`) is a program's approved output: its exit code, its panic
 message if any, the lines it wrote with eprint (`stderr: ...`), each file it wrote, kept in memory
-(`wrote: data/out.bin (1200 bytes, fnv 5bfbf4692c663c45)`: its length and FNV-1a hash, by path),
-and every byte it printed, compared byte for byte (output that is not UTF-8 too: a difference is
+(`wrote: data/out.bin (1200 bytes, fnv 5bfbf4692c663c45)`: its length and FNV-1a hash, by path,
+and for a file of at most 512 bytes its bytes too, to be read when it is approved: `text:` lines
+for text that ends with a newline and has no control characters but tabs, else `bytes:` lines of
+16 in hex with the printable ones beside them; bytes shown that are not the file the length and
+hash name are an error), and every byte it printed, compared byte for byte (output that is not UTF-8 too: a difference is
 named by its offset). A
 program that reads arguments, the environment or stdin is given them by `golden/<file>.in`
 (the file's path from the project root, so `golden/src/main.anv.in` for `src/main.anv`; `verify` and
@@ -1306,7 +1311,10 @@ given, looking at where it is about every millisecond. It reports the share of e
 of what the runtime does for them: copying arrays and maps, making and freeing objects, maps, sorting,
 text, printing, files and the system. Small functions are compiled into their callers and show
 there. It lists the arrays that a loop checks for a second owner on every round, as the compiler
-could not prove they have one. With `--release` it samples a release build, as a program ships;
+could not prove they have one. It is built with its lines: each statement stores its line as it
+starts, so each sample also names the line running then, inlined code included, and the ten lines
+with the most samples are listed with their source (a call's time goes to the lines it runs; the
+store costs a little on each statement). With `--release` it samples a release build, as a program ships;
 more is compiled into its caller there. The numbers differ from run to run and nothing compares them; on
 Windows only the main thread is sampled, so `parallel_map`'s workers show as waiting. `anvil profile`
 is the exact count, in the interpreter, of steps, bytes and copies; use `hot` first to see whether
@@ -1335,7 +1343,8 @@ output is then its own, and only the exit codes must agree. A file named as an e
 cannot run says it was taken for one because it does not end in `.anv`.
 
 `anvil measure` builds a program (or every project file with a main) and runs it natively under
-its golden's input, with one `parallel_map` worker. It reports what the program's objects asked
+its golden's input, or under the `--input` and `-- ARGS` it is given, with one `parallel_map`
+worker. It reports what the program's objects asked
 of the heap as the runtime counts it: the bytes asked for (each time an array or text grows, all
 of its new size), the most held at once, and the objects made, beside the interpreter's steps,
 bytes and copied bytes. The model counts what a program makes, so the runtime's bytes are higher:
@@ -1343,7 +1352,8 @@ each object has a header (24 bytes for text, 48 for an array) and arrays double,
 interpolated into text are temporaries. Heap numbers are the same on every run and every 64-bit
 platform; the time is reported and never compared. A native run that differs from the
 interpreter fails. `--native-only` leaves the interpreter out, for an input too big to wait for: no
-steps, and nothing compared.
+steps, and nothing compared (`anvil measure src/main.anv --native-only -- big.txt` gives the peak
+heap of one big run). Its time is a wall clock; `anvil compare` charges CPU time on one core.
 
 **Lints** are checks `verify` makes beyond type errors. Each counts what the project's tests
 and golden-checked `main`s run, in the interpreter, across every project file (a module is
@@ -1460,7 +1470,9 @@ is negated, as an operator is swapped. Survivors are listed by kind, the likelie
 value differed but that no test looked at, then those whose value never differed (an input no test
 gives, or a placeholder overwritten before any read), then those no test reaches; `--json` gives
 each one's `kind` and the counts in `survivor_kinds`. Mutation testing is not part of `verify`: it runs every test once per mutant.
-The standard library's modules, which ship in the binary, are measured by their own tests.
+The standard library's modules, which ship in the binary, are measured by their own tests. While it runs, `mutate` says on stderr how many
+mutants it has, how long the unchanged runs took and so the longest the whole run could take, and
+every 15 seconds how many are done.
 
 `anvil-mcp` serves the same commands, except `watch` and `lsp`, as MCP tools over stdio (`type-at` is
 `type_at`, `golden check` is `golden_check`), with the same arguments and the same JSON; a

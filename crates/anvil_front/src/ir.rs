@@ -749,6 +749,15 @@ pub enum ExprKind {
         message: String,
         at: String,
     },
+    /// `xs.truncate(n)`: keeps the first `len` elements; panics with `message` unless
+    /// `0 <= len <= xs.len()`.
+    Truncate {
+        local: LocalId,
+        path: Vec<Step>,
+        len: Box<Expr>,
+        message: String,
+        at: String,
+    },
     /// `e?` on Option/Result: the success payload, or return the failure from the function.
     /// The value is first stored in the hidden local `held`; `ret_enum` is the function's return type.
     Try {
@@ -802,6 +811,7 @@ pub fn named_local(e: &Expr) -> Option<LocalId> {
         | ExprKind::Take { local: l, .. }
         | ExprKind::Push { local: l, .. }
         | ExprKind::Pop { local: l, .. }
+        | ExprKind::Truncate { local: l, .. }
         | ExprKind::MapSet { local: l, .. }
         | ExprKind::MapRemove { local: l, .. }
         | ExprKind::Try { held: l, .. } => Some(*l),
@@ -824,7 +834,9 @@ macro_rules! children_fn {
                 | ExprKind::FnRef(_)
                 | ExprKind::Local(_)
                 | ExprKind::Move(_) => {}
-                ExprKind::Push { path, value, .. } | ExprKind::MapRemove { path, key: value, .. } => {
+                ExprKind::Push { path, value, .. }
+                | ExprKind::MapRemove { path, key: value, .. }
+                | ExprKind::Truncate { path, len: value, .. } => {
                     for s in path {
                         if let Step::Index { index, .. } = s {
                             out.push(index);
@@ -986,6 +998,9 @@ pub fn index_message(index: i64, len: i64, site: &str) -> String {
 }
 pub fn pop_message(site: &str) -> String {
     format!("pop from an empty array at {site}")
+}
+pub fn truncate_message(site: &str) -> String {
+    format!("truncate to a length outside 0..=len() at {site}")
 }
 /// Mirrors the bounds check of anvil_arr_slice and anvil_str_slice in the C runtime.
 pub fn slice_message(from: i64, to: i64, len: i64, site: &str) -> String {
@@ -1265,7 +1280,11 @@ pub fn failed_sides(message: &str, left: &str, right: &str, text: bool) -> Strin
 pub fn mutates(e: &Expr) -> bool {
     let any = |es: &[Expr]| es.iter().any(mutates);
     match &e.kind {
-        ExprKind::Push { .. } | ExprKind::Pop { .. } | ExprKind::MapSet { .. } | ExprKind::MapRemove { .. } => true,
+        ExprKind::Push { .. }
+        | ExprKind::Pop { .. }
+        | ExprKind::Truncate { .. }
+        | ExprKind::MapSet { .. }
+        | ExprKind::MapRemove { .. } => true,
         ExprKind::Slice { base, from, to, .. } => mutates(base) || mutates(from) || mutates(to),
         ExprKind::MapLit { entries, .. } => entries.iter().any(|(k, v)| mutates(k) || mutates(v)),
         ExprKind::Int(_)

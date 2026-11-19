@@ -10,6 +10,8 @@
 //! panic: index 3 out of bounds for length 3 at src/main.anv:7:22
 //! panic: (each further line of a panic's text says `panic:` too)
 //! stderr: a line the program wrote with eprint
+//! wrote: out/small.bin (5 bytes, fnv 4a02723deb580229)
+//! bytes: 4c 5a 53 31 00                                   |LZS1.|
 //! ---
 //! everything the program printed, byte for byte
 //! ```
@@ -196,8 +198,60 @@ pub struct Output {
     pub stdout: Vec<u8>,
     /// What eprint wrote (the panic message is apart).
     pub stderr: String,
-    /// The files the run wrote (kept in memory): path, length and FNV-1a hash, by path.
-    pub files: Vec<(String, u64, u64)>,
+    /// The files the run wrote (kept in memory), by path.
+    pub files: Vec<Written>,
+}
+
+/// The most bytes of a written file a golden shows beside its length and hash, to be read when it
+/// is approved (round fourteen checked a compressor's 74 bytes against a hash by hand).
+pub const SHOWN_BYTES: u64 = 512;
+
+/// A file a run wrote: its path, length and FNV-1a hash, and its bytes when there are few enough to
+/// show. Two are the same when path, length and hash are: a native run lists no bytes.
+#[derive(Clone, Debug)]
+pub struct Written {
+    pub path: String,
+    pub len: u64,
+    pub hash: u64,
+    pub bytes: Option<Vec<u8>>,
+}
+
+impl PartialEq for Written {
+    fn eq(&self, other: &Written) -> bool {
+        (&self.path, self.len, self.hash) == (&other.path, other.len, other.hash)
+    }
+}
+
+impl Written {
+    fn of(path: &str, b: &[u8]) -> Written {
+        let shown = (b.len() as u64 <= SHOWN_BYTES && !b.is_empty()).then(|| b.to_vec());
+        Written { path: path.to_string(), len: b.len() as u64, hash: anvil_front::ir::fnv64(b), bytes: shown }
+    }
+
+    fn summary(&self) -> String {
+        format!("{} bytes, fnv {:016x}", self.len, self.hash)
+    }
+
+    /// The header lines that show the bytes: `text:` lines for text that ends with a newline and
+    /// has no control characters but tabs, `bytes:` lines of 16 in hex for anything else.
+    fn shown_lines(&self) -> Vec<String> {
+        let Some(b) = &self.bytes else { return Vec::new() };
+        match std::str::from_utf8(b) {
+            Ok(t) if t.ends_with('\n') && !t.chars().any(|c| c.is_control() && c != '\n' && c != '\t') => {
+                t[..t.len() - 1].split('\n').map(|l| format!("text: {l}")).collect()
+            }
+            // Beside the hex, the bytes as ASCII (`.` for the rest), which reading leaves out.
+            _ => b
+                .chunks(16)
+                .map(|c| {
+                    let hex = c.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ");
+                    let ascii: String =
+                        c.iter().map(|&x| if (0x20..0x7f).contains(&x) { x as char } else { '.' }).collect();
+                    format!("bytes: {hex:<47}  |{ascii}|")
+                })
+                .collect(),
+        }
+    }
 }
 
 impl Output {
@@ -223,8 +277,12 @@ impl Output {
         for line in self.stderr.lines() {
             s.push_str(&format!("stderr: {line}\n"));
         }
-        for (path, len, hash) in &self.files {
-            s.push_str(&format!("wrote: {path} ({len} bytes, fnv {hash:016x})\n"));
+        for w in &self.files {
+            s.push_str(&format!("wrote: {} ({})\n", w.path, w.summary()));
+            for line in w.shown_lines() {
+                s.push_str(&line);
+                s.push('\n');
+            }
         }
         s.push_str("---\n");
         s
@@ -240,7 +298,9 @@ impl Output {
         let mut exit = None;
         let mut panic = None;
         let mut stderr = String::new();
-        let mut files = Vec::new();
+        let mut files: Vec<Written> = Vec::new();
+        // Whether each file's bytes are shown as text (`text:`) or not (`bytes:`), once seen.
+        let mut forms: Vec<Option<bool>> = Vec::new();
         for line in head.lines() {
             if let Some(v) = line.strip_prefix("exit: ") {
                 exit = Some(v.parse().map_err(|_| format!("bad exit code `{v}`"))?);
@@ -254,16 +314,62 @@ impl Output {
                 stderr.push('\n');
             } else if let Some(v) = line.strip_prefix("wrote: ") {
                 files.push(written_line(v).ok_or_else(|| format!("bad `wrote:` line `{line}`"))?);
+                forms.push(None);
+            } else if let Some(v) = line.strip_prefix("text:").or_else(|| line.strip_prefix("bytes:")) {
+                let text = line.starts_with("text:");
+                let (Some(w), Some(form)) = (files.last_mut(), forms.last_mut()) else {
+                    return Err(format!(
+                        "`{line}` comes before any `wrote:` line; it shows the bytes of the file above it"
+                    ));
+                };
+                if form.is_some_and(|f| f != text) {
+                    return Err(format!("the bytes of {} are shown both as `text:` and `bytes:` lines", w.path));
+                }
+                *form = Some(text);
+                let b = w.bytes.get_or_insert_with(Vec::new);
+                if text {
+                    b.extend_from_slice(v.strip_prefix(' ').unwrap_or(v).as_bytes());
+                    b.push(b'\n');
+                } else {
+                    let hex = v.split_once('|').map_or(v, |(h, _)| h);
+                    for x in hex.split_whitespace() {
+                        b.push(u8::from_str_radix(x, 16).map_err(|_| format!("bad byte `{x}` in `{line}`"))?);
+                    }
+                }
             } else {
-                return Err(format!("unknown header line `{line}`; expected `exit:`, `panic:`, `stderr:` or `wrote:`"));
+                return Err(format!(
+                    "unknown header line `{line}`; expected `exit:`, `panic:`, `stderr:`, `wrote:`, `text:` or `bytes:`"
+                ));
+            }
+        }
+        // What is shown must be what the length and hash name: a hand edit is caught, not trusted.
+        for w in &files {
+            if let Some(b) = &w.bytes {
+                if b.len() as u64 != w.len || anvil_front::ir::fnv64(b) != w.hash {
+                    return Err(format!(
+                        "the {} byte(s) shown for {} are not the file its length and hash name ({})",
+                        b.len(),
+                        w.path,
+                        w.summary()
+                    ));
+                }
             }
         }
         Ok(Output { exit: exit.ok_or("no `exit:` line")?, panic, stdout: stdout.to_vec(), stderr, files })
     }
 
     pub fn to_json(&self) -> Value {
-        let files: Vec<Value> =
-            self.files.iter().map(|(p, n, h)| json!({ "path": p, "bytes": n, "fnv": format!("{h:016x}") })).collect();
+        let files: Vec<Value> = self
+            .files
+            .iter()
+            .map(|w| {
+                let mut f = json!({ "path": w.path, "bytes": w.len, "fnv": format!("{:016x}", w.hash) });
+                if let Some(b) = &w.bytes {
+                    f["hex"] = json!(b.iter().map(|x| format!("{x:02x}")).collect::<String>());
+                }
+                f
+            })
+            .collect();
         let mut j = json!({
             "exit": self.exit,
             "panic": self.panic,
@@ -280,18 +386,22 @@ impl Output {
 }
 
 /// `PATH (N bytes, fnv HASH)` of a `wrote:` line.
-fn written_line(v: &str) -> Option<(String, u64, u64)> {
+fn written_line(v: &str) -> Option<Written> {
     let (path, rest) = v.rsplit_once(" (")?;
     let rest = rest.strip_suffix(')')?;
     let (len, hash) = rest.split_once(" bytes, fnv ")?;
-    Some((path.to_string(), len.parse().ok()?, u64::from_str_radix(hash, 16).ok()?))
+    Some(Written {
+        path: path.to_string(),
+        len: len.parse().ok()?,
+        hash: u64::from_str_radix(hash, 16).ok()?,
+        bytes: None,
+    })
 }
 
 /// What a run wrote, as a golden shows it, from the files kept in memory.
-fn files_of<'a>(written: impl Iterator<Item = (&'a String, &'a [u8])>) -> Vec<(String, u64, u64)> {
-    let mut files: Vec<(String, u64, u64)> =
-        written.map(|(p, b)| (p.clone(), b.len() as u64, anvil_front::ir::fnv64(b))).collect();
-    files.sort();
+fn files_of<'a>(written: impl Iterator<Item = (&'a String, &'a [u8])>) -> Vec<Written> {
+    let mut files: Vec<Written> = written.map(|(p, b)| Written::of(p, b)).collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
     files
 }
 
@@ -314,18 +424,32 @@ pub fn difference(want: &Output, got: &Output) -> Option<String> {
 }
 
 /// The first file written differently from the approved run: other bytes, or written by only one.
-fn files_differ(want: &[(String, u64, u64)], got: &[(String, u64, u64)]) -> Option<String> {
-    let show = |(_, n, h): &(String, u64, u64)| format!("{n} bytes, fnv {h:016x}");
+fn files_differ(want: &[Written], got: &[Written]) -> Option<String> {
     for w in want {
-        match got.iter().find(|g| g.0 == w.0) {
-            None => return Some(format!("does not write {}; the approved run wrote it ({})", w.0, show(w))),
-            Some(g) if g != w => return Some(format!("writes {} as {}, approved {}", w.0, show(g), show(w))),
+        match got.iter().find(|g| g.path == w.path) {
+            None => return Some(format!("does not write {}; the approved run wrote it ({})", w.path, w.summary())),
+            Some(g) if g != w => {
+                return Some(format!("writes {} as {}, approved {}", w.path, w.summary_beside(g), w.summary()))
+            }
             Some(_) => {}
         }
     }
     got.iter()
-        .find(|g| !want.iter().any(|w| w.0 == g.0))
-        .map(|g| format!("writes {} ({}), which the approved run did not", g.0, show(g)))
+        .find(|g| !want.iter().any(|w| w.path == g.path))
+        .map(|g| format!("writes {} ({}), which the approved run did not", g.path, g.summary()))
+}
+
+impl Written {
+    /// `got`'s length and hash, and where its bytes first differ from these when both are shown.
+    fn summary_beside(&self, got: &Written) -> String {
+        let mut s = got.summary();
+        if let (Some(a), Some(b)) = (&self.bytes, &got.bytes) {
+            let i = a.iter().zip(b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+            let byte = |v: Option<&u8>| v.map_or("nothing".to_string(), |x| format!("0x{x:02x}"));
+            s.push_str(&format!(" (byte {i} is {}, approved {})", byte(b.get(i)), byte(a.get(i))));
+        }
+        s
+    }
 }
 
 /// How the output differs: by line when both are UTF-8, else at the first byte that differs.
@@ -620,9 +744,9 @@ pub(crate) fn run_native(
         let len = len.parse().map_err(|_| format!("the list of files written has a bad length in `{line}`"))?;
         let hash = u64::from_str_radix(hash, 16)
             .map_err(|_| format!("the list of files written has a bad hash in `{line}`"))?;
-        files.push((path.to_string(), len, hash));
+        files.push(Written { path: path.to_string(), len, hash, bytes: None });
     }
-    files.sort();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Output { exit, panic, stdout, stderr: err, files })
 }
 

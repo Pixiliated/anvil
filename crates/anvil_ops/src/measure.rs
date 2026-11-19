@@ -149,7 +149,12 @@ pub fn measure(
             text.push_str(&format!("  native differs from the interpreter: {d}\n"));
         }
     }
-    text.push_str(&format!("{} program(s) measured; heap numbers repeat exactly, time does not\n", rows.len()));
+    // Round fourteen's compressor took a wall clock on a loaded machine for quadratic growth.
+    text.push_str(&format!(
+        "{} program(s) measured; heap numbers repeat exactly, time does not (it is a wall clock: on a busy \
+         machine `anvil compare` charges CPU time on one core)\n",
+        rows.len()
+    ));
     let json = json!({ "ok": bad == 0, "programs": rows });
     let exit = if bad == 0 { EXIT_OK } else { EXIT_FAILED };
     Report { json, stdout: text, stderr: String::new(), exit, failed: bad > 0 }

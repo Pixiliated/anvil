@@ -1,0 +1,13 @@
+// `truncate` to a negative length panics in both backends: a native one that compared it signed
+// against the length would let it through and write a negative length.
+
+fn keep(n: i64) -> i64 {
+    var xs: [str] = ["a", "b", "c"];
+    xs.truncate(n);
+    return xs.len();
+}
+
+fn main() uses io {
+    print("{keep(3)} {keep(0)}");
+    print("{keep(-1)}");
+}

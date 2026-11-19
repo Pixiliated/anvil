@@ -1015,6 +1015,66 @@ fn smaller_things_round_fourteen_asked_for() {
 }
 
 #[test]
+fn what_round_fourteen_left() {
+    let p = hello_project("round_fourteen_left");
+    // A golden shows the bytes of each small file a run wrote: hex beside ASCII, or text.
+    p.write(
+        "src/pack.anv",
+        "fn main() uses io, fs {\n    let _a: i64 = write_bytes(path: \"a.bin\", data: b\"LZS1\\x00\\xff\") else {\n        panic(\"a.bin\");\n    };\n    let _b: i64 = write_file(path: \"b.txt\", text: \"one\\n\\ttwo\\n\") else {\n        panic(\"b.txt\");\n    };\n    print(\"done\");\n}\n",
+    );
+    let out = p.anvil(&["golden", "approve", "src/pack.anv"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let golden = std::fs::read_to_string(p.0.join("golden/src/pack.anv.out")).unwrap();
+    assert!(golden.contains("wrote: a.bin (6 bytes, fnv "), "{golden}");
+    assert!(golden.contains(&format!("bytes: {:<47}  |LZS1..|\n", "4c 5a 53 31 00 ff")), "{golden}");
+    assert!(golden.contains("text: one\ntext: \ttwo\n"), "{golden}");
+    let ok = p.anvil(&["golden", "check", "src/pack.anv", "--native"]);
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stdout));
+    // The bytes shown are checked against the length and hash: a hand edit fails loudly.
+    std::fs::write(p.0.join("golden/src/pack.anv.out"), golden.replace("text: one", "text: One")).unwrap();
+    let out = p.anvil(&["golden", "check", "src/pack.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("byte(s) shown for b.txt are not the file its length and hash name"), "{text}");
+    // truncate needs a var and an array.
+    p.write(
+        "src/cut.anv",
+        "fn main() uses io {\n    let xs: [i64] = [1, 2];\n    xs.truncate(1);\n    var s: str = \"ab\";\n    s.truncate(1);\n    print(\"{xs.len()} {s}\");\n}\n",
+    );
+    let v = p.json(&["check", "src/cut.anv"]);
+    let codes: Vec<&str> = v["diagnostics"].as_array().unwrap().iter().filter_map(|d| d["code"].as_str()).collect();
+    assert!(codes.contains(&"E0310") && codes.contains(&"E0406"), "{v}");
+    // hot names the lines the time goes to, with their source.
+    p.write(
+        "src/spin.anv",
+        "fn main() uses io {\n    let n: i64 = args()[0].parse_i64() else {\n        panic(\"a number\");\n    };\n    var t: i64 = 0;\n    for i in 0..n {\n        t = (t * 31 + i) % 1000003;\n    }\n    print(\"{t}\");\n}\n",
+    );
+    for release in [false, true] {
+        let mut args = vec!["hot", "--json", "src/spin.anv"];
+        if release {
+            args.push("--release");
+        }
+        args.extend(["--", "300000000"]);
+        let v = json_of(&p.anvil(&args));
+        assert_eq!(v["ok"], true, "{v}");
+        let top = &v["lines"][0];
+        assert_eq!(top["at"], "src/spin.anv:7", "{v}");
+        assert_eq!(top["text"], "t = (t * 31 + i) % 1000003;", "{v}");
+        assert!(top["percent"].as_f64().unwrap() > 50.0, "{v}");
+    }
+    let out = String::from_utf8_lossy(&p.anvil(&["hot", "src/spin.anv", "--", "30000000"]).stdout).to_string();
+    assert!(out.contains("By line,") && out.contains("src/spin.anv:7  t = (t * 31 + i) % 1000003;"), "{out}");
+    // mutate says how long the whole run could take before it starts.
+    let out = p.anvil(&["mutate", "src/maths.anv"]);
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(err.contains("the unchanged runs took ") && err.contains("if every mutant ran them all"), "{err}");
+    // measure says its time is a wall clock.
+    let out =
+        String::from_utf8_lossy(&p.anvil(&["measure", "src/spin.anv", "--native-only", "--", "10"]).stdout).to_string();
+    assert!(out.contains("it is a wall clock"), "{out}");
+}
+
+#[test]
 fn mutate_lists_survivors_by_kind() {
     // Round thirteen read 86 survivors in one list to find the six that were real gaps.
     let p = hello_project("survivor_kinds");
@@ -3898,8 +3958,12 @@ fn hot_says_where_a_compiled_programs_time_goes() {
     assert!(rows[0]["percent"].as_f64().unwrap() > 50.0, "{v}");
     let unproved = v["unproved"].as_array().unwrap();
     assert!(unproved.iter().any(|n| n["local"] == "ys" && n["function"] == "churn"), "{v}");
-    let out = String::from_utf8_lossy(&p.anvil(&["hot", "src/spin.anv", "--", "20000000"]).stdout).to_string();
+    let out = String::from_utf8_lossy(&p.anvil(&["hot", "src/spin.anv", "--", "200000000"]).stdout).to_string();
     assert!(out.contains("samples over") && out.contains("`ys` in churn"), "{out}");
+    // Its share is the function's own row (it was 0.0% for every function).
+    if v["rows"][0]["what"] == "churn" {
+        assert!(!out.contains("`ys` in churn (0.0% of the time"), "{out}");
+    }
     // A release build is sampled too, and its functions keep their names.
     let v = json_of(&p.anvil(&["hot", "--json", "src/spin.anv", "--release", "--", "200000000"]));
     assert_eq!(v["ok"], true, "{v}");

@@ -133,6 +133,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("array", "len", "len() -> i64"),
     ("array", "push", "push(x: T)"),
     ("array", "pop", "pop() -> T"),
+    ("array", "truncate", "truncate(n: i64)"),
     ("map", "len", "len() -> i64"),
     ("map", "get", "get(key: K) -> Option[V]"),
     ("map", "has", "has(key: K) -> bool"),
@@ -5171,7 +5172,7 @@ impl<'a> Checker<'a> {
         let m = method.name.as_str();
         // The receiver's type says whose method this is. Built-in mutating methods need the
         // receiver as a place, so its type is learned quietly first.
-        let mutating = matches!(m, "push" | "pop" | "set" | "get_or_set" | "remove");
+        let mutating = matches!(m, "push" | "pop" | "truncate" | "set" | "get_or_set" | "remove");
         let pre = if mutating { None } else { Some(self.expr(b, receiver)) };
         let rt = match &pre {
             Some(x) => x.ty.clone(),
@@ -5207,7 +5208,7 @@ impl<'a> Checker<'a> {
             | "unsigned_shr" | "unsigned_lt" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "mul_hi"
             | "saturating_add" | "saturating_sub" | "saturating_mul" | "saturating_pow" | "join" | "fixed"
             | "parallel_map" | "word_at" | "word_bytes" | "checked_add" | "checked_sub" | "checked_mul"
-            | "checked_div" => Some(1),
+            | "checked_div" | "truncate" => Some(1),
             "replace" | "find_from" => Some(2),
             _ => None,
         };
@@ -5424,7 +5425,7 @@ impl<'a> Checker<'a> {
         args: &[ast::Arg],
     ) -> Expr {
         let m = method.name.as_str();
-        let kind = if matches!(m, "push" | "pop") { "an array" } else { "a map" };
+        let kind = if matches!(m, "push" | "pop" | "truncate") { "an array" } else { "a map" };
         if !is_place(receiver) {
             let x = self.expr(b, receiver);
             for a in args {
@@ -5465,6 +5466,15 @@ impl<'a> Checker<'a> {
                 self.note_alloc(b, e.span, "`pop`");
                 let message = pop_message(&self.site(e.span));
                 Expr { kind: ExprKind::Pop { local, path, message, at: self.site(e.span) }, ty: *elem }
+            }
+            // Keeps the first n elements, in place (round fourteen popped in a loop to shorten one).
+            ("truncate", Ty::Array(_)) => {
+                // truncate reads the length it checks n against.
+                b.meta[local].used = true;
+                let n = self.expect(b, &args[0].value, &Ty::I64);
+                let at = self.site(e.span);
+                let message = truncate_message(&at);
+                Expr { kind: ExprKind::Truncate { local, path, len: Box::new(n), message, at }, ty: Ty::Void }
             }
             ("set", Ty::Map(k, v)) => {
                 self.note_alloc(b, e.span, "`set`");

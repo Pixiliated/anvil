@@ -56,14 +56,14 @@ pub fn build_exe(program: &Program, out: &Path, work_dir: &Path, asm: bool) -> R
 /// Like `build_exe`, through C and the platform's optimizing C compiler: slower to build, faster
 /// to run, the same program (see `c`).
 pub fn build_exe_release(program: &Program, out: &Path, work_dir: &Path) -> Result<(), String> {
-    let (object, _) = release_object(program, work_dir)?;
+    let (object, _) = release_object(program, work_dir, false)?;
     let objects = link::compile_c(&program.c_files, work_dir)?;
     link::link_exe(&object, &objects, out, work_dir, None)
 }
 
 /// The object file of the program's C, and what the compiler could not prove.
-fn release_object(program: &Program, work_dir: &Path) -> Result<(Vec<u8>, Vec<Unproved>), String> {
-    let (source, _, notes) = compile(program, false, Entry::Main, true)?;
+fn release_object(program: &Program, work_dir: &Path, lines: bool) -> Result<(Vec<u8>, Vec<Unproved>), String> {
+    let (source, _, notes) = compile(program, false, Entry::Main, true, lines)?;
     std::fs::create_dir_all(work_dir).map_err(|e| format!("cannot create {}: {e}", work_dir.display()))?;
     let dir = work_dir.join("release");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -83,7 +83,7 @@ fn release_object(program: &Program, work_dir: &Path) -> Result<(Vec<u8>, Vec<Un
 
 /// The C the release backend writes for `program`.
 pub fn c_source(program: &Program) -> Result<String, String> {
-    let (source, _, _) = compile(program, false, Entry::Main, true)?;
+    let (source, _, _) = compile(program, false, Entry::Main, true, false)?;
     String::from_utf8(source).map_err(|e| e.to_string())
 }
 
@@ -103,11 +103,14 @@ pub struct Built {
 }
 
 /// Like `build_exe`, also returning the executable's symbols and what the compiler could not prove.
+/// A program compiled with its lines (`compile_lines`) stores the line of each statement it starts
+/// in `anvil_hot_line`, which sampling reads beside the address (`anvil hot`).
 pub fn build_exe_with_symbols(program: &Program, out: &Path, work_dir: &Path, release: bool) -> Result<Built, String> {
+    let lines = !program.lines.is_empty();
     let (object, mut notes) = if release {
-        release_object(program, work_dir)?
+        release_object(program, work_dir, lines)?
     } else {
-        let (object, _, notes) = compile(program, false, Entry::Main, false)?;
+        let (object, _, notes) = compile(program, false, Entry::Main, false, lines)?;
         (object, notes)
     };
     let objects = link::compile_c(&program.c_files, work_dir)?;
@@ -148,7 +151,7 @@ pub fn build_test_exe(program: &Program, out: &Path, work_dir: &Path) -> Result<
         });
         entries.push((i, p.funcs.len() - 1));
     }
-    let (object, _, _) = compile(&p, false, Entry::Tests(&entries), false)?;
+    let (object, _, _) = compile(&p, false, Entry::Tests(&entries), false, false)?;
     let objects = link::compile_c(&program.c_files, work_dir)?;
     link::link_exe(&object, &objects, out, work_dir, None)?;
     Ok(entries.iter().map(|(i, _)| *i).collect())
@@ -163,6 +166,9 @@ enum Entry<'e> {
 }
 
 const I: Type = types::I64;
+
+/// The alias region of the store of a statement's line, which the release backend makes volatile.
+pub(crate) const LINE_REGION: u32 = 3;
 
 /// (name, params, returns) of every runtime function.
 const RUNTIME: &[(&str, &[Type], &[Type])] = &[
@@ -289,19 +295,23 @@ struct Backend {
     c: Option<c::CProgram>,
     /// For each function, which parameters it is handed borrowed (see `borrowed_params`).
     borrowed: Vec<Vec<bool>>,
+    /// With the program's lines: `anvil_hot_line`, which each statement sets to its line's index.
+    hot_line: Option<DataId>,
 }
 
 pub fn compile_object(program: &Program, asm: bool) -> Result<(Vec<u8>, String), String> {
-    let (object, listing, _) = compile(program, asm, Entry::Main, false)?;
+    let (object, listing, _) = compile(program, asm, Entry::Main, false, false)?;
     Ok((object, listing))
 }
 
 /// The object file, or with `release` the C program's text, with a listing and what went unproved.
+/// With `lines`, each statement stores its line for sampling.
 fn compile(
     program: &Program,
     asm: bool,
     entry: Entry,
     release: bool,
+    lines: bool,
 ) -> Result<(Vec<u8>, String, Vec<Unproved>), String> {
     let mut listing = String::new();
     let mut flags = settings::builder();
@@ -335,7 +345,12 @@ fn compile(
         pending_workers: Vec::new(),
         c: release.then(c::CProgram::default),
         borrowed: borrowed_params(program),
+        hot_line: None,
     };
+    if lines {
+        let id = be.module.declare_data("anvil_hot_line", Linkage::Import, true, false).map_err(|e| e.to_string())?;
+        be.hot_line = Some(id);
+    }
 
     for (name, params, rets) in RUNTIME {
         let mut sig = be.module.make_signature();
@@ -852,6 +867,8 @@ struct Gen<'a, 'b> {
     trusted: MemFlagsData,
     header: MemFlagsData,
     counts: MemFlagsData,
+    /// For the store of a statement's line (see `Backend::hot_line`).
+    line_flags: MemFlagsData,
     /// In a loop that was cleared before it started: the index expressions known to be in bounds
     /// and free of overflow, and each array's storage, which the loop cannot move.
     cleared: HashSet<*const Expr>,
@@ -901,6 +918,8 @@ impl<'a, 'b> Gen<'a, 'b> {
         let trusted = region(0, "elements");
         let header = region(1, "object headers");
         let counts = region(2, "reference counts");
+        // The release backend writes stores to this region as volatile (see `c`).
+        let line_flags = region(LINE_REGION, "the line sampling reads");
         Gen {
             be,
             program,
@@ -915,6 +934,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             trusted,
             header,
             counts,
+            line_flags,
             function: String::new(),
             cleared: HashSet::new(),
             loops_in: 0,
@@ -1494,6 +1514,12 @@ impl<'a, 'b> Gen<'a, 'b> {
     }
 
     fn stmt_in(&mut self, s: &Stmt) {
+        if let (Stmt::Line(id), Some(data)) = (s, self.be.hot_line) {
+            let gv = self.be.module.declare_data_in_func(data, self.b.func);
+            let at = self.b.ins().symbol_value(I, gv);
+            let line = self.b.ins().iconst(I, *id as i64);
+            self.b.ins().store(self.line_flags, line, at, 0);
+        }
         if let Stmt::Line(_) | Stmt::Reached(_) = s {
             return;
         }
@@ -2670,6 +2696,44 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let slot = self.elem_at(arr, last, flat_len(self.program, &e.ty) as i64 * SLOT);
                 let lay = self.layout(&e.ty);
                 self.load(slot, &lay)
+            }
+            ExprKind::Truncate { local, path, len: keep, message, at: site } => {
+                let n = self.expr(keep)[0];
+                let indices = self.indices(path);
+                let loc = self.locate(*local, path, &indices);
+                let (Loc::Vars(_, _, Ty::Array(elem)) | Loc::Mem(_, Ty::Array(elem))) = &loc else {
+                    unreachable!("truncate of a non-array place")
+                };
+                let elem = (**elem).clone();
+                let arr = self.unique_at(&loc, site);
+                let len = self.b.ins().load(I, self.header, arr, OBJ_LEN);
+                // Unsigned, a negative n is past any length.
+                let outside = self.b.ins().icmp(IntCC::UnsignedGreaterThan, n, len);
+                self.panic_if(outside, message);
+                // The elements cut off give up what they hold, last first, as pops would.
+                let lay = self.layout(&elem);
+                if lay.iter().any(|s| s.heap) {
+                    let size = flat_len(self.program, &elem) as i64 * SLOT;
+                    let (head, body, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                    let i = self.b.append_block_param(head, I);
+                    self.b.ins().jump(head, &args(&[len]));
+                    self.b.switch_to_block(head);
+                    let more = self.b.ins().icmp(IntCC::SignedGreaterThan, i, n);
+                    self.b.ins().brif(more, body, &[], done, &[]);
+                    self.b.switch_to_block(body);
+                    self.b.seal_block(body);
+                    let last = self.b.ins().iadd_imm_s(i, -1);
+                    let slot = self.elem_at(arr, last, size);
+                    let old = self.load(slot, &lay);
+                    self.release(&lay, &old);
+                    self.b.ins().jump(head, &args(&[last]));
+                    self.b.seal_block(head);
+                    self.b.switch_to_block(done);
+                    self.b.seal_block(done);
+                }
+                self.b.ins().store(self.header, n, arr, OBJ_LEN);
+                self.refresh_held_at(&loc);
+                Vec::new()
             }
             ExprKind::Try { held, inner, ret_enum } => {
                 let vals = self.expr(inner);

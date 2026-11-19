@@ -3,8 +3,10 @@
 //! the samples landed in with the linker's symbols: the program's functions, and what the runtime does
 //! for them. `profile` counts steps in the interpreter, exactly; this measures the real thing,
 //! so its numbers differ from run to run and are never compared. Small functions are compiled into
-//! their callers, so they show there. It also says which arrays the compiler could not prove have
-//! one owner in a loop, since that keeps each round of the loop checking.
+//! their callers, so they show there. Built with its lines, each statement stores its line as it
+//! starts, so a sample also names the line running then, inlined code included (round fourteen's
+//! filler had one slow loop among several in one function). It also says which arrays the compiler
+//! could not prove have one owner in a loop, since that keeps each round of the loop checking.
 
 use crate::golden::{self, Input};
 use crate::project::Project;
@@ -157,12 +159,50 @@ fn run(exe: &Path, input: &Input, cwd: &Path, samples: &Path) -> Result<i32, Str
     status.code().ok_or_else(|| format!("{} ended without an exit code", exe.display()))
 }
 
-/// Sample addresses from the runtime's file: the address `anvil_program` had, then one per line.
-fn parse_samples(text: &str) -> Option<(u64, Vec<u64>)> {
-    let mut lines = text.lines().map(|l| u64::from_str_radix(l, 16));
-    let base = lines.next()?.ok()?;
-    let samples = lines.collect::<Result<Vec<u64>, _>>().ok()?;
+/// Samples from the runtime's file: the address `anvil_program` had, then one per line, each an
+/// address and the index of the line running then (-1 for none).
+fn parse_samples(text: &str) -> Option<(u64, Vec<(u64, i64)>)> {
+    let mut lines = text.lines();
+    let base = u64::from_str_radix(lines.next()?, 16).ok()?;
+    let samples = lines
+        .map(|l| {
+            let (at, line) = l.split_once(' ')?;
+            Some((u64::from_str_radix(at, 16).ok()?, line.parse().ok()?))
+        })
+        .collect::<Option<Vec<_>>>()?;
     Some((base, samples))
+}
+
+/// The most lines `hot` lists.
+const LINES_SHOWN: usize = 10;
+
+/// The lines with the most samples, most first: where, the share of all samples, and the source.
+fn line_rows(program: &Program, root: &Path, samples: &[(u64, i64)]) -> Vec<Value> {
+    let mut counts: BTreeMap<usize, u64> = BTreeMap::new();
+    for (_, line) in samples {
+        if let Ok(i) = usize::try_from(*line) {
+            *counts.entry(i).or_default() += 1;
+        }
+    }
+    let total = samples.len().max(1) as f64;
+    let mut rows: Vec<(usize, u64)> = counts.into_iter().filter(|(i, _)| *i < program.lines.len()).collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut sources: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    rows.iter()
+        .take(LINES_SHOWN)
+        .map(|(i, n)| {
+            let at = &program.lines[*i];
+            let (file, line) = at.rsplit_once(':').unwrap_or((at, "0"));
+            let text = sources
+                .entry(file.to_string())
+                .or_insert_with(|| {
+                    std::fs::read_to_string(root.join(file)).unwrap_or_default().lines().map(str::to_string).collect()
+                })
+                .get(line.parse::<usize>().unwrap_or(0).wrapping_sub(1))
+                .map_or(String::new(), |t| t.trim().to_string());
+            json!({ "at": at, "percent": (*n as f64 * 1000.0 / total).round() / 10.0, "text": text })
+        })
+        .collect()
 }
 
 /// One row per function of the program and per kind of runtime work, largest first.
@@ -214,8 +254,12 @@ fn rows(program: &Program, symbols: &[(u64, String)], base: u64, samples: &[u64]
 
 /// Where a compiled program's time goes.
 pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Report {
-    let program = match crate::with_main(root, file) {
-        Ok((_, program)) => program,
+    if let Err(r) = crate::with_main(root, file) {
+        return r;
+    }
+    // With its lines, so each sample says which line was running.
+    let program = match crate::compile_lines(root, file) {
+        Ok(program) => program,
         Err(r) => return r,
     };
     let run_input = if input.given() {
@@ -242,12 +286,20 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
         let ms = started.elapsed().as_millis() as u64;
         let text = std::fs::read_to_string(&sample_file).map_err(|e| format!("{file}: no samples: {e}"))?;
         let (base, samples) = parse_samples(&text).ok_or_else(|| format!("{file}: unreadable samples"))?;
-        let table = rows(&program, &built.symbols, base, &samples)?;
+        let at: Vec<u64> = samples.iter().map(|(a, _)| *a).collect();
+        let table = rows(&program, &built.symbols, base, &at)?;
+        let lines = line_rows(&program, root, &samples);
         let notes: Vec<Value> =
             built.notes.iter().map(|n| json!({ "function": n.function, "at": n.at, "local": n.local })).collect();
-        Ok::<_, String>(
-            json!({ "ok": true, "exit": code, "ms": ms, "samples": samples.len(), "rows": table, "unproved": notes }),
-        )
+        Ok::<_, String>(json!({
+            "ok": true,
+            "exit": code,
+            "ms": ms,
+            "samples": samples.len(),
+            "rows": table,
+            "lines": lines,
+            "unproved": notes
+        }))
     })();
     let _ = std::fs::remove_dir_all(&scratch);
     let v = match result {
@@ -283,17 +335,32 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
             text.push_str(&format!("        {h}\n"));
         }
     }
+    let lines = v["lines"].as_array().unwrap();
+    if !lines.is_empty() {
+        text.push_str(
+            "\nBy line, the statement started last when the sample was taken (a call's time goes to the lines \
+             it runs):\n",
+        );
+        for l in lines {
+            text.push_str(&format!(
+                "{:>5.1}%  {}  {}\n",
+                l["percent"].as_f64().unwrap_or(0.0),
+                l["at"].as_str().unwrap_or(""),
+                l["text"].as_str().unwrap_or("")
+            ));
+        }
+    }
     let unproved = v["unproved"].as_array().unwrap();
     if !unproved.is_empty() {
         // Each one's function's share of the time, so the ones worth a change come first.
+        // A function's row is named by the function (`what`), not by symbols.
         let share = |function: &str| -> f64 {
             v["rows"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .flat_map(|r| r["symbols"].as_array().into_iter().flatten())
-                .filter(|s| s["symbol"].as_str() == Some(function))
-                .filter_map(|s| s["percent"].as_f64())
+                .filter(|r| r["kind"] == "function" && r["what"].as_str() == Some(function))
+                .filter_map(|r| r["percent"].as_f64())
                 .sum::<f64>()
                 // An empty sum is -0.0.
                 + 0.0

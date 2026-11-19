@@ -929,12 +929,17 @@ void anvil_panic_index(int64_t index, int64_t len, const AnvStr *site) {
 
 /* Called by the generated main after anvil_main returns, so buffered output is never lost. */
 /* ---- sampling: `anvil hot` sets ANVIL_SAMPLE to a file, which gets the address `anvil_program` has
- * and then where the program was about every millisecond, in hexadecimal, a line each. On Windows a
- * thread stops the main thread to look (it must not allocate: the main thread may hold the heap's
- * lock); elsewhere a profiling timer interrupts whichever thread is running. ---- */
+ * and then where the program was about every millisecond, in hexadecimal, a line each, with the
+ * index of the source line it was on (-1 for none). On Windows a thread stops the main thread to
+ * look (it must not allocate: the main thread may hold the heap's lock); elsewhere a profiling
+ * timer interrupts whichever thread is running. ---- */
+
+/* A program built with its lines stores here the line of each statement it starts. */
+volatile int64_t anvil_hot_line[1] = {-1};
 
 #define SAMPLES_MAX (1 << 21)
 static uint64_t *samples = NULL;
+static int64_t *sample_lines = NULL;
 static volatile int64_t sample_count = 0;
 static const char *sample_file = NULL;
 
@@ -946,7 +951,8 @@ static void write_samples(void) {
         _Exit(ANVIL_RUNTIME_ERROR_EXIT);
     }
     fprintf(f, "%llx\n", (unsigned long long)(uintptr_t)&anvil_program);
-    for (int64_t i = 0; i < sample_count; i++) fprintf(f, "%llx\n", (unsigned long long)samples[i]);
+    for (int64_t i = 0; i < sample_count; i++)
+        fprintf(f, "%llx %lld\n", (unsigned long long)samples[i], (long long)sample_lines[i]);
     fclose(f);
 }
 
@@ -964,8 +970,12 @@ static unsigned __stdcall sample_main(void *main_thread) {
         if (SuspendThread(main_thread) == 0xFFFFFFFFul) break;
         *(unsigned long *)(context + 0x30) = 0x100001; /* CONTEXT_CONTROL */
         int got = GetThreadContext(main_thread, context);
+        int64_t line = anvil_hot_line[0];
         ResumeThread(main_thread);
-        if (got && sample_count < SAMPLES_MAX) samples[sample_count++] = *(uint64_t *)(context + 0xF8);
+        if (got && sample_count < SAMPLES_MAX) {
+            samples[sample_count] = *(uint64_t *)(context + 0xF8);
+            sample_lines[sample_count++] = line;
+        }
     }
     ATOMIC_SET(&sampling_stopped, 1);
     return 0;
@@ -981,6 +991,7 @@ static void init_sampling(void) {
     sample_file = getenv("ANVIL_SAMPLE");
     if (!sample_file) return;
     samples = xmalloc(sizeof(uint64_t) * SAMPLES_MAX);
+    sample_lines = xmalloc(sizeof(int64_t) * SAMPLES_MAX);
     void *me = OpenThread(0x1FFFFF, 0, GetCurrentThreadId());
     if (!me || !_beginthreadex(NULL, 0, sample_main, me, 0, NULL)) runtime_error("cannot start sampling");
     atexit(finish_sampling);
@@ -993,6 +1004,7 @@ static void on_sample(int sig, siginfo_t *info, void *context) {
     int64_t at = sample_count;
     if (at >= SAMPLES_MAX) return;
     sample_count = at + 1;
+    sample_lines[at] = anvil_hot_line[0];
 #ifdef __x86_64__
     samples[at] = (uint64_t)u->uc_mcontext.gregs[16]; /* REG_RIP */
 #else
@@ -1010,6 +1022,7 @@ static void init_sampling(void) {
     sample_file = getenv("ANVIL_SAMPLE");
     if (!sample_file) return;
     samples = xmalloc(sizeof(uint64_t) * SAMPLES_MAX);
+    sample_lines = xmalloc(sizeof(int64_t) * SAMPLES_MAX);
     struct sigaction action;
     memset(&action, 0, sizeof action);
     action.sa_sigaction = on_sample;

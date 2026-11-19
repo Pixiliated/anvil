@@ -344,6 +344,7 @@ fn occs(e: &Expr, out: &mut Vec<Occ>, call: Option<&str>, arg_of: Option<usize>,
         let path = match &e.kind {
             ExprKind::Push { path, .. }
             | ExprKind::Pop { path, .. }
+            | ExprKind::Truncate { path, .. }
             | ExprKind::MapSet { path, .. }
             | ExprKind::MapRemove { path, .. } => segs(path),
             _ => Vec::new(),
