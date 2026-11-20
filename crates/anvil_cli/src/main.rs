@@ -153,7 +153,7 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
         "docs" => anvil_ops::docs(root, text("out")),
         "std" => anvil_ops::std_modules(pos(0)),
         "trace" => anvil_ops::trace(root, file, text("test"), text("only"), count("limit")?, steps, &input(false)),
-        "profile" => anvil_ops::profile(root, file, text("test"), steps, &input(false)),
+        "profile" => anvil_ops::profile(root, file, text("test"), text("golden"), steps, &input(false)),
         "cost" => anvil_ops::cost(root, file, text("only")),
         "fuzz" => anvil_ops::fuzz(root, count("seed")?, count("count")?, p.options.contains_key("release")),
         "list" => anvil_ops::list(root),

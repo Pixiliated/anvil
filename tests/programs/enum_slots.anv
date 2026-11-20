@@ -1,0 +1,121 @@
+// Natively, an enum's variants keep their fields in shared slots: each variant's fields go where
+// every slot they cover holds the same type. Values of every variant compare, copy, let go of
+// what they hold and come back out of arrays and matches as they went in, whichever variant sat
+// in the slots before.
+
+struct Pair {
+    a: i64,
+    b: str,
+}
+
+enum Op {
+    Push(n: i64),
+    Jump(to: i64),
+    Halt,
+    Name(text: str),
+    Both(n: i64, text: str),
+    Swap(text: str, n: i64),
+    Weigh(w: f64),
+    Flag(on: bool),
+    Many(xs: [i64]),
+    Words(ws: [str]),
+    Held(p: Pair),
+    Maybe(o: Option[str]),
+    Nested(inner: Result[i64, str]),
+}
+
+fn show(op: Op) -> str {
+    match op {
+        Push(n) => { return "push {n}"; }
+        Jump(to) => { return "jump {to}"; }
+        Halt => { return "halt"; }
+        Name(text) => { return "name {text}"; }
+        Both(n, text) => { return "both {n} {text}"; }
+        Swap(text, n) => { return "swap {text} {n}"; }
+        Weigh(w) => { return "weigh {w}"; }
+        Flag(on) => { return "flag {on}"; }
+        Many(xs) => { return "many {xs.len()}"; }
+        Words(ws) => { return "words {ws.join("+")}"; }
+        Held(p) => { return "held {p.a} {p.b}"; }
+        Maybe(o) => {
+            match o {
+                Some(t) => { return "maybe {t}"; }
+                None => { return "maybe none"; }
+            }
+        }
+        Nested(inner) => {
+            match inner {
+                Ok(v) => { return "ok {v}"; }
+                Err(e) => { return "err {e}"; }
+            }
+        }
+    }
+}
+
+fn halve(x: i64) -> Result[i64, str] {
+    if x % 2 != 0 {
+        return Err("odd {x}");
+    }
+    return Ok(x / 2);
+}
+
+fn quarter(x: i64) -> Result[i64, str] {
+    let h: i64 = halve(x)?;
+    return halve(h);
+}
+
+fn main() uses io {
+    let word: str = "w" + "ord";
+    var ops: [Op] = [
+        Op.Push(7),
+        Op.Jump(-3),
+        Op.Halt,
+        Op.Name(word),
+        Op.Both(n: 1, text: "b"),
+        Op.Swap(text: "s", n: 2),
+        Op.Weigh(2.5),
+        Op.Flag(true),
+        Op.Many([1, 2, 3]),
+        Op.Words(["x", "y"]),
+        Op.Held(Pair { a: 4, b: "pair" }),
+        Op.Maybe(Some("m")),
+        Op.Maybe(None),
+        Op.Nested(Ok(9)),
+        Op.Nested(Err("bad")),
+    ];
+    for op in ops {
+        print(show(op));
+    }
+    // Writing one variant over another in the same element, and reading it back.
+    var n: i64 = 0;
+    for i in 0..ops.len() {
+        ops[i] = Op.Name("over {i}");
+        n = n + show(ops[i]).len();
+        ops[i] = Op.Push(i);
+    }
+    print("written over: {n}, last {show(ops[ops.len() - 1])}");
+    // Equality: the same variant with the same fields, never two variants that share slots.
+    let same: bool = Op.Both(n: 1, text: "b") == Op.Both(n: 1, text: "b");
+    let other: bool = Op.Both(n: 1, text: "b") == Op.Swap(text: "b", n: 1);
+    let push_jump: bool = Op.Push(5) == Op.Jump(5);
+    let words: bool = Op.Words(["a"]) == Op.Words(["a"]);
+    let halt: bool = Op.Halt == Op.Halt;
+    let maybe: bool = Op.Maybe(None) == Op.Maybe(Some(""));
+    let text_differs: bool = Op.Both(n: 1, text: "b") == Op.Both(n: 1, text: "c");
+    let words_differ: bool = Op.Words(["a"]) == Op.Words(["b"]);
+    let held_differs: bool = Op.Held(Pair { a: 4, b: "x" }) == Op.Held(Pair { a: 4, b: "y" });
+    print("equal {same} {other} {push_jump} {words} {halt} {maybe} {text_differs} {words_differ} {held_differs}");
+    print("{show(Op.Nested(quarter(12)))} {show(Op.Nested(quarter(6)))}");
+    // Many values, each holding text, made and let go.
+    var total: i64 = 0;
+    for i in 0..20000 {
+        var op: Op = Op.Push(i);
+        if i % 3 == 0 {
+            op = Op.Name("n{i}");
+        } else if i % 3 == 1 {
+            op = Op.Swap(text: "s", n: i);
+        }
+        total = total + show(op).len();
+    }
+    print("total {total}");
+}

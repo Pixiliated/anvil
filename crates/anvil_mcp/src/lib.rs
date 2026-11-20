@@ -285,6 +285,9 @@ pub struct ProfileArgs {
     pub input: Option<String>,
     /// main's command-line arguments, what args() returns.
     pub args: Option<Vec<String>>,
+    /// Run main as this golden case runs it (its arguments, stdin and environment); `main` is the
+    /// file's own golden run.
+    pub golden: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -512,7 +515,7 @@ impl AnvilServer {
     async fn profile(&self, Parameters(a): Parameters<ProfileArgs>) -> Result<CallToolResult, ErrorData> {
         self.op(move |root| {
             let input = program_input(a.args, a.input);
-            anvil_ops::profile(root, &a.file, a.test.as_deref(), Some(steps(a.max_steps)), &input)
+            anvil_ops::profile(root, &a.file, a.test.as_deref(), a.golden.as_deref(), Some(steps(a.max_steps)), &input)
         })
         .await
     }

@@ -1993,6 +1993,33 @@ AnvStr *anvil_bytes_of(const AnvArr *xs, const AnvStr *site) {
     return s;
 }
 
+/* x.to_byte() outside 0..=255: same text as ir::to_byte_message. */
+static void to_byte_panic(int64_t v, const AnvStr *site) {
+    char buf[512];
+    int len = snprintf(buf, sizeof buf, "to_byte of %lld, which is not a byte (0..=255), at %.*s", (long long)v,
+                       (int)site->len, site->bytes);
+    if (len >= (int)sizeof buf) len = (int)sizeof buf - 1;
+    panic_bytes(buf, len);
+}
+
+/* x.to_byte(): the one byte as bytes of its own. */
+AnvStr *anvil_byte(int64_t v, const AnvStr *site) {
+    if (v < 0 || v > 255) to_byte_panic(v, site);
+    AnvStr *s = str_new(1);
+    s->bytes[0] = (char)v;
+    return s;
+}
+
+/* `out = out + x.to_byte()`: the byte written onto the end, as anvil_str_append writes text. */
+AnvStr *anvil_bytes_append_byte(AnvStr *a, int64_t v, const AnvStr *site) {
+    if (v < 0 || v > 255) {
+        anvil_release((AnvObj *)a);
+        to_byte_panic(v, site);
+    }
+    char c = (char)v;
+    return append_bytes(a, &c, 1);
+}
+
 /* ws.word_bytes(n): the first n bytes of the words, each little-endian (as every target is, so the
    words' storage is those bytes in order). Same text as ir::word_bytes_message. */
 AnvStr *anvil_word_bytes(const AnvArr *ws, int64_t n, const AnvStr *site) {

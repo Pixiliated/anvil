@@ -194,7 +194,12 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "profile",
         positionals: &["file", "args*"],
-        options: &[("test", "NAME", "profile this test instead of main"), STEPS, INPUT],
+        options: &[
+            ("test", "NAME", "profile this test instead of main"),
+            ("golden", "CASE", "profile main as this golden case runs it (`main`: the file's own golden run)"),
+            STEPS,
+            INPUT,
+        ],
         summary: "calls, steps and bytes allocated per function, and where values were copied and why",
     },
     // Project commands: they find anvil.toml in the current directory or above.

@@ -1,0 +1,21 @@
+exit: 0
+---
+push 7
+jump -3
+halt
+name word
+both 1 b
+swap s 2
+weigh 2.5
+flag true
+many 3
+words x+y
+held 4 pair
+maybe m
+maybe none
+ok 9
+err bad
+written over: 170, last push 14
+equal true false false true true false false false false
+ok 3 err odd 3
+total 208891

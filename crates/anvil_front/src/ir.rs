@@ -270,6 +270,18 @@ pub struct Handed {
     pub what: String,
     /// Why the read does not move the value; None when it moves.
     pub kept: Option<&'static str>,
+    /// When it is kept because it is read again later: where, when the program was compiled with
+    /// its lines.
+    pub again: Option<Again>,
+}
+
+/// The next statement that reads a value an argument left shared.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Again {
+    /// Its line, an index in `Program::lines`.
+    pub line: usize,
+    /// Read when the loop around the call comes round again (perhaps the call itself).
+    pub next_round: bool,
 }
 
 /// A block of a function that runs only sometimes: an `if` or `else` block, a match arm or a
@@ -561,6 +573,11 @@ pub enum Builtin {
     },
     /// `bytes_of([i64])`; panics naming `site` on a value outside 0..=255 (`byte_message`).
     BytesOf {
+        site: String,
+    },
+    /// `x.to_byte()`: the one byte `x` as bytes; panics naming `site` outside 0..=255
+    /// (`to_byte_message`). Appended (`out = out + x.to_byte()`), it is written onto the end.
+    ToByte {
         site: String,
     },
     /// `ws.word_bytes(n)`: the first `n` bytes of the words of an `[i64]`, each word little-endian;
@@ -1110,6 +1127,9 @@ pub fn saturating_pow(base: i64, n: i64) -> i64 {
 /// Mirrors anvil_bytes_of in the C runtime.
 pub fn byte_message(v: i64, site: &str) -> String {
     format!("bytes_of got {v}, which is not a byte (0..=255), at {site}")
+}
+pub fn to_byte_message(v: i64, site: &str) -> String {
+    format!("to_byte of {v}, which is not a byte (0..=255), at {site}")
 }
 
 /// Mirrors anvil_bytes_hex.

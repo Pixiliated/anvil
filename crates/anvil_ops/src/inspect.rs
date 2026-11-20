@@ -82,6 +82,32 @@ fn given(root: &Path, which: Option<usize>, input: &ProgramInput) -> Result<Inpu
     Ok(Input { args: input.args.clone(), stdin, env: Vec::new() })
 }
 
+/// The input golden case `case` of `file` runs main with (`main`: the file's own golden run), as
+/// `usage` names its runs, so a run that copied more can be profiled as it ran.
+fn golden_input(root: &Path, file: &str, case: &str) -> Result<Input, Report> {
+    let project = crate::project::Project::discover(root).map_err(Report::usage)?;
+    let names = crate::golden::names(&project, file);
+    let own = case == "main";
+    let as_case = names.iter().any(|n| crate::golden::case_of(n, file) == Some(case));
+    let name = match (own, as_case) {
+        (true, true) => {
+            return Err(Report::usage(format!(
+                "`main` names both {file}'s own golden run and its case `main`; rename the case"
+            )))
+        }
+        (true, false) => file.to_string(),
+        (false, true) => format!("{file}.{case}"),
+        (false, false) => {
+            let cases: Vec<&str> = names.iter().filter_map(|n| crate::golden::case_of(n, file)).collect();
+            let list = if cases.is_empty() { "none".to_string() } else { cases.join(", ") };
+            return Err(Report::usage(format!(
+                "{file} has no golden case `{case}`; its cases: {list} (and `main`, its own golden run)"
+            )));
+        }
+    };
+    crate::golden::read_input(&project, &name).map_err(Report::usage)
+}
+
 fn run_name(program: &Program, which: Option<usize>) -> String {
     match which {
         None => "main".into(),
@@ -243,9 +269,10 @@ fn event(p: &Program, e: &Event) -> (Value, usize, String) {
 /// call further up that kept a reference).
 type Copied = (String, String, u64, u64, Vec<From>, Vec<From>);
 
-/// The copies that came from one call: (site, bytes, times, its arguments and why each is not
-/// moved, None when it is).
-type From = (String, u64, u64, Vec<(String, Option<&'static str>)>);
+/// The copies that came from one call: (site, bytes, times, its arguments: why each is not
+/// moved, None when it is, and the line, `file:line`, that reads it again when that is why, and
+/// whether that is in the next round of a loop).
+type From = (String, u64, u64, Vec<(String, Option<&'static str>, Option<(String, bool)>)>);
 
 /// The copy sites shown in the text, and the calls shown for each.
 const COPY_SITES: usize = 10;
@@ -270,11 +297,27 @@ fn line_text(files: &crate::Files, at: &str) -> String {
     site_line(files, &format!("{at}:1"))
 }
 
-pub fn profile(root: &Path, file: &str, test: Option<&str>, max_steps: Option<u64>, input: &ProgramInput) -> Report {
+pub fn profile(
+    root: &Path,
+    file: &str,
+    test: Option<&str>,
+    golden: Option<&str>,
+    max_steps: Option<u64>,
+    input: &ProgramInput,
+) -> Report {
     let program = try_report!(compile_lines(root, file));
     let which = try_report!(target(&program, file, test));
-    let given = try_report!(given(root, which, input));
-    let run = run_name(&program, which);
+    let (given, run) = match golden {
+        Some(case) => {
+            if which.is_some() || input.given() {
+                return Report::usage("--golden runs main with the case's input: no --test, --input or arguments");
+            }
+            let input = try_report!(golden_input(root, file, case));
+            let run = if case == "main" { "main".to_string() } else { format!("main `{case}`") };
+            (input, run)
+        }
+        None => (try_report!(given(root, which, input)), run_name(&program, which)),
+    };
     let make = |p: &Program| {
         let mut r = Recorder::new(p);
         r.sites = true;
@@ -305,10 +348,14 @@ pub fn profile(root: &Path, file: &str, test: Option<&str>, max_steps: Option<u6
                     let mut out: Vec<From> = of
                         .iter()
                         .map(|(s, (b, t))| {
-                            let args = p
-                                .handed
-                                .get(s)
-                                .map_or(Vec::new(), |ks| ks.iter().map(|k| (k.what.clone(), k.kept)).collect());
+                            let args = p.handed.get(s).map_or(Vec::new(), |ks| {
+                                ks.iter()
+                                    .map(|k| {
+                                        let again = k.again.map(|a| (p.lines[a.line].clone(), a.next_round));
+                                        (k.what.clone(), k.kept, again)
+                                    })
+                                    .collect()
+                            });
                             (s.clone(), *b, *t, args)
                         })
                         .collect();
@@ -361,10 +408,15 @@ pub fn profile(root: &Path, file: &str, test: Option<&str>, max_steps: Option<u6
             let calls: Vec<&From> = from.iter().filter(|(site, ..)| !site.is_empty()).collect();
             for (site, b, times, args) in calls.iter().take(COPY_CALLS) {
                 text.push_str(&format!("{b:>12} bytes {times:>8}x    from {site}: {}\n", site_line(&files, site)));
-                for (what, kept) in args {
-                    let note = match kept {
-                        Some(why) => format!("`{what}` is not moved there: {why}"),
-                        None => format!(
+                for (what, kept, again) in args {
+                    let note = match (kept, again) {
+                        // The read that keeps it: what to move later, or to copy only when needed.
+                        (Some(why), Some((at, round))) => {
+                            let round = if *round { " (in the loop's next round)" } else { "" };
+                            format!("`{what}` is not moved there: {why}, at {at}{round}: {}", line_text(&files, at))
+                        }
+                        (Some(why), None) => format!("`{what}` is not moved there: {why}"),
+                        (None, _) => format!(
                             "`{what}` is moved there (what shares it is elsewhere: another value, or the callee)"
                         ),
                     };
@@ -379,7 +431,7 @@ pub fn profile(root: &Path, file: &str, test: Option<&str>, max_steps: Option<u6
                     "{b:>12} bytes {times:>8}x    further up, {site}: {}\n",
                     site_line(&files, site)
                 ));
-                for (what, why) in args.iter().filter_map(|(what, kept)| kept.map(|why| (what, why))) {
+                for (what, why) in args.iter().filter_map(|(what, kept, _)| kept.map(|why| (what, why))) {
                     text.push_str(&format!("{:>34}`{what}` keeps a reference there: {why}\n", ""));
                 }
             }
@@ -408,7 +460,13 @@ pub fn profile(root: &Path, file: &str, test: Option<&str>, max_steps: Option<u6
                     .map(|(site, b, times, args)| {
                         let args: Vec<Value> = args
                             .iter()
-                            .map(|(what, kept)| json!({ "value": what, "moved": kept.is_none(), "kept": kept }))
+                            .map(|(what, kept, again)| {
+                                let (at, round) = again.clone().unzip();
+                                json!({
+                                    "value": what, "moved": kept.is_none(), "kept": kept, "read_again_at": at,
+                                    "next_round": round,
+                                })
+                            })
                             .collect();
                         json!({ "at": site, "line": site_line(&files, site), "bytes": b, "times": times, "args": args })
                     })

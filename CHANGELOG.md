@@ -3,6 +3,19 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.73.0
+- What round fifteen asked for and did not get in v0.72.
+- Bytes are built in place: `b + s` appends a str's UTF-8 bytes, interpolated numbers written
+  straight onto the end, and `x.to_byte()` is one byte (a panic outside 0..=255). Ten million
+  numbers and bytes ran 2.6x as fast as through `[i64]` and `bytes_of`.
+- Natively, an enum's variants share the slots of fields of the same types: an `[Op]` of
+  instructions with one `i64` each is 16 bytes an element, not 48 (1.73x as fast over 3 million).
+- `profile` names the line that reads an argument again and so keeps it from moving, in a branch
+  or in a loop's next round; `profile --golden CASE` runs main as a golden case does; `usage` gives
+  that command for a run that copies more than approved.
+- The interpreter makes `std.list.filled` and `range` in one go, with the same steps, bytes and
+  coverage: round fifteen's machine's tests ran in 2.9 s instead of 102 s.
+
 ## 0.72.0
 - Proving ground, round fifteen: a stack-machine assembler and interpreter (220/220 hidden tests,
   1.19x to 1.60x Rust's CPU time), a sudoku solver (24/24, 0.24x) and justified and quoted output

@@ -92,7 +92,10 @@ your own). `anvil std` lists them with their pub items; `anvil std list` prints 
 | `std.math` | `min`, `max`, `clamp`, `pow`, `gcd`, `sign`, `floor`, `ceil`, `round` (halves to even) |
 
 The functions they take are pure (`fn(T) -> U`). Their functions show as `std.list.map` in
-traces, and they have tests of their own like any module.
+traces, and they have tests of their own like any module. The interpreter makes `filled` and
+`range` in one go, counting the steps their loops take (3 and 2 an element), so a test that
+makes a table of 100,000 zeros is quick to run without its usage changing (round fifteen's
+machine's tests, 212 million steps, ran in 2.9 s instead of 102 s).
 
 ## Layout
 
@@ -654,6 +657,8 @@ UTF-8.
 | `s.to_bytes()` | a `str`'s UTF-8 bytes |
 | `b.len()`, `b[i]` | the length; byte `i` as an `i64` 0..=255 (bounds-checked) |
 | `b[from..to]`, `a + b` | a slice; the two joined |
+| `b + s` | with `s: str`: `s`'s UTF-8 bytes after `b`'s, so interpolation builds bytes: `out + "{n}\n"` |
+| `x.to_byte()` | on `i64`: the one byte `x` as bytes; panics unless `0 <= x <= 255` |
 | `a == b`, `a < b`, ... | same bytes; ordered byte by byte, a prefix first (see Equality) |
 | `b.to_str()` | `Option[str]`: `Some` when the bytes are UTF-8 |
 | `b.hex()` | two lowercase hex digits per byte: `"00ff"` |
@@ -663,8 +668,10 @@ UTF-8.
 | `read_bytes(path)` | `Result[bytes, FileError]`: the whole file, any bytes; needs `uses fs` |
 | `write_bytes(path: p, data: d)` | like `write_file`; needs `uses fs` |
 
-Bytes cannot be changed in place (E0310). `print_raw(b)` writes them to stdout as they are, any
-byte values; `print` takes text, so show them there with `b.hex()`. Traces show them as
+Bytes cannot be changed in place (E0310), but they are built in place as text is (see Building
+text): `out = out + c.to_byte() + "{n}\n"` writes the byte and the digits straight onto the end of
+`out` while nothing else holds it. `print_raw(b)` writes them to stdout as they are, any byte
+values; `print` takes text, so show them there with `b.hex()`. Traces show them as
 `bytes_of([104, 105])`, and property tests generate them.
 
 ## Maps
@@ -818,6 +825,11 @@ match s {
   own name, `field: name` binds it under another name, `field: _` ignores it. The only field of
   a variant takes any name: `Some(x)`, `Err(_)`.
 - Enums have `==` (see Equality); read their fields with `match`.
+- A value holds its variant's fields in place, as a struct does. Natively the variants share the
+  room: fields of the same types, in the same order, use the same slots, so an enum whose
+  variants each carry one `i64` takes a tag and one word, however many variants it has
+  (`[Op]` of such instructions is 16 bytes an element, not 48: a machine running over 3 million
+  of them ran 1.73x as fast).
 
 ## Option, Result and `?`
 
@@ -1084,9 +1096,11 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
 - Make a table of `n` zeros with `filled(x: 0, n: n)` from std.list.
 - Build output in one `str` with `s = s + ...`: interpolated numbers are written onto its end with no
   text of their own in between. Print it once.
-- Build binary output a word at a time: gather eight bytes into an `i64` and append
-  `words.word_bytes(n)`, rather than one `[i64]` element per byte through `bytes_of`. A Huffman
-  decoder that did so ran 1.2x to 1.4x as fast.
+- Build binary output in one `bytes` with `out = out + c.to_byte()` and, for numbers and text,
+  `out = out + "{n}\n"`: each goes straight onto the end, as on a `str`. Print it in chunks with
+  `print_raw(out); out = b"";`. Ten million numbers written so ran 2.6x as fast as through one
+  `[i64]` element a byte and `bytes_of`, the slow way (a Huffman decoder ran 1.2x to 1.4x as fast
+  for leaving it, by gathering eight bytes into an `i64` and appending `words.word_bytes(n)`).
 - A `match` on an enum of four or more variants goes straight to its arm through a jump table (a
   `switch` in release builds); on fewer, it compares the tag with each in turn. Dispatch over an
   enum of instructions needs no hand-written tree of `if`s: a 10-kind interpreter loop ran 1.20x as
@@ -1117,7 +1131,7 @@ anvil fuzz    [--seed N] [--count N] [--release]
                                        random programs on both backends (see below)
 anvil trace   file.anv [--test NAME] [--only F,G] [--limit N] [--input FILE] [-- ARGS...]
                                        a run as a timeline: calls, returns, prints
-anvil profile file.anv [--test NAME] [--input FILE] [-- ARGS...]
+anvil profile file.anv [--test NAME | --golden CASE] [--input FILE] [-- ARGS...]
                                        calls, steps and bytes per function and per line;
                                        where values were copied, and why they were shared
 anvil cost file.anv [--only NAMES]     how each pure function's steps and bytes grow, and
@@ -1181,7 +1195,10 @@ would avoid (see Moves). It then lists where those copies were made, costliest f
 site's line, function, bytes and times, and the calls that handed the shared values in, with
 each argument read there from a variable or a place and why it was not moved (the statement
 names it again, it is read again later, ...) or that it was (then something else holds the
-value). When the call moved all it was handed, it also names the nearest call further up that did
+value). Read again later, it names the line of the next statement that reads it: move that read
+up, or copy only what it needs, and the call can take the value over. `--golden CASE` runs main
+as that golden case does (its arguments, stdin and environment; `main` is the file's own golden
+run), which is the command `usage` gives for a run that copied more than approved. When the call moved all it was handed, it also names the nearest call further up that did
 not: that is what kept a second reference. A profile also lists the costliest lines, by the steps
 and bytes of their own statements, callees not counted; `--json` has every line under `lines`. Both
 count steps, never time, so they give the same answer everywhere; a panic or
@@ -1308,7 +1325,9 @@ without a file it does so for every file whose usage changed, skipping those tha
 measured. Approving, and every `usage` or `verify` that finds a file as approved, keeps in the
 record where each run's counts went, by function (callees apart) and a test's own body; a
 later change then says where it moved (`where: arity +63`), and when more than five runs moved,
-`anvil usage` also sums the moves by function over all of them (`work +33 in 6 run(s)`). An approved run gone and a new
+`anvil usage` also sums the moves by function over all of them (`work +33 in 6 run(s)`). A run that copies more
+is followed by the `anvil profile` command that runs it, which names the read keeping the value
+shared (`why:`). An approved run gone and a new
 one with the same counts are told as a rename. A file with property tests begins `inputs: N`, which inputs Anvil
 gave them when approved: a version of Anvil that generates others (as v0.56 did, pairing edge
 values first) has a higher N, and a property test's change then says its inputs moved, so it is

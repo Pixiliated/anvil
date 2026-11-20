@@ -129,6 +129,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("i64", "leading_zeros", "leading_zeros() -> i64"),
     ("i64", "trailing_zeros", "trailing_zeros() -> i64"),
     ("i64", "count_ones", "count_ones() -> i64"),
+    ("i64", "to_byte", "to_byte() -> bytes"),
     ("bytes", "len", "len() -> i64"),
     ("bytes", "to_str", "to_str() -> Option[str]"),
     ("bytes", "hex", "hex() -> str"),
@@ -3502,7 +3503,7 @@ impl<'a> Checker<'a> {
                     Ty::Bytes => {
                         self.err(
                             Diagnostic::new("E0310", target.span, "bytes cannot be changed in place")
-                                .note("make new bytes: from an array with bytes_of, or by joining slices with +", None),
+                                .note("make new bytes with +: `b + other`, `b + \"text\"`, `b + x.to_byte()`; or from an array with bytes_of", None),
                         );
                         None
                     }
@@ -4082,6 +4083,13 @@ impl<'a> Checker<'a> {
             let site = self.site(e.span);
             let ty = x.ty.clone();
             return Expr { kind: ExprKind::Builtin(Builtin::ArrConcat { site }, vec![x, y]), ty };
+        }
+        // Bytes take text onto their end as its UTF-8 bytes, so binary output is built with
+        // interpolation (`out = out + "{n} "`), the digits written straight on.
+        if x.ty == Ty::Bytes && y.ty == Ty::Str && op == BinOp::Add {
+            self.note_alloc(b, e.span, "joining bytes");
+            let site = self.site(e.span);
+            return Expr { kind: ExprKind::StrConcat(Box::new(x), Box::new(y), site), ty: Ty::Bytes };
         }
         if x.ty == Ty::Bytes && y.ty == Ty::Bytes {
             match op {
@@ -5282,7 +5290,7 @@ impl<'a> Checker<'a> {
         let want_args = match m {
             "pop" | "len" | "keys" | "values" | "trim" | "parse_i64" | "parse_f64" | "to_bytes" | "to_str" | "hex"
             | "to_array" | "to_upper" | "to_lower" | "chars" | "sorted" | "reversed" | "bit_len" | "leading_zeros"
-            | "trailing_zeros" | "count_ones" | "checked_neg" | "swap_bytes" => Some(0),
+            | "trailing_zeros" | "count_ones" | "to_byte" | "checked_neg" | "swap_bytes" => Some(0),
             "push" | "remove" | "has" | "get" | "contains" | "find" | "starts_with" | "ends_with" | "split" | "xor"
             | "unsigned_shr" | "unsigned_lt" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "mul_hi"
             | "saturating_add" | "saturating_sub" | "saturating_mul" | "saturating_pow" | "join" | "fixed"
@@ -5410,6 +5418,7 @@ impl<'a> Checker<'a> {
             ("leading_zeros", Ty::I64) => (Builtin::LeadingZeros, Ty::I64),
             ("trailing_zeros", Ty::I64) => (Builtin::TrailingZeros, Ty::I64),
             ("count_ones", Ty::I64) => (Builtin::CountOnes, Ty::I64),
+            ("to_byte", Ty::I64) => (Builtin::ToByte { site: site.clone() }, Ty::Bytes),
             ("to_bytes", Ty::Str) => (Builtin::StrToBytes, Ty::Bytes),
             ("to_str", Ty::Bytes) => (Builtin::BytesToStr, self.option_of(Ty::Str)),
             ("hex", Ty::Bytes) => (Builtin::BytesHex, Ty::Str),
@@ -5446,7 +5455,7 @@ impl<'a> Checker<'a> {
                     Ty::I64 => {
                         "i64 has xor, unsigned_shr, unsigned_lt, swap_bytes, wrapping_add, wrapping_sub, wrapping_mul, mul_hi, saturating_add, \
                          saturating_sub, saturating_mul, saturating_pow, checked_add, checked_sub, checked_mul, \
-                         checked_div, checked_neg, bit_len, leading_zeros, trailing_zeros and count_ones"
+                         checked_div, checked_neg, bit_len, leading_zeros, trailing_zeros, count_ones and to_byte"
                     }
                     Ty::Bytes => "bytes have len, to_str, hex, to_array and word_at",
                     Ty::Map(..) => "maps have len, has, get, set, get_or_set, remove, keys and values",
@@ -5478,6 +5487,7 @@ impl<'a> Checker<'a> {
                 | Builtin::ArrSorted { .. }
                 | Builtin::ArrReversed
                 | Builtin::ArrWordBytes { .. }
+                | Builtin::ToByte { .. }
         ) {
             self.note_alloc(b, e.span, &format!("`{m}`"));
         }

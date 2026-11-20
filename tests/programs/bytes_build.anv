@@ -1,0 +1,32 @@
+// Bytes built in place: text appended to bytes adds its UTF-8 bytes, numbers are written straight
+// onto the end, and `to_byte` adds one byte of any value. Built in chunks and printed raw; a byte
+// out of range panics where it is made, in an append as well.
+
+fn record(id: i64, name: str) -> bytes {
+    return b"\x01" + id.to_byte() + "{name}:{id * 1000}" + 0.to_byte();
+}
+
+fn main() uses io {
+    var out: bytes = b"";
+    var printed: i64 = 0;
+    for i in 0..3000 {
+        out = out + "{i}," + (i % 256).to_byte() + "é";
+        if out.len() >= 4096 {
+            printed = printed + out.len();
+            out = b"";
+        }
+    }
+    printed = printed + out.len();
+    print("built {printed} bytes");
+    let r: bytes = record(id: 255, name: "ü");
+    print(r.hex());
+    let shared: bytes = r;
+    var grown: bytes = r;
+    grown = grown + "!";
+    print("{shared.len()} {grown.len()} {shared == r}");
+    print_raw(b"raw: " + 7.to_byte() + 200.to_byte() + "\n");
+    var tail: bytes = b"end";
+    let bad: i64 = 255 + tail.len() - 2;
+    tail = tail + bad.to_byte();
+    print("never {tail.len()}");
+}

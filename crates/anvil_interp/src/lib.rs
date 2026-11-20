@@ -371,6 +371,51 @@ pub struct Interp<'p, 'h> {
     returned: Value,
     /// What a failed `assert` on arrays, structs and the like compared.
     sides: Option<String>,
+    /// The standard library's functions run here directly (`Native`), with their loop's branch.
+    natives: Vec<(FuncId, Native, Option<BranchId>)>,
+}
+
+/// A standard function the interpreter runs directly, counting the steps, bytes and branch runs
+/// its loop would: round fifteen's machine spent 368,000 steps a test making its tables with
+/// `filled`, and `verify` and `mutate` ran several times slower for it. What a run counts, so
+/// `usage`, step limits and coverage, is the same either way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Native {
+    /// `std.list.filled(x, n)`: n copies of x.
+    Filled,
+    /// `std.list.range(from, to)`: from, from + 1, ..., to - 1.
+    Range,
+}
+
+impl Native {
+    /// The steps one call takes for `n` elements, as the loop in std/list.anv counts them: the
+    /// `var`, the loop and the `return`, and the loop's test and push each round.
+    fn steps(n: u64) -> u64 {
+        3 + 2 * n
+    }
+}
+
+/// The standard functions `Native` runs, with the branch of each one's loop body.
+fn natives(program: &Program) -> Vec<(FuncId, Native, Option<BranchId>)> {
+    let mut out = Vec::new();
+    for (id, f) in program.funcs.iter().enumerate() {
+        let native = if f.name == "std.list.range" {
+            Native::Range
+        } else if f.name.starts_with("std.list.filled[") {
+            Native::Filled
+        } else {
+            continue;
+        };
+        let branch = f.body.iter().find_map(|s| match s {
+            Stmt::For(_, _, _, body) => body.iter().find_map(|s| match s {
+                Stmt::Reached(b) => Some(*b),
+                _ => None,
+            }),
+            _ => None,
+        });
+        out.push((id, native, branch));
+    }
+    out
 }
 
 /// A text with room to grow (see `Interp::growable`).
@@ -404,8 +449,10 @@ fn joined(a: Value, parts: &[Value]) -> Value {
         Value::Bytes(b) => {
             let mut all = Rc::try_unwrap(b).unwrap_or_else(|b| (*b).clone());
             for p in parts {
-                if let Value::Bytes(x) = p {
-                    all.extend_from_slice(x);
+                match p {
+                    Value::Bytes(x) => all.extend_from_slice(x),
+                    // Text appended to bytes adds its UTF-8 bytes.
+                    other => all.extend_from_slice(other.as_str().as_bytes()),
                 }
             }
             Value::Bytes(Rc::new(all))
@@ -705,6 +752,7 @@ impl<'p, 'h> Interp<'p, 'h> {
             frames: Vec::new(),
             returned: Value::Void,
             sides: None,
+            natives: natives(program),
         }
     }
 }
@@ -1389,6 +1437,7 @@ fn alloc_bytes(e: &Expr, v: &Value) -> u64 {
             | Builtin::ReadFile
             | Builtin::StrTrim
             | Builtin::BytesOf { .. }
+            | Builtin::ToByte { .. }
             | Builtin::ArrWordBytes { .. }
             | Builtin::ReadBytes
             | Builtin::BytesToStr
@@ -1759,7 +1808,52 @@ impl<'p, 'h> Interp<'p, 'h> {
         result
     }
 
+    /// A call of a `Native` standard function, made directly: None when it is not one, or when the
+    /// run keeps what only running its statements gives (a trace, values, lines) or would stop
+    /// inside it on the step limit, so the statements run and stop where they stop.
+    fn native(&mut self, fid: FuncId, args: &[Value]) -> Option<Value> {
+        let (_, native, branch) = *self.natives.iter().find(|(id, ..)| *id == fid)?;
+        if self.rec.as_ref().is_some_and(|r| r.trace.is_some() || r.values.is_some() || !self.program.lines.is_empty())
+        {
+            return None;
+        }
+        let n = match native {
+            Native::Filled => args[1].as_i64(),
+            Native::Range => args[1].as_i64().saturating_sub(args[0].as_i64()),
+        }
+        .max(0) as u64;
+        // Far more than memory holds: the loop runs into the same end.
+        if n > 1 << 32 {
+            return None;
+        }
+        let steps = Native::steps(n);
+        if let Some(left) = &mut self.steps_left {
+            if *left < steps {
+                return None;
+            }
+            *left -= steps;
+        }
+        self.taken += steps;
+        self.allocated += 8 * n;
+        if let (Some(r), Some(b)) = (&mut self.rec, branch) {
+            r.branches[b] += n;
+        }
+        let items = match native {
+            Native::Filled => vec![args[0].clone(); n as usize],
+            Native::Range => {
+                let from = args[0].as_i64();
+                (0..n as i64).map(|i| Value::I64(from + i)).collect()
+            }
+        };
+        Some(Value::Array(Rc::new(items)))
+    }
+
     fn call_body(&mut self, fid: FuncId, args: Vec<Value>) -> R<Value> {
+        if !self.natives.is_empty() {
+            if let Some(v) = self.native(fid, &args) {
+                return Ok(v);
+            }
+        }
         let f = &self.program.funcs[fid];
         if f.external.is_some() {
             let bits: Vec<u64> = args
@@ -2224,6 +2318,7 @@ impl<'p, 'h> Interp<'p, 'h> {
             }
             ExprKind::StrConcat(l, r, _) => match (self.eval(l, frame)?, self.eval(r, frame)?) {
                 (Value::Bytes(a), Value::Bytes(b)) => Value::Bytes([&a[..], &b[..]].concat().into()),
+                (Value::Bytes(a), b) => Value::Bytes([&a[..], b.as_str().as_bytes()].concat().into()),
                 (a, b) => Value::Str(format!("{}{}", a.as_str(), b.as_str()).into()),
             },
             ExprKind::Push { local, path, value, at } => {
@@ -2468,6 +2563,13 @@ impl<'p, 'h> Interp<'p, 'h> {
             Builtin::LeadingZeros => Value::I64((x.as_i64() as u64).leading_zeros() as i64),
             Builtin::TrailingZeros => Value::I64((x.as_i64() as u64).trailing_zeros() as i64),
             Builtin::CountOnes => Value::I64(x.as_i64().count_ones() as i64),
+            Builtin::ToByte { site } => {
+                let v = x.as_i64();
+                if !(0..=255).contains(&v) {
+                    return panic(anvil_front::ir::to_byte_message(v, site));
+                }
+                Value::Bytes(vec![v as u8].into())
+            }
             Builtin::BytesOf { site } => {
                 let Value::Array(items) = x else { unreachable!("bytes_of {x:?}") };
                 let mut out = Vec::with_capacity(items.len());
@@ -2908,5 +3010,62 @@ impl Value {
             Value::Str(s) => s,
             v => unreachable!("expected str, got {v:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anvil_front::span::SourceFile;
+
+    /// Steps, bytes and branch runs of each test, with the standard functions run directly or,
+    /// compiled with lines, by their statements.
+    fn counts(lines: bool) -> Vec<(u64, u64, Vec<u64>)> {
+        let src = SourceFile::new(
+            "t.anv",
+            "import std.list.{filled, range};\n\ntest \"tables\" {\n    let a: [i64] = filled(x: 0, n: 1000);\n    \
+             let b: [str] = filled(x: \"ab\", n: 7);\n    let c: [[i64]] = filled(x: [1, 2], n: 3);\n    \
+             let d: [i64] = range(from: -5, to: 200);\n    let e: [i64] = range(from: 9, to: 3);\n    \
+             let f: [i64] = filled(x: 1, n: -4);\n    assert(a.len() + b.len() + c.len() + d.len() + e.len() + f.len() == 1215);\n    \
+             assert(d[0] == -5 && d[204] == 199 && c[2][1] == 2 && b[6] == \"ab\");\n}\n"
+                .to_string(),
+        );
+        let none = |_: &str| Err("no files".to_string());
+        let program = if lines {
+            anvil_front::compile_lines(&src, &none).1.unwrap()
+        } else {
+            anvil_front::compile_with(&src, &none).1.unwrap()
+        };
+        assert_eq!(natives(&program).len(), 4, "filled for three types, and range");
+        let mut out = Vec::new();
+        for i in 0..program.tests.len() {
+            let mut rec = Recorder::new(&program);
+            let (mut sink, mut err) = (Vec::new(), Vec::new());
+            let host = Host {
+                clock: Clock::Virtual,
+                foreign: None,
+                args: &[],
+                stdin: None,
+                files: Files { root: std::path::Path::new("."), memory: true },
+                stderr: &mut err,
+                env: Env::Given(&[]),
+            };
+            run_test_recorded(&program, i, &mut sink, Some(1_000_000), Some(&mut rec), host).unwrap();
+            // Compiled with lines, the loops' own lines are counted: the statements ran.
+            if lines {
+                let looped = program.lines.iter().zip(&rec.lines).filter(|(at, n)| at.contains("list") && n[0] > 1000);
+                assert!(looped.count() > 0, "{:?}", program.lines);
+            }
+            out.push((rec.steps, rec.bytes, rec.branches.clone()));
+        }
+        out
+    }
+
+    /// Running `filled` and `range` directly counts what their statements count.
+    #[test]
+    fn natives_count_what_their_loops_count() {
+        let (fast, slow) = (counts(false), counts(true));
+        assert_eq!(fast, slow);
+        assert!(fast[0].0 > 2 * 1000, "{fast:?}");
     }
 }

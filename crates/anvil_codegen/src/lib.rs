@@ -194,6 +194,8 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_panic_sides", &[I, I, I, I], &[]),
     ("anvil_str_find_from", &[I, I, I, I], &[I]),
     ("anvil_str_append_i64", &[I, I], &[I]),
+    ("anvil_byte", &[I, I], &[I]),
+    ("anvil_bytes_append_byte", &[I, I, I], &[I]),
     ("anvil_panic_word_at", &[I, I, I], &[]),
     ("anvil_read_stdin", &[], &[I]),
     ("anvil_print_i64", &[I, I], &[]),
@@ -577,14 +579,56 @@ fn flat(program: &Program, ty: &Ty, out: &mut Vec<Scalar>) {
         }
         Ty::Enum(id) => {
             out.push(Scalar { ty: I, heap: false });
-            for v in &program.enums[*id].variants {
-                for (_, t) in &v.fields {
-                    flat(program, t, out);
-                }
+            for t in enum_slots(program, *id).0 {
+                flat(program, &t, out);
             }
         }
         Ty::Param(_) | Ty::Error => unreachable!("{ty:?} reached the backend"),
     }
+}
+
+/// The one-scalar types a value of `ty` flattens to, in order: an enum's tag is an i64.
+fn leaves(program: &Program, ty: &Ty, out: &mut Vec<Ty>) {
+    match ty {
+        Ty::Void => {}
+        Ty::Struct(id) => {
+            for (_, t) in &program.structs[*id].fields {
+                leaves(program, t, out);
+            }
+        }
+        Ty::Enum(id) => {
+            out.push(Ty::I64);
+            out.extend(enum_slots(program, *id).0);
+        }
+        t => out.push(t.clone()),
+    }
+}
+
+/// The slots an enum's variants keep their fields in, after the tag, and where each variant's
+/// fields start among them. Each variant's fields are laid out one after another from the first
+/// place where every slot they cover holds the same type, so variants share slots: an enum of
+/// instructions that each carry one i64 is a tag and one slot, not a slot per variant. A slot
+/// holds one type whichever variant is in it, so what releases, retains and compares a value by
+/// its layout reads every slot as the type it is (only the tag says which fields mean anything;
+/// the others' slots are zero or the variant's own values).
+fn enum_slots(program: &Program, eid: EnumId) -> (Vec<Ty>, Vec<usize>) {
+    let mut slots: Vec<Ty> = Vec::new();
+    let mut starts = Vec::new();
+    for v in &program.enums[eid].variants {
+        let mut own = Vec::new();
+        for (_, t) in &v.fields {
+            leaves(program, t, &mut own);
+        }
+        let fits = |at: usize| own.iter().enumerate().all(|(i, t)| slots.get(at + i).is_none_or(|s| s == t));
+        let at = (0..).find(|at| fits(*at)).expect("past the end every place fits");
+        for (i, t) in own.iter().enumerate() {
+            if at + i == slots.len() {
+                slots.push(t.clone());
+            }
+        }
+        starts.push(at);
+    }
+    (slots, starts)
 }
 
 fn layout(program: &Program, ty: &Ty) -> Vec<Scalar> {
@@ -606,12 +650,10 @@ fn field_range(program: &Program, sid: StructId, idx: usize) -> (usize, usize) {
 
 /// Scalar range of `field` of `variant` inside a flattened enum (scalar 0 is the tag).
 fn variant_field_range(program: &Program, eid: EnumId, variant: usize, field: usize) -> (usize, usize) {
-    let variants = &program.enums[eid].variants;
-    let before: usize =
-        variants[..variant].iter().flat_map(|v| v.fields.iter()).map(|(_, t)| flat_len(program, t)).sum();
-    let fields = &variants[variant].fields;
+    let start = enum_slots(program, eid).1[variant];
+    let fields = &program.enums[eid].variants[variant].fields;
     let within: usize = fields[..field].iter().map(|(_, t)| flat_len(program, t)).sum();
-    (1 + before + within, flat_len(program, &fields[field].1))
+    (1 + start + within, flat_len(program, &fields[field].1))
 }
 
 /// A name as part of a symbol: letters, digits and `_` (literals are named `main/fn#2`).
@@ -3065,14 +3107,17 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.eq_parts(&parts, a, b, 0, &mut acc);
                 acc
             }
+            // Every variant's fields, each read from its slots: the slots of variants not in the
+            // value hold zeros or the fields of the one that is, as the types the slots have, so
+            // with equal tags all of it is equal exactly when that variant's fields are.
             Ty::Enum(eid) => {
-                let parts: Vec<Ty> = self.program.enums[*eid]
-                    .variants
-                    .iter()
-                    .flat_map(|v| v.fields.iter().map(|(_, t)| t.clone()))
-                    .collect();
+                let variants = self.program.enums[*eid].variants.clone();
                 let mut acc = self.b.ins().icmp(IntCC::Equal, a[0], b[0]);
-                self.eq_parts(&parts, a, b, 1, &mut acc);
+                for (k, v) in variants.iter().enumerate() {
+                    let parts: Vec<Ty> = v.fields.iter().map(|(_, t)| t.clone()).collect();
+                    let start = 1 + enum_slots(self.program, *eid).1[k];
+                    self.eq_parts(&parts, a, b, start, &mut acc);
+                }
                 acc
             }
             Ty::Void | Ty::Fn(_) | Ty::Param(_) | Ty::Error => unreachable!("== on {ty:?}"),
@@ -3249,20 +3294,15 @@ impl<'a, 'b> Gen<'a, 'b> {
 
     /// Flattened enum value: the tag, `given` for the variant's fields, zero everywhere else.
     fn enum_value(&mut self, eid: EnumId, variant: usize, given: &[Value]) -> Vec<Value> {
+        let lay = self.layout(&Ty::Enum(eid));
+        let start = 1 + enum_slots(self.program, eid).1[variant];
         let mut vals = vec![self.b.ins().iconst(I, variant as i64)];
-        let variants = self.program.enums[eid].variants.clone();
-        for (k, v) in variants.iter().enumerate() {
-            for (_, t) in &v.fields {
-                for s in self.layout(t) {
-                    if k != variant {
-                        let z = self.zero(s);
-                        vals.push(z);
-                    }
-                }
-            }
-            if k == variant {
-                vals.extend_from_slice(given);
-            }
+        for (k, s) in lay.iter().enumerate().skip(1) {
+            let v = match k.checked_sub(start).and_then(|i| given.get(i)) {
+                Some(v) => *v,
+                None => self.zero(*s),
+            };
+            vals.push(v);
         }
         vals
     }
@@ -3328,6 +3368,12 @@ impl<'a, 'b> Gen<'a, 'b> {
         if piece.ty == Ty::I64 {
             let v = self.expr(piece)[0];
             return self.call_rt("anvil_str_append_i64", &[cur, v]).unwrap();
+        }
+        // One byte goes onto the end as it is, with no bytes of its own made for it.
+        if let ExprKind::Builtin(Builtin::ToByte { site }, args) = &piece.kind {
+            let v = self.expr(&args[0])[0];
+            let s = self.str_obj(site);
+            return self.call_rt("anvil_bytes_append_byte", &[cur, v, s]).unwrap();
         }
         let t = if matches!(piece.ty, Ty::Str | Ty::Bytes) { self.expr(piece)[0] } else { self.text(piece) };
         self.call_rt("anvil_str_append", &[cur, t]).unwrap()
@@ -3772,6 +3818,11 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let a = self.expr(&bargs[0])[0];
                 return vec![self.b.ins().popcnt(a)];
             }
+            Builtin::ToByte { site } => {
+                let x = self.expr(&bargs[0])[0];
+                let s = self.str_obj(site);
+                return vec![self.call_rt("anvil_byte", &[x, s]).unwrap()];
+            }
             Builtin::BytesOf { site } => {
                 let xs = self.expr(&bargs[0])[0];
                 let s = self.str_obj(site);
@@ -3946,6 +3997,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::StrFindFrom { .. }
             | Builtin::BytesWordAt { .. }
             | Builtin::BytesOf { .. }
+            | Builtin::ToByte { .. }
             | Builtin::ArrWordBytes { .. }
             | Builtin::ReadBytes
             | Builtin::WriteBytes

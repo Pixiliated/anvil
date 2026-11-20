@@ -20,7 +20,7 @@
 
 use crate::ir::*;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Live = BTreeSet<LocalId>;
 
@@ -57,6 +57,7 @@ pub fn mark(program: &mut Program) {
         let walk = Walk {
             locals,
             later: RefCell::new(Vec::new()),
+            next_read: RefCell::new(BTreeMap::new()),
             pinned,
             handed: RefCell::new(Vec::new()),
             dead: RefCell::new(Vec::new()),
@@ -68,10 +69,10 @@ pub fn mark(program: &mut Program) {
                 dead_inits.push(d);
             }
         }
-        for (site, local, path, kept) in walk.handed.into_inner() {
+        for (site, local, path, kept, again) in walk.handed.into_inner() {
             let what = describe(locals, structs, local, &path);
             let list = handed.entry(site).or_default();
-            let k = Handed { what, kept };
+            let k = Handed { what, kept, again };
             // A generic's instances share its sites.
             if !list.contains(&k) {
                 list.push(k);
@@ -461,7 +462,7 @@ fn union(a: &Live, b: &Live) -> Live {
 }
 
 /// An argument handed to a call: (call site, local, place, why it is not moved).
-type HandedArg = (String, LocalId, Vec<Seg>, Option<&'static str>);
+type HandedArg = (String, LocalId, Vec<Seg>, Option<&'static str>, Option<Again>);
 
 struct Walk<'a> {
     locals: &'a [Local],
@@ -469,10 +470,39 @@ struct Walk<'a> {
     /// after the one being marked (and, of an `if` or a `match`, perhaps a branch beside it, which
     /// only makes the rule they serve keep more). See `uses`.
     later: RefCell<Vec<(LocalId, Vec<Seg>)>>,
+    /// By local, the line (`Stmt::Line`) of the next statement the backward walk has passed that
+    /// reads it, on a path from the one being marked: what `profile` names as the read that keeps
+    /// an argument from moving (round fifteen's filler copied a table every run for a read it
+    /// could not find). A branch starts from what follows the `if` or `match`, not its sibling.
+    next_read: RefCell<BTreeMap<LocalId, Again>>,
     pinned: Live,
     handed: RefCell<Vec<HandedArg>>,
     /// `let`s whose literal value is never read (see `Program::dead_inits`).
     dead: RefCell<Vec<(String, usize)>>,
+}
+
+/// The locals a statement reads itself, on its own line: all a simple statement reads, and of a
+/// compound one only its condition, scrutinee or bounds (its blocks' statements have lines of
+/// their own).
+fn own_reads(s: &Stmt, out: &mut Live) {
+    match s {
+        Stmt::Let(_, e) | Stmt::Expr(e) | Stmt::Return(Some(e)) | Stmt::If(e, ..) | Stmt::While(e, _) => refs(e, out),
+        Stmt::Assign(_, path, e, _) => {
+            refs(e, out);
+            for step in path {
+                if let Step::Index { index, .. } = step {
+                    refs(index, out);
+                }
+            }
+        }
+        Stmt::Match { scrutinee, .. } => refs(scrutinee, out),
+        Stmt::For(_, start, end, _) => {
+            refs(start, out);
+            refs(end, out);
+        }
+        Stmt::ForEach { iter, .. } => refs(iter, out),
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::Reached(_) | Stmt::Drop(_) | Stmt::Line(_) => {}
+    }
 }
 
 /// A value that cannot panic and holds nothing: changing it is seen only where it is read.
@@ -496,12 +526,20 @@ impl Walk<'_> {
             return live;
         }
         let mut out = Vec::with_capacity(stmts.len());
-        // Dead values seen, waiting for the line marker before them (met next, going backwards).
+        // Dead values seen, and the locals statements read, waiting for the line marker before
+        // them (met next, going backwards).
         let mut unlined: Vec<String> = Vec::new();
+        let mut reading = Live::new();
         for mut s in std::mem::take(stmts).into_iter().rev() {
             match &s {
                 Stmt::Let(l, e) if !live.contains(l) && literal(e) => unlined.push(self.locals[*l].name.clone()),
-                Stmt::Line(id) => self.dead.borrow_mut().extend(unlined.drain(..).map(|n| (n, *id))),
+                Stmt::Line(id) => {
+                    self.dead.borrow_mut().extend(unlined.drain(..).map(|n| (n, *id)));
+                    let mut next = self.next_read.borrow_mut();
+                    for l in std::mem::take(&mut reading) {
+                        next.insert(l, Again { line: *id, next_round: false });
+                    }
+                }
                 _ => {}
             }
             // Its uses as written: once marked, `g.group` read last is `Field(Move(g))`, which would
@@ -510,6 +548,7 @@ impl Walk<'_> {
             uses(std::slice::from_ref(&s), &mut its);
             let before = self.stmt(&mut s, &live, lp, true);
             self.later.borrow_mut().extend(its);
+            own_reads(&s, &mut reading);
             let held = holding_after(&s, &before);
             out.extend(self.drops(&held, &live).into_iter().rev());
             out.push(s);
@@ -554,7 +593,9 @@ impl Walk<'_> {
         for (o, (act, why)) in all.iter().zip(acts.iter().zip(&whys)) {
             if let (Some(site), true) = (&o.call, o.read) {
                 let kept = (*act == Act::Keep).then_some(*why);
-                self.handed.borrow_mut().push((site.clone(), o.local, o.path.clone(), kept));
+                let again =
+                    (kept == Some(READ_LATER)).then(|| self.next_read.borrow().get(&o.local).copied()).flatten();
+                self.handed.borrow_mut().push((site.clone(), o.local, o.path.clone(), kept, again));
             }
         }
         if acts.iter().any(|a| *a != Act::Keep) {
@@ -700,7 +741,16 @@ impl Walk<'_> {
             Stmt::Continue => lp.expect("continue outside a loop").cont.clone(),
             Stmt::Reached(_) | Stmt::Drop(_) | Stmt::Line(_) => after.clone(),
             Stmt::If(c, a, b) => {
-                let (in_a, in_b) = (self.block(a, after, lp, mark), self.block(b, after, lp, mark));
+                let follows = self.next_read.borrow().clone();
+                let in_a = self.block(a, after, lp, mark);
+                let read_in_a = self.next_read.replace(follows);
+                let in_b = self.block(b, after, lp, mark);
+                // Before the `if`, a read in either branch comes later.
+                let mut next = self.next_read.borrow_mut();
+                for (l, line) in read_in_a {
+                    next.entry(l).or_insert(line);
+                }
+                drop(next);
                 let mut live = union(&in_a, &in_b);
                 if mark {
                     self.leaf(vec![c], None, None, &live, lp.is_some());
@@ -717,8 +767,13 @@ impl Walk<'_> {
             Stmt::Match { held, scrutinee, arms } => {
                 let mut live = Live::new();
                 let mut starts = Vec::new();
+                let follows = self.next_read.borrow().clone();
+                let mut read_in_arms = BTreeMap::new();
                 for arm in arms.iter_mut() {
                     let start = self.block(&mut arm.body, after, lp, mark);
+                    for (l, line) in self.next_read.replace(follows.clone()) {
+                        read_in_arms.entry(l).or_insert(line);
+                    }
                     let mut l = start.clone();
                     for (_, b) in &arm.bindings {
                         l.remove(b);
@@ -726,6 +781,7 @@ impl Walk<'_> {
                     live.extend(l);
                     starts.push(start);
                 }
+                *self.next_read.borrow_mut() = read_in_arms;
                 if mark {
                     self.leaf(vec![scrutinee], None, None, &live, lp.is_some());
                     let mut there = live.clone();
@@ -794,6 +850,25 @@ impl Walk<'_> {
         }
         if mark {
             let lp = Loop { brk: after.clone(), cont: head.clone() };
+            // What the body reads first is read again when the loop comes round, before anything
+            // after the loop.
+            let mut next = self.next_read.borrow_mut();
+            let mut line = None;
+            let mut seen = Live::new();
+            for s in body.iter() {
+                if let Stmt::Line(id) = s {
+                    line = Some(*id);
+                    continue;
+                }
+                let mut its = Vec::new();
+                uses(std::slice::from_ref(s), &mut its);
+                for (l, _) in its {
+                    if let (Some(line), true) = (line, seen.insert(l)) {
+                        next.insert(l, Again { line, next_round: true });
+                    }
+                }
+            }
+            drop(next);
             self.block(body, &head, Some(&lp), true);
         }
         head

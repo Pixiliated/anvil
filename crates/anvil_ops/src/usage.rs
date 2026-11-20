@@ -55,6 +55,20 @@ fn golden_parts(names: &[String], c: &Counts) -> Vec<(String, [u64; 3])> {
 
 /// What `Usage::counts` holds, in order.
 pub(crate) const UNITS: [&str; 3] = ["steps", "bytes", "copied"];
+/// The index of `copied` in UNITS.
+const COPIED: usize = 2;
+
+/// The `anvil profile` command that runs `run` (as `measured` names runs) as usage measured it.
+fn profile_command(file: &str, run: &str) -> Option<String> {
+    if run == "main" {
+        return Some(format!("anvil profile {file} --golden main"));
+    }
+    if let Some(case) = run.strip_prefix("main `").and_then(|r| r.strip_suffix('`')) {
+        return Some(format!("anvil profile {file} --golden {case}"));
+    }
+    // A test's name is in quotes already, as the shell takes it.
+    run.strip_prefix("test ").map(|name| format!("anvil profile {file} --test {name}"))
+}
 
 impl Usage {
     fn line(&self) -> String {
@@ -471,6 +485,16 @@ fn show(c: &Checked, text: &mut String, all: bool) {
             let shown: Vec<String> = ch.moved.iter().take(4).map(|(p, d)| format!("{p} {d:+}")).collect();
             let more = if ch.moved.len() > 4 { format!(" and {} more", ch.moved.len() - 4) } else { String::new() };
             text.push_str(&format!("    where: {}{more}\n", shown.join(", ")));
+        }
+        // More copied: a value was still shared when something changed it. Round fifteen's filler
+        // found the function, not the read that kept the value shared; profile names both.
+        if ch.kind == "more" && ch.unit == Some(COPIED) {
+            if let Some(cmd) = profile_command(&c.file, &ch.run) {
+                text.push_str(&format!(
+                    "    why: `{cmd}` names the calls that handed over a value still shared, and the later \
+                     read that kept each\n"
+                ));
+            }
         }
     }
     // One edit often moves many runs a little: summed by function, it reads in a few lines.

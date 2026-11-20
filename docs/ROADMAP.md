@@ -431,6 +431,21 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M72: What round fifteen asked for (v0.73)
+- [x] Bytes built in place: `b + s` appends text's UTF-8 bytes (interpolated numbers written
+  straight on) and `x.to_byte()` one byte; ten million numbers and bytes ran 2.6x as fast as
+  through `[i64]` and `bytes_of`
+- [x] Natively, enum variants share field slots of the same types: one-`i64` instructions are 16
+  bytes, not 48, and a machine over 3 million of them ran 1.73x as fast
+- [x] `profile` names the line that reads an argument again and so keeps it from moving (in an
+  `else`, or in a loop's next round); `profile --golden CASE`; `usage` gives that command for a run
+  that copies more than approved
+- [x] The interpreter makes `filled` and `range` in one go, counting the steps, bytes and branch
+  runs of their loops: the machine's tests, 212 million steps, ran in 2.9 s instead of 102 s
+- [ ] Left for next: the compiler doing the first write that gives a parameter one owner before a
+  loop (round fifteen's machine did it by hand); `build` keeping the previous executable for
+  `compare`
+
 ## M71: Proving ground, fifteenth round (v0.72)
 - [x] Fresh agents built a stack-machine assembler and interpreter and a sudoku solver, and gave
   round fourteen's filler justified and quoted output, from the specification alone: 220/220,
@@ -442,9 +457,9 @@ What the fastest programs in other languages do with bytes, written so an agent 
   reason was lost; constants were linted against the spec; E0303 offered no fix for a new
   parameter (asked twice); `usage approve` ended as if it had failed; a golden argument's trailing
   space was invisible
-- [ ] Left for next: a growable byte buffer; variants sharing field slots (each `[Op]` element is
+- [x] Left for next: a growable byte buffer; variants sharing field slots (each `[Op]` element is
   48 bytes); a hint when a later read keeps a value from moving into a call that writes it;
-  `filled` costing the interpreter a step per element
+  `filled` costing the interpreter a step per element (all in v0.73)
 
 ## M70: What round fourteen asked for (v0.71)
 - [x] `xs.truncate(n)`: keep the first n elements, in place

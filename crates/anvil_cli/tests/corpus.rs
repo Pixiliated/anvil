@@ -130,6 +130,8 @@ fn release_builds_are_deterministic_and_do_what_native_builds_do() {
         "tests/programs/bits.anv",
         "tests/programs/match_table.anv",
         "tests/programs/count_ones.anv",
+        "tests/programs/enum_slots.anv",
+        "tests/programs/bytes_build.anv",
     ] {
         for name in ["a", "b"] {
             let out = anvil(&["build", program, "--release", "-o", exe(name).to_str().unwrap()]);
@@ -1017,6 +1019,84 @@ fn smaller_things_round_fourteen_asked_for() {
     )
     .to_string();
     assert!(out.contains("src/hello.anv -- x: ") && out.contains("src/hello.anv -- y z: "), "{out}");
+}
+
+/// The sums of `lens`, built in what it is handed, and callers that read what they handed it again:
+/// at the top of a loop, in an `else`, and after an `if` whose other branch reads it.
+const LATER_READ: &str = "// The sums of lens, built in what it is handed.\nfn breaks(lens: [i64]) -> [i64] {\n    var acc: [i64] = lens;\n    for i in 1..acc.len() {\n        acc[i] = acc[i] + acc[i - 1];\n    }\n    return acc;\n}\n\nfn main() uses io {\n    let lens: [i64] = [3, 1, 4, 1, 5, 9, 2, 6];\n    var total: i64 = 0;\n    for round in 0..args().len() {\n        total = total + lens[round];\n        let sums: [i64] = breaks(lens);\n        total = total + sums[7];\n    }\n    let other: [i64] = [1, 2];\n    let s2: [i64] = breaks(other);\n    if total > 5 {\n        print(\"big\");\n    } else {\n        print(\"{other[0]}\");\n    }\n    if total > 1000 {\n        print(\"{lens[0]}\");\n    } else {\n        let s3: [i64] = breaks(lens);\n        print(\"{s3[0]}\");\n    }\n    print(\"{total} {s2[1]} {lens[1]}\");\n}\n";
+
+#[test]
+fn what_round_fifteen_left() {
+    let p = hello_project("round_fifteen_left");
+    // Bytes take text, numbers and single bytes onto their end; a byte out of range panics on
+    // both backends with one message.
+    p.write(
+        "src/out.anv",
+        "fn main() uses io {\n    var out: bytes = b\"\";\n    for i in 0..3 {\n        out = out + \"{i * 10}\" + (250 + i).to_byte();\n    }\n    let one: bytes = 65.to_byte() + \"bc\";\n    print(out.hex());\n    print(one.hex());\n    let n: i64 = out.len() * 100;\n    let bad: bytes = n.to_byte();\n    print(\"never {bad.len()}\");\n}\n",
+    );
+    let out = p.anvil(&["run", "src/out.anv"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "30fa3130fb3230fc\n416263\n");
+    let panic = "to_byte of 800, which is not a byte (0..=255), at src/out.anv:10:22";
+    assert!(String::from_utf8_lossy(&out.stderr).contains(panic), "{out:?}");
+    assert!(p.anvil(&["build", "src/out.anv", "-o", "out/out.exe"]).status.success());
+    let native = Command::new(p.0.join("out/out.exe")).output().unwrap();
+    assert_eq!(native.stdout, out.stdout);
+    assert!(String::from_utf8_lossy(&native.stderr).contains(panic), "{native:?}");
+    // Variants of one i64 each share one slot: 10,000 of them peak at 16 bytes each, not 48.
+    p.write(
+        "src/ops.anv",
+        "enum Op {\n    Push(n: i64),\n    Jump(to: i64),\n    Load(at: i64),\n    Store(at: i64),\n    Halt,\n}\n\nfn main() uses io {\n    var ops: [Op] = [];\n    for i in 0..10000 {\n        ops.push(Op.Push(i));\n    }\n    print(\"{ops.len()}\");\n}\n",
+    );
+    let v = p.json(&["measure", "src/ops.anv", "--native-only"]);
+    let peak = v["programs"][0]["native"]["peak"].as_u64().unwrap();
+    assert!((16 * 10000..20 * 16384).contains(&peak), "{v}");
+    // profile names the line that reads a value again, in an `else` and in a loop's next round;
+    // `--golden` runs main as a case does.
+    p.write("src/later.anv", LATER_READ);
+    assert!(p.anvil(&["golden", "add", "src/later.anv", "two", "--", "a", "b"]).status.success());
+    let out = String::from_utf8_lossy(&p.anvil(&["profile", "src/later.anv", "--golden", "two"]).stdout).to_string();
+    assert!(
+        out.contains(
+            "`lens` is not moved there: it is read again later, at src/later.anv:14 (in the loop's next round): \
+             total = total + lens[round];"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("`other` is not moved there: it is read again later, at src/later.anv:23: print(\"{other[0]}\");"),
+        "{out}"
+    );
+    // Not the read in the `if`'s other branch, which this call's branch never reaches.
+    assert!(
+        out.contains(
+            "`lens` is not moved there: it is read again later, at src/later.anv:31: \
+             print(\"{total} {s2[1]} {lens[1]}\");"
+        ),
+        "{out}"
+    );
+    let v = p.json(&["profile", "src/later.anv", "--golden", "two"]);
+    assert!(v.to_string().contains("\"read_again_at\":\"src/later.anv:23\""), "{v}");
+    // Without the case's arguments the loop does not run, and nothing is copied there.
+    let out = String::from_utf8_lossy(&p.anvil(&["profile", "src/later.anv"]).stdout).to_string();
+    assert!(!out.contains("lens[round]"), "{out}");
+    let out = p.anvil(&["profile", "src/later.anv", "--golden", "nope"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no golden case `nope`; its cases: two"), "{out:?}");
+    // usage gives that command for a run that copies more than approved: approved while the
+    // `else` did not read `other`, so `breaks` could take it over.
+    p.write("src/later.anv", &LATER_READ.replace("print(\"{other[0]}\");", "print(\"small\");"));
+    assert!(p.anvil(&["golden", "approve", "src/later.anv"]).status.success());
+    assert!(p.anvil(&["usage", "approve", "src/later.anv"]).status.success());
+    p.write("src/later.anv", LATER_READ);
+    assert!(p.anvil(&["golden", "approve", "src/later.anv"]).status.success());
+    let out = String::from_utf8_lossy(&p.anvil(&["usage", "src/later.anv"]).stdout).to_string();
+    assert!(
+        out.contains(
+            "    why: `anvil profile src/later.anv --golden two` names the calls that handed over a value still \
+             shared, and the later read that kept each"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("why: `anvil profile src/later.anv --golden main`"), "{out}");
 }
 
 #[test]
@@ -2371,10 +2451,16 @@ test "they work" {
     let from = &c["from"][0];
     assert!(from["at"].as_str().unwrap().ends_with("hello.anv:10:21"), "{prof}");
     assert_eq!(from["line"], "let ys: [i64] = grow(xs);", "{prof}");
-    // ... and why: xs is not moved into the call, as main reads it again.
+    // ... and why: xs is not moved into the call, as main reads it again, on line 11.
     assert_eq!(
         from["args"],
-        serde_json::json!([{ "value": "xs", "moved": false, "kept": "it is read again later" }]),
+        serde_json::json!([{
+            "value": "xs",
+            "moved": false,
+            "kept": "it is read again later",
+            "read_again_at": "src/hello.anv:11",
+            "next_round": false,
+        }]),
         "{prof}"
     );
     assert!(text.contains("`xs` is not moved there: it is read again later"), "{text}");

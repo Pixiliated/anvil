@@ -860,6 +860,23 @@ Short records of choices that are not obvious from the code. Newest last.
 - **Slower-only mutants still survive.** Killing them by usage would need every mutant's runs counted,
   and mutation runs already take a minute on small files; left until it can be made cheap.
 
+## M72 (v0.73)
+
+- **Bytes grow by `+`, not by methods.** `b + s` and `x.to_byte()` reuse the append in place text
+  already has, so bytes keep value semantics, E0310 stays, and nothing new reads as mutation. A
+  `bytes` with a `push` would have been a second way to do one thing.
+- **Variants share slots only of one type.** A slot holds the same type whichever variant is in
+  it, so releasing, retaining and comparing by layout stay as they were (equality reads every
+  variant's fields: the slots of the others hold zeros or values of the same types). Overlapping
+  an `i64` with a pointer would have needed the tag at every release.
+- **`filled` and `range` run directly, counting what their loops count.** Usage, step limits and
+  coverage come out the same, so no approved usage changes; a run that keeps lines, a trace or
+  values runs the statements, and a unit test holds the two ways equal. Cheaper steps for them
+  would have moved every program's approved usage.
+- **The later read is found by line, not by expression.** The IR keeps lines, not spans, for
+  statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
+  as that.
+
 ## M71 (v0.72)
 
 - **A `match` of four or more variants is a jump table.** Cranelift's `br_table`, written as a C

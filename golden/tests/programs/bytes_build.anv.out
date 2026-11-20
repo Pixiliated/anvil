@@ -1,0 +1,7 @@
+exit: 101
+panic: to_byte of 256, which is not a byte (0..=255), at tests/programs/bytes_build.anv:30:19
+---
+built 22890 bytes
+01ffc3bc3a32353530303000
+12 13 true
+raw: È
