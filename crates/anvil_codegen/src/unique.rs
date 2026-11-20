@@ -303,6 +303,48 @@ pub(crate) fn surely_written(program: &Program, types: &[Ty], body: &[Stmt]) -> 
     out
 }
 
+/// The arrays a round of a loop writes when a test the loop never changes holds, as round sixteen's
+/// machine counted with `if counting { counts[at] = counts[at] + 1; }` at the start of each round:
+/// each such test with what it writes. Checked before the loop when its test holds, an array's
+/// copy is one the first round would have made, and the loop's writes need no check of their own.
+pub(crate) fn written_when<'e>(
+    program: &Program,
+    types: &[Ty],
+    body: &'e [Stmt],
+    touched: &HashSet<LocalId>,
+) -> Vec<(&'e Expr, Vec<(Key, Ty)>)> {
+    let mut out = Vec::new();
+    for s in body {
+        if let Stmt::If(c, then, _) = s {
+            if steady(c, touched) {
+                let keys = surely_written(program, types, then);
+                if !keys.is_empty() {
+                    out.push((c, keys));
+                }
+            }
+        }
+        if might_leave(s) {
+            break;
+        }
+    }
+    out
+}
+
+/// Whether `e` can be worked out before a loop and give what it gives in every round: it reads
+/// only locals the loop leaves alone, and can neither panic nor do anything else.
+fn steady(e: &Expr, touched: &HashSet<LocalId>) -> bool {
+    let ok = match &e.kind {
+        ExprKind::Local(l) => !touched.contains(l),
+        ExprKind::Field(..) => root(e).is_some_and(|l| !touched.contains(&l)),
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+        ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Not(_) | ExprKind::BitNot(_) => true,
+        ExprKind::FNeg(_) | ExprKind::FArith(..) => true,
+        ExprKind::Cmp(_, l, _) => matches!(l.ty, Ty::I64 | Ty::F64(_) | Ty::Bool),
+        _ => false,
+    };
+    ok && children(e).into_iter().all(|c| steady(c, touched))
+}
+
 /// Whether evaluating `e` again straight away gives the same value and does nothing else.
 pub(crate) fn repeats(e: &Expr) -> bool {
     let plain = match &e.kind {

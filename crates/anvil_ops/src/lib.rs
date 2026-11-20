@@ -212,7 +212,11 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "verify",
         positionals: &[],
-        options: &[STEPS, NATIVE],
+        options: &[
+            STEPS,
+            NATIVE,
+            ("approve-usage", "", "approve the usage changes it measures, as `usage approve` would, listing each"),
+        ],
         summary: "check, test and golden-check every project file; store the findings in the record",
     },
     Command {

@@ -288,6 +288,10 @@ pub struct Checker<'a> {
     enum_inst: HashMap<EnumId, (usize, Vec<Ty>)>,
     /// The type arguments of each Option/Result instantiation.
     builtin_args: HashMap<EnumId, Vec<Ty>>,
+    /// The part types of each tuple, a struct whose fields are named `0`, `1`, ...; and the tuple
+    /// of each list of part types.
+    tuple_args: HashMap<StructId, Vec<Ty>>,
+    tuples: HashMap<String, StructId>,
     /// What each type parameter name means right now (a concrete type in an instance,
     /// `Ty::Param` in a generic body), and the constraints of those being checked abstractly.
     type_params: HashMap<String, Ty>,
@@ -444,6 +448,8 @@ pub fn analyze_modules<'a>(modules: &[Module<'a>], order: &[usize], keep_lines: 
         struct_inst: HashMap::new(),
         enum_inst: HashMap::new(),
         builtin_args: HashMap::new(),
+        tuple_args: HashMap::new(),
+        tuples: HashMap::new(),
         type_params: HashMap::new(),
         param_constraints: HashMap::new(),
         abstract_body: false,
@@ -1174,6 +1180,10 @@ impl<'a> Checker<'a> {
                 return if e == Ty::Error { Ty::Error } else { Ty::Array(Box::new(e)) };
             }
             TypeKind::Named { name, unit, args } => (name, unit, args),
+            TypeKind::Tuple(parts) => {
+                let tys: Vec<Ty> = parts.iter().map(|p| self.resolve_type(p)).collect();
+                return if tys.contains(&Ty::Error) { Ty::Error } else { self.tuple_of(tys) };
+            }
             TypeKind::Fn { params, ret, uses, noalloc } => {
                 let params: Vec<Ty> = params.iter().map(|p| self.resolve_type(p)).collect();
                 let ret = ret.as_ref().map(|r| self.resolve_type(r)).unwrap_or(Ty::Void);
@@ -1287,6 +1297,33 @@ impl<'a> Checker<'a> {
                 .note("keys are kept in order; key by an i64 id, a str name or the bytes themselves", None),
         );
         false
+    }
+
+    /// The tuple of `parts` (two or more), made on first use: a struct named as the type is
+    /// written, `(i64, str)`, whose fields are `0`, `1`, ... in order. Backends see a struct, so a
+    /// tuple is passed and returned in registers, as a struct is.
+    pub(super) fn tuple_of(&mut self, parts: Vec<Ty>) -> Ty {
+        let key = format!("{parts:?}");
+        if let Some(id) = self.tuples.get(&key) {
+            return Ty::Struct(*id);
+        }
+        let shown: Vec<String> = parts.iter().map(|t| self.show(t)).collect();
+        let id = self.structs.len();
+        let fields = parts.iter().enumerate().map(|(k, t)| (k.to_string(), t.clone())).collect();
+        self.structs.push(StructDef { name: format!("({})", shown.join(", ")), fields });
+        // Owned by no module: anyone may name it and read its parts.
+        self.struct_owner.push((usize::MAX, true));
+        self.tuple_args.insert(id, parts);
+        self.tuples.insert(key, id);
+        Ty::Struct(id)
+    }
+
+    /// The part types of `t` when it is a tuple.
+    pub(super) fn tuple_parts(&self, t: &Ty) -> Option<&Vec<Ty>> {
+        match t {
+            Ty::Struct(id) => self.tuple_args.get(id),
+            _ => None,
+        }
     }
 
     fn builtin_enum(&mut self, key: String, name: String, variants: Vec<VariantDef>, args: Vec<Ty>) -> Ty {
@@ -1791,6 +1828,101 @@ impl<'a> Checker<'a> {
             self.branches.push(Branch { module: self.module, at, owner, kind });
             self.branches.len() - 1
         }))
+    }
+
+    /// `let (a, b): (A, B) = e;`: `e` held in a hidden local, then each name takes its part, in
+    /// order. The statements before the last go in `b.before`.
+    fn let_parts(
+        &mut self,
+        b: &mut Body,
+        mutable: bool,
+        kw_span: Span,
+        names: &[ast::Ident],
+        ty: &ast::TypeExpr,
+        init: &ast::Expr,
+    ) -> Option<Stmt> {
+        let t = self.resolve_type(ty);
+        let e = self.value(b, init, &t);
+        let parts = match self.tuple_parts(&t) {
+            Some(p) if p.len() == names.len() => p.clone(),
+            _ if t == Ty::Error => {
+                for n in names {
+                    self.failed_imports.insert(n.name.clone());
+                }
+                return None;
+            }
+            _ => {
+                let shown = self.show(&t);
+                let pattern = names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ");
+                let has = match self.tuple_parts(&t) {
+                    Some(p) => format!("{shown} has {}", p.len()),
+                    None => format!("{shown} is not a tuple"),
+                };
+                self.err(
+                    Diagnostic::new("E0300", ty.span, format!("`({pattern})` takes {} parts, but {has}", names.len()))
+                        .note("each name in `let (a, b): (A, B) = ...` takes one part, in order", None),
+                );
+                for n in names {
+                    self.failed_imports.insert(n.name.clone());
+                }
+                return None;
+            }
+        };
+        let held = self.hidden(b, t.clone());
+        let mut out = vec![Stmt::Let(held, e)];
+        for (k, (name, pt)) in names.iter().zip(parts).enumerate() {
+            // `_` takes no part: what it would hold goes with the hidden local.
+            if name.name == "_" {
+                continue;
+            }
+            let meta = LocalMeta {
+                span: name.span,
+                // `var` covers every name, so it is not offered to change for one of them.
+                kw_span: (names.len() == 1).then_some(kw_span),
+                mutable,
+                is_param: false,
+                is_loop_var: false,
+                used: false,
+                assigned: false,
+                rename_fix: None,
+            };
+            let id = self.declare_local(b, name, pt.clone(), meta);
+            let take = Expr { kind: ExprKind::Take { local: held, path: vec![Step::Field(k)] }, ty: pt };
+            out.push(Stmt::Let(id, take));
+        }
+        let last = out.pop();
+        b.before.extend(out);
+        last
+    }
+
+    /// `(a, b) = e;`: `e` held in a hidden local, then each place, left to right, takes its part.
+    fn assign_parts(&mut self, b: &mut Body, s: &ast::Stmt, places: &[ast::Expr], value: &ast::Expr) -> Option<Stmt> {
+        let mut found = Vec::new();
+        for p in places {
+            found.push(self.place(b, p));
+        }
+        let Some(found) = found.into_iter().collect::<Option<Vec<_>>>() else {
+            self.expr(b, value);
+            return None;
+        };
+        let t = self.tuple_of(found.iter().map(|(_, _, ty)| ty.clone()).collect());
+        let v = self.value(b, value, &t);
+        if v.ty == Ty::Error {
+            return None;
+        }
+        let held = self.hidden(b, t);
+        let site = self.site(s.span);
+        let mut out = vec![Stmt::Let(held, v)];
+        for (k, ((local, path, ty), target)) in found.into_iter().zip(places).enumerate() {
+            if path.iter().any(|s| matches!(s, Step::Index { .. })) {
+                self.note_alloc(b, target.span, "assigning to an array element");
+            }
+            let take = Expr { kind: ExprKind::Take { local: held, path: vec![Step::Field(k)] }, ty };
+            out.push(Stmt::Assign(local, path, take, site.clone()));
+        }
+        let last = out.pop();
+        b.before.extend(out);
+        last
     }
 
     /// `let x: T = e else why { ... };`: the arm of the value binds `x`, the other leaves.
@@ -2815,8 +2947,14 @@ impl<'a> Checker<'a> {
                 let id = self.declare_local(b, name, t, meta);
                 Stmt::Let(id, e)
             }
+            StmtKind::LetParts { mutable, kw_span, names, ty, init } => {
+                return self.let_parts(b, *mutable, *kw_span, names, ty, init)
+            }
             StmtKind::Assign { target, value, otherwise: Some(other) } => {
                 return self.assign_else(b, s, target, value, other);
+            }
+            StmtKind::Assign { target: ast::Expr { kind: AK::Tuple(places), .. }, value, otherwise: None } => {
+                return self.assign_parts(b, s, places, value);
             }
             StmtKind::Assign { target, value, otherwise: None } => {
                 let (local, path, ty) = self.place(b, target)?;
@@ -3537,8 +3675,9 @@ impl<'a> Checker<'a> {
         }
         let names: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
         let sname = self.structs[sid].name.clone();
-        let mut d = Diagnostic::new("E0306", field.span, format!("struct `{sname}` has no field `{}`", field.name))
-            .note(format!("fields: {}", names.join(", ")), None);
+        let (what, list) = if self.structs[sid].is_tuple() { ("tuple", "part") } else { ("struct", "field") };
+        let mut d = Diagnostic::new("E0306", field.span, format!("{what} `{sname}` has no {list} `{}`", field.name))
+            .note(format!("{list}s: {}", names.join(", ")), None);
         if let Some(s) = closest(&field.name, names.iter()) {
             d = d.fix1(FixKind::ChangesMeaning, format!("did you mean `{s}`?"), field.span, s);
         }
@@ -3912,6 +4051,24 @@ impl<'a> Checker<'a> {
                 self.note_alloc(b, e.span, "a map literal");
                 (ExprKind::MapLit { entries: vals, duplicate }, Ty::Map(Box::new(k), Box::new(v)))
             }
+            AK::Tuple(parts) => {
+                let hints: Option<Vec<Ty>> =
+                    hint.and_then(|h| self.tuple_parts(h)).filter(|p| p.len() == parts.len()).cloned();
+                let vals: Vec<Expr> = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(k, x)| match &hints {
+                        Some(h) => self.expect(b, x, &h[k]),
+                        None => self.expr(b, x),
+                    })
+                    .collect();
+                if vals.iter().any(|v| v.ty == Ty::Error) {
+                    return Self::err_expr();
+                }
+                let ty = self.tuple_of(vals.iter().map(|v| v.ty.clone()).collect());
+                let Ty::Struct(id) = ty else { unreachable!("a tuple is a struct") };
+                (ExprKind::StructLit(id, vals), ty)
+            }
             AK::Array(elems) if hint == Some(&Ty::Error) => {
                 for x in elems {
                     self.expr(b, x);
@@ -4198,6 +4355,20 @@ impl<'a> Checker<'a> {
                 // Structural: equal when every part is (floats as IEEE values).
                 if compound(&lt) && lt == rt && matches!(op, BinOp::Eq | BinOp::Ne) {
                     return Expr { kind: ExprKind::Cmp(cmp_op(op), bx(x), bx(y)), ty: Ty::Bool };
+                }
+                // Tuples: part by part, the first pair that differs deciding.
+                if lt == rt && op.is_comparison() && self.tuple_parts(&lt).is_some() {
+                    if self.satisfies(&lt, Constraint::Ordered) {
+                        return Expr { kind: ExprKind::Cmp(cmp_op(op), bx(x), bx(y)), ty: Ty::Bool };
+                    }
+                    let shown = self.show(&lt);
+                    self.err(
+                        Diagnostic::new("E0302", e.span, format!("`{}` is not defined for {shown}", op.text())).note(
+                            "a tuple is ordered when every part is: i64, f64, str, bytes, or a tuple of them",
+                            None,
+                        ),
+                    );
+                    return Self::err_expr();
                 }
                 if let (Ty::Param(_), true, true) = (&lt, lt == rt, op.is_comparison()) {
                     if self.satisfies(&lt, Constraint::Ordered) {

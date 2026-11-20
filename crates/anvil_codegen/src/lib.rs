@@ -915,6 +915,9 @@ struct Gen<'a, 'b> {
     /// where each loop being emitted starts: a write deeper than its loop is in a branch of it.
     in_if: u32,
     loop_ifs: Vec<u32>,
+    /// Tests of `if`s in the loops being generated whose arrays were given one owner before the
+    /// loop when the test held (`unique::written_when`): inside such an `if`, they need no check.
+    owned_when: Vec<(*const Expr, Vec<unique::Key>)>,
     exit: Block,
     local_types: Vec<Ty>,
     /// Flags for loads and stores of runtime objects: aligned and never trapping.
@@ -985,6 +988,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             loops: Vec::new(),
             in_if: 0,
             loop_ifs: Vec::new(),
+            owned_when: Vec::new(),
             exit,
             local_types,
             trusted,
@@ -1616,6 +1620,63 @@ impl<'a, 'b> Gen<'a, 'b> {
         keys
     }
 
+    /// The arrays loop `s` writes under a test it never changes, with that test (see
+    /// `unique::written_when`), less those it already gives one owner.
+    fn owned_when_loop<'e>(
+        &self,
+        s: &Stmt,
+        body: &'e [Stmt],
+        sure: &[(unique::Key, Ty)],
+    ) -> Vec<(&'e Expr, Vec<(unique::Key, Ty)>)> {
+        let changes = unique::changes(self.program, s);
+        let mut found = unique::written_when(self.program, &self.local_types, body, &changes.touched);
+        for (_, keys) in found.iter_mut() {
+            keys.retain(|(key, _)| {
+                !changes.touched.contains(&key.0)
+                    && !self.known.unique.contains(key)
+                    && !sure.iter().any(|(k, _)| k == key)
+            });
+        }
+        found.retain(|(_, keys)| !keys.is_empty());
+        found
+    }
+
+    /// For each test, gives its arrays one owner when the loop is going to run (`runs`) and the test
+    /// holds; the loop's `if` of that test then knows it (`owned_when`), until `done_when`.
+    fn own_when_before_loop(&mut self, when: &[(&Expr, Vec<(unique::Key, Ty)>)], runs: Value) {
+        let (first, go) = (self.b.create_block(), self.b.create_block());
+        self.b.ins().brif(runs, first, &[], go, &[]);
+        self.b.switch_to_block(first);
+        self.b.seal_block(first);
+        let known = self.known.clone();
+        for (c, keys) in when {
+            let holds = self.expr(c)[0];
+            self.known = known.clone();
+            let (yes, next) = (self.b.create_block(), self.b.create_block());
+            self.b.ins().brif(holds, yes, &[], next, &[]);
+            self.b.switch_to_block(yes);
+            self.b.seal_block(yes);
+            for ((l, start), ty) in keys {
+                self.own(&Loc::Vars(*l, *start, ty.clone()));
+            }
+            self.b.ins().jump(next, &[]);
+            self.b.switch_to_block(next);
+            self.b.seal_block(next);
+        }
+        self.known = known;
+        self.b.ins().jump(go, &[]);
+        self.b.switch_to_block(go);
+        self.b.seal_block(go);
+        for (c, keys) in when {
+            self.owned_when.push((*c as *const Expr, keys.iter().map(|(k, _)| *k).collect()));
+        }
+    }
+
+    fn done_when(&mut self, when: &[(&Expr, Vec<(unique::Key, Ty)>)]) {
+        let n = self.owned_when.len() - when.len();
+        self.owned_when.truncate(n);
+    }
+
     /// Gives `keys` one owner if the loop is going to run, which `runs` says; the loop knows it.
     fn own_before_loop(&mut self, keys: Vec<(unique::Key, Ty)>, runs: Value) {
         let (first, go) = (self.b.create_block(), self.b.create_block());
@@ -1709,6 +1770,14 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.b.switch_to_block(then_b);
                 self.b.seal_block(then_b);
                 self.learn(c);
+                // A test whose arrays were given one owner before the loop: here it holds.
+                let owned: Vec<unique::Key> = self
+                    .owned_when
+                    .iter()
+                    .filter(|(at, _)| std::ptr::eq(*at, c))
+                    .flat_map(|(_, keys)| keys.iter().copied())
+                    .collect();
+                self.known.unique.extend(owned);
                 self.block(t);
                 self.b.ins().jump(merge, &[]);
                 let after_then = std::mem::replace(&mut self.known, known);
@@ -1729,11 +1798,17 @@ impl<'a, 'b> Gen<'a, 'b> {
                 // What the loop's body or condition learns need not hold when they have not run.
                 let known = self.known.clone();
                 let keys = if unique::repeats(c) { self.owned_by_loop(s, body) } else { Vec::new() };
-                if !keys.is_empty() {
+                let when = if unique::repeats(c) { self.owned_when_loop(s, body, &keys) } else { Vec::new() };
+                if !keys.is_empty() || !when.is_empty() {
                     let runs = self.expr(c)[0];
                     // What that evaluation learned is about this moment, not each round's.
                     self.known = known.clone();
-                    self.own_before_loop(keys, runs);
+                    if !when.is_empty() {
+                        self.own_when_before_loop(&when, runs);
+                    }
+                    if !keys.is_empty() {
+                        self.own_before_loop(keys, runs);
+                    }
                 }
                 let plan = if self.be.c.is_some() {
                     unique::counted_while(self.program, &self.local_types, c, body).filter(|p| !p.accesses.is_empty())
@@ -1744,6 +1819,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                     Some(p) => self.counted_while_or_checked(c, body, &p),
                     None => self.while_loop(c, body),
                 }
+                self.done_when(&when);
                 self.known = known;
             }
             Stmt::For(l, start, end, body) => {
@@ -1753,9 +1829,15 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.b.def_var(limit, e0);
                 let known = self.known.clone();
                 let keys = self.owned_by_loop(s, body);
-                if !keys.is_empty() {
+                let when = self.owned_when_loop(s, body, &keys);
+                if !keys.is_empty() || !when.is_empty() {
                     let runs = self.b.ins().icmp(IntCC::SignedLessThan, s0, e0);
-                    self.own_before_loop(keys, runs);
+                    if !when.is_empty() {
+                        self.own_when_before_loop(&when, runs);
+                    }
+                    if !keys.is_empty() {
+                        self.own_before_loop(keys, runs);
+                    }
                 }
                 self.counter_facts(s);
                 let plan = if self.be.c.is_some() {
@@ -1770,6 +1852,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 } else {
                     self.cleared_or_checked(*l, s0, e0, limit, body, &plan);
                 }
+                self.done_when(&when);
                 self.known = known;
             }
             Stmt::ForEach { var, held, iter, body } => {
@@ -1786,9 +1869,15 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let var = *var;
                 let known = self.known.clone();
                 let keys = self.owned_by_loop(s, body);
-                if !keys.is_empty() {
+                let when = self.owned_when_loop(s, body, &keys);
+                if !keys.is_empty() || !when.is_empty() {
                     let runs = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, len, 0);
-                    self.own_before_loop(keys, runs);
+                    if !when.is_empty() {
+                        self.own_when_before_loop(&when, runs);
+                    }
+                    if !keys.is_empty() {
+                        self.own_before_loop(keys, runs);
+                    }
                 }
                 self.counted_loop(zero, limit, body, |g, i| {
                     // The snapshot in `held` is never written, so i < len is still in bounds.
@@ -1824,6 +1913,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                     }
                     g.store_local(var, 0, &vals);
                 });
+                self.done_when(&when);
                 self.known = known;
             }
             Stmt::Match { held, scrutinee, arms } => {
@@ -2972,6 +3062,16 @@ impl<'a, 'b> Gen<'a, 'b> {
                     FOp::Div => self.b.ins().fdiv(a, c),
                 }]
             }
+            // A tuple's order: the first pair of parts that differs decides.
+            ExprKind::Cmp(op, l, r) if matches!(l.ty, Ty::Struct(_)) && !matches!(op, CmpOp::Eq | CmpOp::Ne) => {
+                let a = self.expr(l);
+                let c = self.expr(r);
+                let v = self.tuple_order(*op, &l.ty, &a, &c);
+                let lay = self.layout(&l.ty);
+                self.release(&lay, &a);
+                self.release(&lay, &c);
+                vec![v]
+            }
             ExprKind::Cmp(op, l, r) if matches!(l.ty, Ty::Array(_) | Ty::Struct(_) | Ty::Enum(_) | Ty::Map(..)) => {
                 let a = self.expr(l);
                 let c = self.expr(r);
@@ -3142,6 +3242,53 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             Ty::Void | Ty::Fn(_) | Ty::Param(_) | Ty::Error => unreachable!("== on {ty:?}"),
         }
+    }
+
+    /// `a op c` (`<`, `<=`, `>` or `>=`) on two tuples, flattened to their numbers and text: each
+    /// pair in turn is tested for a difference (`!=`, so a NaN differs from itself), and the first
+    /// that differs decides; when none does, the tuples are equal.
+    fn tuple_order(&mut self, op: CmpOp, ty: &Ty, a: &[Value], c: &[Value]) -> Value {
+        fn leaves(program: &Program, ty: &Ty, out: &mut Vec<Ty>) {
+            match ty {
+                Ty::Struct(sid) => program.structs[*sid].fields.iter().for_each(|(_, t)| leaves(program, t, out)),
+                t => out.push(t.clone()),
+            }
+        }
+        let mut parts = Vec::new();
+        leaves(self.program, ty, &mut parts);
+        let done = self.b.create_block();
+        let out = self.b.append_block_param(done, types::I8);
+        for (k, t) in parts.iter().enumerate() {
+            let (x, y) = (a[k], c[k]);
+            let (decide, next) = (self.b.create_block(), self.b.create_block());
+            let (differ, order) = match t {
+                Ty::Str | Ty::Bytes => {
+                    let order = self.call_rt("anvil_str_cmp", &[x, y]).unwrap();
+                    (self.b.ins().icmp_imm_s(IntCC::NotEqual, order, 0), Some(order))
+                }
+                Ty::F64(_) => (self.b.ins().fcmp(FloatCC::NotEqual, x, y), None),
+                _ => (self.b.ins().icmp(IntCC::NotEqual, x, y), None),
+            };
+            self.b.ins().brif(differ, decide, &[], next, &[]);
+            self.b.switch_to_block(decide);
+            self.b.seal_block(decide);
+            let v = match order {
+                // The order is already known: its sign is the answer.
+                Some(order) => {
+                    let zero = self.b.ins().iconst(I, 0);
+                    self.scalar_cmp(op, &Ty::I64, order, zero)
+                }
+                None => self.scalar_cmp(op, t, x, y),
+            };
+            self.b.ins().jump(done, &args(&[v]));
+            self.b.switch_to_block(next);
+            self.b.seal_block(next);
+        }
+        let equal = self.b.ins().iconst(types::I8, matches!(op, CmpOp::Le | CmpOp::Ge) as i64);
+        self.b.ins().jump(done, &args(&[equal]));
+        self.b.switch_to_block(done);
+        self.b.seal_block(done);
+        out
     }
 
     /// ANDs into `acc` the equality of consecutive `parts` of two flattened values, from `start`.

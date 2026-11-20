@@ -672,6 +672,10 @@ impl Printer<'_> {
                 let kw = if *mutable { "var" } else { "let" };
                 format!("{kw} {}: {} = {};", name.name, self.ty(ty), self.expr(init))
             }
+            StmtKind::LetParts { mutable, names, ty, init, .. } => {
+                let kw = if *mutable { "var" } else { "let" };
+                format!("{kw} ({}): {} = {};", parts_of(names), self.ty(ty), self.expr(init))
+            }
             StmtKind::Assign { target, value, otherwise: None } => {
                 format!("{} = {};", self.expr(target), self.expr(value))
             }
@@ -692,6 +696,10 @@ impl Printer<'_> {
             StmtKind::Let { mutable, name, ty, init, .. } => {
                 let kw = if *mutable { "var" } else { "let" };
                 (format!("{kw} {}: {} = ", name.name, self.ty(ty)), init)
+            }
+            StmtKind::LetParts { mutable, names, ty, init, .. } => {
+                let kw = if *mutable { "var" } else { "let" };
+                (format!("{kw} ({}): {} = ", parts_of(names), self.ty(ty)), init)
             }
             StmtKind::Assign { target, value, otherwise: None } => (format!("{} = ", self.expr(target)), value),
             StmtKind::Return(Some(e)) => ("return ".to_string(), e),
@@ -719,6 +727,7 @@ impl Printer<'_> {
             ExprKind::Array(items) if items.len() > 1 => {
                 ("[".to_string(), items.iter().map(|i| self.expr(i)).collect(), "]".to_string())
             }
+            ExprKind::Tuple(parts) => ("(".to_string(), parts.iter().map(|i| self.expr(i)).collect(), ")".to_string()),
             ExprKind::Call { callee, args } if args.len() > 1 => {
                 (format!("{}(", callee.name), self.arg_list(args), ")".to_string())
             }
@@ -869,6 +878,10 @@ impl Printer<'_> {
                 format!("[{}]", items.join(", "))
             }
             ExprKind::Try(inner) => format!("{}?", self.expr(inner)),
+            ExprKind::Tuple(parts) => {
+                let ps: Vec<String> = parts.iter().map(|p| self.expr(p)).collect();
+                format!("({})", ps.join(", "))
+            }
             ExprKind::StructLit { name, fields } if fields.is_empty() => format!("{} {{}}", name.name),
             ExprKind::StructLit { name, fields } => {
                 let fs: Vec<String> = fields.iter().map(|(f, v)| format!("{}: {}", f.name, self.expr(v))).collect();
@@ -952,6 +965,10 @@ impl Printer<'_> {
                 s
             }
             TypeKind::Array(inner) => format!("[{}]", self.ty(inner)),
+            TypeKind::Tuple(parts) => {
+                let ps: Vec<String> = parts.iter().map(|p| self.ty(p)).collect();
+                format!("({})", ps.join(", "))
+            }
             TypeKind::Named { name, args, .. } if !args.is_empty() => {
                 let a: Vec<String> = args.iter().map(|a| self.ty(a)).collect();
                 format!("{}[{}]", name.name, a.join(", "))
@@ -1084,4 +1101,9 @@ impl Entry for VariantDecl {
     fn span(&self) -> Span {
         self.span
     }
+}
+
+/// The names a `let (a, b)` binds, as written between its parentheses.
+fn parts_of(names: &[Ident]) -> String {
+    names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ")
 }

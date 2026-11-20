@@ -26,7 +26,7 @@ pub(super) enum Constraint {
 }
 
 pub(super) const CONSTRAINTS: &[(&str, Constraint, &str)] = &[
-    ("ordered", Constraint::Ordered, "i64, f64, str and bytes, so <, <=, > and >= work"),
+    ("ordered", Constraint::Ordered, "i64, f64, str, bytes and tuples of them, so <, <=, > and >= work"),
     ("text", Constraint::Text, "i64, f64, bool and str, so print and interpolation work"),
     ("key", Constraint::Key, "i64, str and bytes, so it can be a map key"),
 ];
@@ -264,7 +264,10 @@ impl<'a> Checker<'a> {
             Ty::Array(e) => self.mentions(e, name),
             Ty::Fn(f) => f.params.iter().any(|p| self.mentions(p, name)) || self.mentions(&f.ret, name),
             Ty::Map(k, v) => self.mentions(k, name) || self.mentions(v, name),
-            Ty::Struct(id) => self.struct_inst.get(id).is_some_and(|(_, a)| a.iter().any(|t| self.mentions(t, name))),
+            Ty::Struct(id) => match (self.struct_inst.get(id), self.tuple_args.get(id)) {
+                (Some((_, a)), _) | (_, Some(a)) => a.iter().any(|t| self.mentions(t, name)),
+                _ => false,
+            },
             Ty::Enum(id) => match (self.enum_inst.get(id), self.builtin_args.get(id)) {
                 (Some((_, a)), _) | (_, Some(a)) => a.iter().any(|t| self.mentions(t, name)),
                 _ => false,
@@ -487,7 +490,13 @@ impl<'a> Checker<'a> {
                     let args: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();
                     self.instantiate_type(g, args)
                 }
-                None => t.clone(),
+                None => match self.tuple_args.get(id).cloned() {
+                    Some(parts) => {
+                        let parts: Vec<Ty> = parts.iter().map(|a| self.subst(a, map)).collect();
+                        self.tuple_of(parts)
+                    }
+                    None => t.clone(),
+                },
             },
             Ty::Enum(id) => {
                 if let Some((g, args)) = self.enum_inst.get(id).cloned() {
@@ -538,6 +547,13 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+                if let (Some(pparts), Some(aparts)) = (self.tuple_args.get(p), self.tuple_args.get(a)) {
+                    if pparts.len() == aparts.len() {
+                        for (x, y) in pparts.iter().zip(aparts) {
+                            self.unify(x, y, binds);
+                        }
+                    }
+                }
             }
             (Ty::Enum(p), Ty::Enum(a)) => {
                 let pa = self
@@ -575,6 +591,10 @@ impl<'a> Checker<'a> {
             (Ty::Bool, Constraint::Text) => true,
             (Ty::Bytes, Constraint::Key | Constraint::Ordered) => true,
             (Ty::Error, _) => true,
+            // A tuple is ordered part by part, the first that differs deciding.
+            (Ty::Struct(id), Constraint::Ordered) => {
+                self.tuple_args.get(id).is_some_and(|parts| parts.iter().all(|p| self.satisfies(p, c)))
+            }
             _ => false,
         }
     }
@@ -738,9 +758,10 @@ impl<'a> Checker<'a> {
             Ty::Array(e) => self.mentions_param_pattern(e),
             Ty::Fn(f) => f.params.iter().any(|p| self.mentions_param_pattern(p)) || self.mentions_param_pattern(&f.ret),
             Ty::Map(k, v) => self.mentions_param_pattern(k) || self.mentions_param_pattern(v),
-            Ty::Struct(id) => {
-                self.struct_inst.get(id).is_some_and(|(_, a)| a.iter().any(|t| self.mentions_param_pattern(t)))
-            }
+            Ty::Struct(id) => match (self.struct_inst.get(id), self.tuple_args.get(id)) {
+                (Some((_, a)), _) | (_, Some(a)) => a.iter().any(|t| self.mentions_param_pattern(t)),
+                _ => false,
+            },
             Ty::Enum(id) => match (self.enum_inst.get(id), self.builtin_args.get(id)) {
                 (Some((_, a)), _) | (_, Some(a)) => a.iter().any(|t| self.mentions_param_pattern(t)),
                 _ => false,

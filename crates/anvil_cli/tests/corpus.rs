@@ -132,6 +132,7 @@ fn release_builds_are_deterministic_and_do_what_native_builds_do() {
         "tests/programs/count_ones.anv",
         "tests/programs/enum_slots.anv",
         "tests/programs/bytes_build.anv",
+        "tests/programs/tuples.anv",
     ] {
         for name in ["a", "b"] {
             let out = anvil(&["build", program, "--release", "-o", exe(name).to_str().unwrap()]);
@@ -2952,7 +2953,10 @@ fn usage_is_approved_and_growth_is_found() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].starts_with(&format!("usage test \"twice\": {steps} -> ")), "{found:?}");
     assert!(found[0].contains(" steps (+"), "{found:?}");
-    assert!(found[0].ends_with("if that is meant, `anvil usage approve src/maths.anv`"), "{found:?}");
+    assert!(
+        found[0].ends_with("if that is meant, `anvil usage approve src/maths.anv` (or `anvil verify --approve-usage`)"),
+        "{found:?}"
+    );
     assert_eq!(p.anvil(&["usage"]).status.code(), Some(1));
     assert_eq!(p.json(&["usage", "approve", "src/maths.anv"])["approved"][0]["approved"], "changed");
 
@@ -5381,4 +5385,89 @@ fn what_round_sixteen_found() {
     let dot = file["contracts"].as_array().unwrap().iter().find(|c| c["function"] == "dot").unwrap().clone();
     assert_eq!(dot["status"], "held", "{file}");
     assert!(dot["checked"].as_u64().unwrap() >= 50, "{file}");
+}
+
+#[test]
+fn what_round_sixteen_asked_for() {
+    let p = hello_project("round_sixteen_asked");
+    // Tuples: their mistakes are said as tuples, and they lay out as written.
+    p.write(
+        "src/parts.anv",
+        "fn pair() -> (i64, bool) {\n    return (1, true);\n}\n\nfn main() uses io {\n    let (a, b, c): (i64, bool) = pair();\n    let q: (i64, bool) = pair();\n    print(\"{q.2}\");\n    let o: bool = (1, true) < (2, false);\n    var (x, y): (i64, bool) = pair();\n    x = 3;\n    print(\"{x} {y} {o}\");\n}\n",
+    );
+    assert!(p.anvil(&["fmt", "--check", "src/parts.anv"]).status.success());
+    let v = p.json(&["check", "src/parts.anv"]);
+    let diags = v["diagnostics"].as_array().unwrap();
+    let said = |code: &str| -> Vec<String> {
+        diags.iter().filter(|d| d["code"] == code).map(|d| d["message"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(said("E0300"), ["`(a, b, c)` takes 3 parts, but (i64, bool) has 2"], "{v}");
+    assert_eq!(said("E0306"), ["tuple `(i64, bool)` has no part `2`"], "{v}");
+    assert_eq!(said("E0302"), ["`<` is not defined for (i64, bool)"], "{v}");
+    // `var` covers every name, so changing it to `let` is not offered for one of them.
+    let unchanged = diags.iter().find(|d| d["code"] == "E0341").unwrap();
+    assert!(unchanged["message"].as_str().unwrap().starts_with("`y` is declared var"), "{v}");
+    assert!(unchanged["fixes"].as_array().is_none_or(|f| f.is_empty()), "{v}");
+    std::fs::remove_file(p.0.join("src/parts.anv")).unwrap();
+    // A failing test shows a tuple as it is written, and where two differ by part.
+    p.write(
+        "src/shown.anv",
+        "fn pair() -> (i64, str) {\n    return (1, \"a\");\n}\n\ntest \"shown\" {\n    assert(pair() == (2, \"b\"));\n}\n",
+    );
+    let out = String::from_utf8_lossy(&p.anvil(&["test", "src/shown.anv"]).stdout).to_string();
+    assert!(out.contains("left:  (1, \"a\")") && out.contains("first difference at part 0: 1 and 2"), "{out}");
+    std::fs::remove_file(p.0.join("src/shown.anv")).unwrap();
+    // A heap from std, ordered by a tuple's parts; the tuples program on all three backends.
+    assert!(String::from_utf8_lossy(&anvil(&["std"]).stdout).contains("std.heap"));
+    let g = anvil(&["golden", "check", "tests/programs/tuples.anv", "--release"]);
+    assert!(g.status.success(), "{}", String::from_utf8_lossy(&g.stdout));
+    // A loop that writes an array only when a test it never changes holds checks its owner once,
+    // before the loop, and only when the test holds: a copy only where the first round makes one.
+    let bytes = |keep: &str, first: &str| {
+        let kw = if first.is_empty() { "let" } else { "var" };
+        heap_of(&p, &format!("fn main() uses io {{\n    var xs: [i64] = [];\n    for i in 0..100000 {{\n        xs.push(i);\n    }}\n    var ys: [i64] = xs;\n    {kw} keep: bool = {keep};\n    var odd: i64 = 0;\n    for i in 0..1000 {{\n{first}        if keep {{\n            ys[i] = 1;\n        }}\n        odd = odd + i % 2;\n    }}\n    print(\"{{xs[0]}} {{ys[0]}} {{odd}} {{keep}}\");\n}}\n")).0
+    };
+    let kept = bytes("xs[1] == 1", "");
+    let not_kept = bytes("xs[1] == 2", "");
+    assert!(not_kept + 700_000 <= kept && kept <= not_kept + 1_000_000, "{not_kept} then {kept}");
+    // A test the loop changes is not worked out ahead: here it holds before the loop, never in it.
+    let changed = bytes("xs[1] == 1", "        keep = false;\n");
+    assert!(changed < not_kept + 1000, "a test the loop changes made a copy: {not_kept} then {changed}");
+    // So the loop's write is not among those `hot` says are checked on every round; it is when the
+    // loop changes the test.
+    let unproved = |first: &str| {
+        let kw = if first.is_empty() { "let" } else { "var" };
+        p.write("src/hello.anv", &format!("fn main() uses io {{\n    let xs: [i64] = [0, 0, 0];\n    var ys: [i64] = xs;\n    {kw} keep: bool = ys.len() == 3;\n    var odd: i64 = 0;\n    for i in 0..200000000 {{\n{first}        if keep {{\n            ys[i % 3] = i;\n        }}\n        odd = odd + i % 2;\n    }}\n    print(\"{{xs[0]}} {{ys[0]}} {{odd}} {{keep}}\");\n}}\n"));
+        let v = p.json(&["hot", "src/hello.anv"]);
+        assert_eq!(v["ok"], true, "{v}");
+        v["unproved"].as_array().unwrap().iter().any(|n| n["local"] == "ys")
+    };
+    assert!(!unproved(""));
+    assert!(unproved("        keep = keep && odd >= 0;\n"));
+    // The heap's own tests.
+    assert!(anvil(&["test", "crates/anvil_front/std/heap.anv"]).status.success());
+    // `verify --approve-usage` approves the usage it measures, as `usage approve` would, and says what.
+    let q = Scratch::new("approve_usage");
+    q.write("anvil.toml", "[project]\nname = \"sums\"\nfiles = [\"src/*.anv\"]\n");
+    let sums = "fn total(n: i64) -> i64 {\n    var t: i64 = 0;\n    for k in 0..n {\n        t = t + k;\n    }\n    return t;\n}\n\ntest \"sums\" {\n    assert(total(10) == 45);\n}\n";
+    q.write("src/sums.anv", sums);
+    assert!(!q.anvil(&["verify"]).status.success());
+    let out = q.anvil(&["verify", "--approve-usage"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{text}");
+    assert!(text.starts_with("approved the usage of src/sums.anv (new):\n    test \"sums\": "), "{text}");
+    q.write("src/sums.anv", &sums.replace("t = t + k;\n", "t = t + k;\n        t = t + 0;\n"));
+    let out = q.anvil(&["verify"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(!out.status.success() && text.contains("(or `anvil verify --approve-usage`)"), "{text}");
+    let v = q.json(&["verify", "--approve-usage"]);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["files"][0]["usage"], "approved", "{v}");
+    let said = v["files"][0]["usage_approved"].as_str().unwrap();
+    assert!(said.contains("(changed)") && said.contains("as found before approving"), "{said}");
+    assert!(q.anvil(&["verify"]).status.success());
+    // Without the flag nothing is approved.
+    q.write("src/sums.anv", &sums.replace("t = t + k;\n", "t = t + k;\n        t = t + 0;\n        t = t - 0;\n"));
+    assert!(!q.anvil(&["verify"]).status.success());
+    assert!(!q.anvil(&["verify"]).status.success());
 }

@@ -157,7 +157,7 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
         "cost" => anvil_ops::cost(root, file, text("only")),
         "fuzz" => anvil_ops::fuzz(root, count("seed")?, count("count")?, p.options.contains_key("release")),
         "list" => anvil_ops::list(root),
-        "verify" => anvil_ops::verify(root, native, steps),
+        "verify" => anvil_ops::verify(root, native, steps, p.options.contains_key("approve-usage")),
         "review" => anvil_ops::review(root, native, steps),
         "mutate" => anvil_ops::mutate(root, file, text("only"), steps),
         "api" => anvil_ops::api(root, pos(0)),

@@ -877,6 +877,22 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M74 (v0.75)
+
+- **Tuples are built-in structs, not a new kind of value.** `(i64, str)` is a struct whose fields
+  are `0` and `1`, made on first use as `Option[T]` is an enum, so both backends pass and return it
+  in registers and nothing in them is new but ordering. Destructuring is a hidden local and a take
+  of each part, so moves see it as they see fields.
+- **A tuple orders by the first pair of parts that differs.** That is the order one would sort by
+  by hand, it makes `(distance, roads, place)` a heap key, and with `!=` deciding where they differ
+  a NaN gives `false` as it does alone. Structs stay unordered: their fields' order is layout, not a
+  claim about which matters first.
+- **`verify --approve-usage` approves only what `usage approve` would.** A run it could not measure
+  stays a finding; what it approved is listed first, so an approval is still something read.
+- **An owner check moves before a loop only for a write the first round makes anyway**: sure to be
+  reached, or under a test the loop never changes that can be worked out before it without a panic.
+  A copy there is never one the loop would not have made.
+
 ## M73 (v0.74)
 
 - **Layout stops `check`, `build` and `verify`, not `test` and `run`.** A program in any other

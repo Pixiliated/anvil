@@ -87,6 +87,7 @@ your own). `anvil std` lists them with their pub items; `anvil std list` prints 
 | Module | Has |
 |---|---|
 | `std.expect` | `expect(o: option, why: text)` and `expect_ok(r: result, why: text)`: the value, or a panic with `why` |
+| `std.heap` | `Heap[T: ordered]`, least first, with `add`, `least`, `remove_least`, `len`, `sorted`; `heap_of` (see Tuples) |
 | `std.list` | `map`, `keep`, `fold`, `any`, `all`, `count`, `first_where`, `index_of`, `contains`, `sort_by` (stable), `sort_by_key`, `min_by_key`, `max_by_key`, `sum`, `range`, `filled`, `concat`, `flatten`, `unique`, `chunks` |
 | `std.set` | `Set[T: key]` with `has`, `add`, `remove`, `len`, `items`, `union`, `intersection`, `difference`; `set_of` |
 | `std.text` | `pad_left`, `pad_right`, `repeat`, `lines`, `words` |
@@ -136,6 +137,7 @@ an expression or a signature, has no place in the layout and is an error (E0111)
 | `[T]` | growable array of `T`: `[1, 2, 3]`, `[]` |
 | `Map[K, V]` | keys of type `i64`, `str` or `bytes`, each with one value: `["a": 1]`, `[:]` |
 | structs | declared with `struct` |
+| tuples | `(A, B)`: two or more values of any types, read by place: `(1, "a")` (see Tuples) |
 | enums | declared with `enum` |
 | `Option[T]` | `Some(x)` or `None` |
 | `Result[T, E]` | `Ok(x)` or `Err(e)` |
@@ -181,6 +183,7 @@ let a: f64[m/s^2] = v / t;
 ```
 let name: Type = value;   // immutable
 var name: Type = value;   // mutable; must be reassigned or changed somewhere
+let (a, b): (A, B) = value;   // each name takes its part of a tuple (see Tuples)
 ```
 
 Every binding states its type. No shadowing: a name cannot be declared while it is in scope, even
@@ -712,6 +715,37 @@ for name in ages.keys() {
   a value out with `get` while the map still holds it: to change an array held in a map, take it
   out with `remove`, change it, and `set` it back, and nothing is copied.
 
+## Tuples
+
+```
+fn split(s: str, at: i64) -> (str, str) {
+    return (s[0..at], s[at..s.len()]);
+}
+
+let (head, tail): (str, str) = split(s: line, at: 5);   // each name takes a part, in order
+let p: (i64, str) = (3, "x");
+let n: i64 = p.0;                                        // parts by place: p.0, p.1, p.0.1
+(table, total) = step(table: table, k: k);               // several places assigned at once
+let todo: Heap[(i64, i64, i64)] = heap_of([(0, 0, start)]); // ordered: distance, roads, place
+```
+
+- A tuple holds two or more values of any types, written `(a, b)`; its type is `(A, B)`. A function
+  gives several results by returning one. `t.0` and `t.1` read its parts, and `t.0 = x` changes one
+  in a `var`, as fields are read and changed.
+- `let (a, b): (A, B) = value;` (or `var`) gives each name its part, in order; the binding states
+  the tuple's type, as every binding states its type, and `_` takes no part. `(a, b) = value;`
+  assigns the parts to places, left to right, after the value is worked out, so `(a, b) = (b, a)`
+  swaps them. Taking a tuple apart is a step for the value and one for each name.
+- Tuples compare with `==` and `!=`. When every part is ordered (i64, f64, str, bytes, or a tuple of
+  them) so is the tuple: the first pair of parts that differs decides, by `<` on them (a NaN
+  differs from itself, so it decides `false`), and equal tuples are `<=` and `>=`. A tuple can be
+  an `ordered` type argument, a key of `sort_by_key` or what a `Heap` holds: round sixteen's routes
+  packed (distance, roads, place) into two numbers by hand for want of one.
+- A tuple is stored as a struct is: its parts in registers when passed or returned, in place in
+  an array. A function that returns `([i64], i64)` hands its array back without a copy, as moves
+  hand any value back (see Moves).
+- Tuples are no map keys and have no text form: print their parts.
+
 ## Generics
 
 ```
@@ -733,7 +767,7 @@ let leaf: Tree[str] = Tree.Leaf("a");
 
 | Constraint | Types | Allows |
 |---|---|---|
-| `ordered` | i64, f64, str, bytes | `<`, `<=`, `>`, `>=` |
+| `ordered` | i64, f64, str, bytes, tuples of them | `<`, `<=`, `>`, `>=` |
 | `text` | i64, f64, bool, str | print, interpolation |
 | `key` | i64, str | map keys |
 
@@ -798,7 +832,7 @@ let a: f64[m^2] = Circle { r: 1.0[m] }.area();
 them (E0411). Arrays, structs, enums and maps are equal
 when every part is: the same length, fields, variant and payload, keys and values. Floats
 compare as IEEE values everywhere, so `[nan] != [nan]` and `[0.0] == [-0.0]`. Only `i64`, `f64`,
-`str` and `bytes` are ordered; `str` and `bytes` byte by byte, each byte a number from 0 to 255, a
+`str`, `bytes` and tuples of them are ordered (see Tuples); `str` and `bytes` byte by byte, each byte a number from 0 to 255, a
 prefix before what it begins (`b"ab" < b"b"`, `b"a" < b"ab"`, `b"\x7f" < b"\x80"`).
 
 ## Enums and match
@@ -1111,6 +1145,13 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   `switch` in release builds); on fewer, it compares the tag with each in turn. Dispatch over an
   enum of instructions needs no hand-written tree of `if`s: a 10-kind interpreter loop ran 1.20x as
   fast as the chain of compares it replaced.
+- A write to an array checks first that nothing else holds it. A loop that is sure to write an
+  array in its first round checks once, before the loop, and its writes need no check; so does a
+  loop that writes one under a test it never changes, near the start of a round (`if counting {
+  counts[at] = counts[at] + 1; }`), checked before the loop when the test holds. Either way a copy
+  is only one the first round would have made. A write the compiler cannot so place keeps its check
+  on every round, and a call on the way through the loop (`anvil hot` lists them): round sixteen's
+  machine ran 1.23x to 1.27x as fast when its count stopped being one.
 - A call that passes an array, map, text or bytes touches its reference count going in and coming
   out. In the hottest loop, pass the integers the callee needs, or write its few lines in place: a
   word counter measured 1.07x for one such call.
@@ -1254,7 +1295,7 @@ anvil hot FILE [--release] [-- ARGS]        run a program natively and sample wh
                                             goes, by function and by what the runtime does
 anvil compare A B [-- ARGS [-- ARGS_B]]     which of two programs runs faster, and whether
                                             that is more than the runs move on their own
-anvil verify [--native]                     check, test and golden-check every file;
+anvil verify [--native] [--approve-usage]   check, test and golden-check every file;
                                             store the findings in the record
 anvil review [--native]                     verify, then write out/review.md for sign-off
 anvil mutate FILE [--only NAMES]            change one thing at a time; report what no test
@@ -1336,7 +1377,10 @@ approved; main's runs and the tests not edited still catch the program getting c
 failing test, or a main whose golden does not match, is not measured (it is a finding of its
 own). `anvil usage approve FILE` stores the current numbers after the changes have been read;
 without a file it does so for every file whose usage changed, skipping those that cannot be
-measured. Approving, and every `usage` or `verify` that finds a file as approved, keeps in the
+measured. `anvil verify --approve-usage` approves, in the same run, the usage it measures that
+changed, as `usage approve` would (not a file with a run it could not measure), and lists each
+approval and what had changed before what is still open: for a change that was meant, one
+command instead of verify, usage, usage approve and verify again. Approving, and every `usage` or `verify` that finds a file as approved, keeps in the
 record where each run's counts went, by function (callees apart) and a test's own body; a
 later change then says where it moved (`where: arity +63`), and when more than five runs moved,
 `anvil usage` also sums the moves by function over all of them (`work +33 in 6 run(s)`). A run that copies more

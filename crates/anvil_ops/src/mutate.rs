@@ -133,6 +133,7 @@ impl Sites<'_> {
                     self.block(&other.body);
                 }
             }
+            StmtKind::LetParts { init, .. } => self.expr(init),
             StmtKind::Assign { target, value, otherwise } => {
                 self.expr(target);
                 self.expr(value);
@@ -257,7 +258,7 @@ impl Sites<'_> {
                 self.expr(b);
                 self.expr(c);
             }
-            ExprKind::Array(xs) => {
+            ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
                 for x in xs {
                     self.expr(x);
                 }

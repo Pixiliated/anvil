@@ -1,0 +1,7 @@
+fn Heap[T: ordered].add(self, x: T) -> Heap[T]
+fn Heap[T: ordered].least(self) -> Option[T]
+fn Heap[T: ordered].len(self) -> i64
+fn Heap[T: ordered].remove_least(self) -> Heap[T]
+fn Heap[T: ordered].sorted(self) -> [T]
+fn heap_of[T: ordered](xs: [T]) -> Heap[T]
+struct Heap[T: ordered] { items: [T] }

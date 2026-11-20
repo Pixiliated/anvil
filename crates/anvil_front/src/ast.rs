@@ -109,6 +109,8 @@ pub enum TypeKind {
     Named { name: Ident, unit: Option<UnitExpr>, args: Vec<TypeExpr> },
     /// `[T]`
     Array(Box<TypeExpr>),
+    /// `(A, B)`: two or more types, a tuple's parts.
+    Tuple(Vec<TypeExpr>),
     /// `fn(i64, str) -> bool uses io noalloc`: the type of a function value.
     Fn { params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>>, uses: Vec<Ident>, noalloc: Option<Span> },
 }
@@ -250,6 +252,14 @@ pub enum StmtKind {
         ty: TypeExpr,
         init: Expr,
         otherwise: Option<LetElse>,
+    },
+    /// `let (a, b): (A, B) = value;`: each name takes its part of a tuple.
+    LetParts {
+        mutable: bool,
+        kw_span: Span,
+        names: Vec<Ident>,
+        ty: TypeExpr,
+        init: Expr,
     },
     /// `target = value;`, or `target = value else { ... };` with an Option or a Result whose value
     /// is assigned, the `else` taken as a `let ... else` takes it.
@@ -424,6 +434,8 @@ pub enum ExprKind {
     /// `xs[from..to]`
     Slice(Box<Expr>, Box<Expr>, Box<Expr>),
     Array(Vec<Expr>),
+    /// `(a, b)`: a tuple of two or more values.
+    Tuple(Vec<Expr>),
     /// `[key: value, ...]`; `[:]` is the empty map.
     MapLit(Vec<(Expr, Expr)>),
     Interp(Vec<InterpPart>),

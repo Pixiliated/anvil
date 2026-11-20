@@ -393,6 +393,14 @@ impl Parser {
         if self.peek() == &Tok::LParen {
             let start = self.bump().span;
             let inner = self.type_of(true)?;
+            if self.peek() == &Tok::Comma {
+                let mut parts = vec![inner];
+                while self.eat(&Tok::Comma) {
+                    parts.push(self.type_expr()?);
+                }
+                let end = self.expect(Tok::RParen)?;
+                return Ok(TypeExpr { kind: TypeKind::Tuple(parts), span: start.to(end) });
+            }
             let end = self.expect(Tok::RParen)?;
             return Ok(TypeExpr { span: start.to(end), ..inner });
         }
@@ -910,6 +918,27 @@ impl Parser {
     fn bare_stmt(&mut self) -> PResult<Stmt> {
         let start = self.span();
         let kind = match self.peek() {
+            Tok::Let | Tok::Var if self.peek_at(1) == &Tok::LParen => {
+                let mutable = self.peek() == &Tok::Var;
+                let kw_span = self.bump().span;
+                self.bump();
+                let mut names = vec![self.ident("variable name")?];
+                while self.eat(&Tok::Comma) {
+                    names.push(self.ident("variable name")?);
+                }
+                self.expect(Tok::RParen)?;
+                if self.peek() != &Tok::Colon {
+                    return Err(self
+                        .unexpected("`:` and a type")
+                        .note("every binding states its type: let (n, rest): (i64, str) = split(s);", None));
+                }
+                self.bump();
+                let ty = self.type_expr()?;
+                self.expect(Tok::Assign)?;
+                let init = self.expr()?;
+                self.expect(Tok::Semi)?;
+                StmtKind::LetParts { mutable, kw_span, names, ty, init }
+            }
             Tok::Let | Tok::Var => {
                 let mutable = self.peek() == &Tok::Var;
                 let kw_span = self.bump().span;
@@ -1358,6 +1387,14 @@ impl Parser {
         let mut e = self.primary(s)?;
         loop {
             if self.eat(&Tok::Dot) {
+                // `t.0`: a tuple's part, named by its place.
+                if let Tok::Int(k) = *self.peek() {
+                    let span = self.bump().span;
+                    let f = Ident { name: k.to_string(), span };
+                    let span = e.span.to(span);
+                    e = Expr { kind: ExprKind::Field(Box::new(e), f), span };
+                    continue;
+                }
                 let f = self.member("field or method name")?;
                 if self.eat(&Tok::LParen) {
                     let args = self.args()?;
@@ -1553,8 +1590,17 @@ impl Parser {
             Tok::LParen => {
                 self.bump();
                 let e = self.expr()?;
-                self.expect(Tok::RParen)?;
-                ExprKind::Paren(Box::new(e))
+                if self.peek() == &Tok::Comma {
+                    let mut parts = vec![e];
+                    while self.eat(&Tok::Comma) {
+                        parts.push(self.expr()?);
+                    }
+                    self.expect(Tok::RParen)?;
+                    ExprKind::Tuple(parts)
+                } else {
+                    self.expect(Tok::RParen)?;
+                    ExprKind::Paren(Box::new(e))
+                }
             }
             Tok::Ident(_) => {
                 let name = self.ident("a name")?;

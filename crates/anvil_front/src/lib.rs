@@ -20,6 +20,7 @@ use std::collections::HashMap;
 /// `import std.list.{map};` from any file. Their file names are `std/<name>.anv`.
 pub const STD_MODULES: &[(&str, &str)] = &[
     ("expect", include_str!("../std/expect.anv")),
+    ("heap", include_str!("../std/heap.anv")),
     ("list", include_str!("../std/list.anv")),
     ("math", include_str!("../std/math.anv")),
     ("set", include_str!("../std/set.anv")),

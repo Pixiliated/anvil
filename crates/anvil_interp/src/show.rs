@@ -56,6 +56,16 @@ fn write(out: &mut String, v: &Value, ty: &Ty, program: &Program) {
             }
             out.push_str("])");
         }
+        (Value::Struct(fields), Ty::Struct(id)) if program.structs[*id].is_tuple() => {
+            out.push('(');
+            for (i, (value, (_, fty))) in fields.iter().zip(&program.structs[*id].fields).enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write(out, value, fty, program);
+            }
+            out.push(')');
+        }
         (Value::Struct(fields), Ty::Struct(id)) => {
             let def = &program.structs[*id];
             out.push_str(source_name(&def.name));
@@ -187,7 +197,8 @@ fn part(x: &Value, y: &Value, ty: &Ty, program: &Program, at: &mut Vec<String>) 
         (Value::Struct(a), Value::Struct(b), Ty::Struct(id)) => {
             for (i, (name, fty)) in program.structs[*id].fields.iter().enumerate() {
                 if a.get(i) != b.get(i) {
-                    at.push(format!("field {name}"));
+                    let what = if program.structs[*id].is_tuple() { "part" } else { "field" };
+                    at.push(format!("{what} {name}"));
                     return part(&a[i], &b[i], fty, program, at);
                 }
             }

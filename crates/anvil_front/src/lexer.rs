@@ -314,6 +314,18 @@ pub(crate) fn lex_range(text: &str, start: usize, end: usize) -> Result<Vec<Toke
             out.push(Token { tok, span: Span::new(start, i) });
             continue;
         }
+        // After a `.`, digits name a tuple's part: `t.0.1` is parts 0 then 1, never the float 0.1.
+        if c.is_ascii_digit() && out.last().is_some_and(|t| t.tok == Tok::Dot) {
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let span = Span::new(start, i);
+            let v: i64 = text[start..i]
+                .parse()
+                .map_err(|_| Diagnostic::new("E0003", span, "a tuple has no part this far along"))?;
+            out.push(Token { tok: Tok::Int(v), span });
+            continue;
+        }
         if c.is_ascii_digit() {
             out.push(lex_number(text, &mut i)?);
             continue;

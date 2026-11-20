@@ -137,6 +137,18 @@ pub struct VerifyArgs {
     pub max_steps: Option<u64>,
     /// Also build and run each program natively (slower; checks the native backend and leaks).
     pub native: Option<bool>,
+    /// Approve the usage changes this run measures, as `usage_approve` would, listing each (only
+    /// when they are meant: look at what it lists).
+    pub approve_usage: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewArgs {
+    /// Stop each run after this many statements and loop iterations (default 100000000).
+    pub max_steps: Option<u64>,
+    /// Also build and run each program natively (slower; checks the native backend and leaks).
+    pub native: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -564,13 +576,21 @@ impl AnvilServer {
         the project record (new ones open, fixed ones resolve) and return the open ones. Any open finding \
         makes it a tool error.")]
     async fn verify(&self, Parameters(a): Parameters<VerifyArgs>) -> Result<CallToolResult, ErrorData> {
-        self.op(move |root| anvil_ops::verify(root, a.native.unwrap_or(false), Some(steps(a.max_steps)))).await
+        self.op(move |root| {
+            anvil_ops::verify(
+                root,
+                a.native.unwrap_or(false),
+                Some(steps(a.max_steps)),
+                a.approve_usage.unwrap_or(false),
+            )
+        })
+        .await
     }
 
     #[tool(description = "Run verify, then write out/review.md: summary, open findings, every file's \
         signatures and test and golden status, recent decisions, and boxes for a person to sign off. \
         Returns the Markdown.")]
-    async fn review(&self, Parameters(a): Parameters<VerifyArgs>) -> Result<CallToolResult, ErrorData> {
+    async fn review(&self, Parameters(a): Parameters<ReviewArgs>) -> Result<CallToolResult, ErrorData> {
         self.op(move |root| anvil_ops::review(root, a.native.unwrap_or(false), Some(steps(a.max_steps)))).await
     }
 

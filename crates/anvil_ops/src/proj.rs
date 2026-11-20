@@ -343,6 +343,7 @@ fn verify_file(
     file: &str,
     native: bool,
     max_steps: Option<u64>,
+    approve_usage: bool,
     seen: &mut Vec<Seen>,
 ) -> (Value, Option<Coverage>) {
     let mut add = |check: &str, message: String, at: String| {
@@ -425,7 +426,9 @@ fn verify_file(
     for (_, c) in &g.cases {
         mark_ran(&mut ran, &mut reached, c);
     }
-    // What each run takes, against its approved usage.
+    // What each run takes, against its approved usage; with --approve-usage, a change is approved
+    // as `usage approve` would, once every run could be measured.
+    let mut usage_approved = Value::Null;
     let usage = match crate::usage::check(
         project,
         file,
@@ -436,6 +439,23 @@ fn verify_file(
             &crate::usage::test_sources(&src),
         ),
     ) {
+        Ok(u) if approve_usage && !matches!(u.status, "ok" | "none") && u.measured.skipped.is_empty() => {
+            let kept = crate::usage::keep_parts(project, &u);
+            match crate::usage::store(project, file, &u) {
+                Ok(what) => {
+                    let mut text = crate::usage::approved_text(file, what.unwrap_or("unchanged"), &u);
+                    if let Err(e) = kept {
+                        text.push_str(&format!("could not keep where {file}'s counts went: {e}\n"));
+                    }
+                    usage_approved = json!(text);
+                    "approved"
+                }
+                Err(e) => {
+                    add("usage", e, String::new());
+                    "error"
+                }
+            }
+        }
         Ok(u) => {
             for m in u.findings() {
                 add("usage", m, String::new());
@@ -509,6 +529,7 @@ fn verify_file(
     let json = json!({
         "file": file, "errors": 0, "tests": tests.len(), "tests_failed": test_failures, "golden": g.status,
         "steps": steps, "usage": usage, "untested": [], "unreached": [], "contracts": contracts,
+        "usage_approved": usage_approved,
     });
     (
         json,
@@ -798,7 +819,7 @@ type FileVerified = (Value, Option<Coverage>, Vec<Seen>);
 
 /// Verifies every file of the project, side by side, each result in the project's order. One at a
 /// time when a file has C functions, which may not expect threads.
-fn verify_files(project: &Project, native: bool, max_steps: Option<u64>) -> Vec<FileVerified> {
+fn verify_files(project: &Project, native: bool, max_steps: Option<u64>, approve_usage: bool) -> Vec<FileVerified> {
     let has_c =
         project.files.iter().any(|f| std::fs::read_to_string(project.root.join(f)).is_ok_and(|t| t.contains("extern")));
     let wanted = std::env::var("ANVIL_THREADS").ok().and_then(|v| v.parse::<usize>().ok());
@@ -813,7 +834,7 @@ fn verify_files(project: &Project, native: bool, max_steps: Option<u64>) -> Vec<
                 let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(f) = project.files.get(k) else { break };
                 let mut seen = Vec::new();
-                let (v, c) = verify_file(project, f, native, max_steps, &mut seen);
+                let (v, c) = verify_file(project, f, native, max_steps, approve_usage, &mut seen);
                 done.lock().expect("a file's worker crashed")[k] = Some((v, c, seen));
             });
         }
@@ -821,12 +842,12 @@ fn verify_files(project: &Project, native: bool, max_steps: Option<u64>) -> Vec<
     done.into_inner().expect("a file's worker crashed").into_iter().map(|r| r.expect("every file ran")).collect()
 }
 
-fn run_verify(root: &Path, native: bool, max_steps: Option<u64>) -> Result<Verified, String> {
+fn run_verify(root: &Path, native: bool, max_steps: Option<u64>, approve_usage: bool) -> Result<Verified, String> {
     let project = Project::discover(root)?;
     let mut seen = Vec::new();
     let mut coverage = Vec::new();
     let mut files: Vec<Value> = Vec::new();
-    for (v, c, s) in verify_files(&project, native, max_steps) {
+    for (v, c, s) in verify_files(&project, native, max_steps, approve_usage) {
         files.push(v);
         coverage.extend(c);
         seen.extend(s);
@@ -874,9 +895,16 @@ fn run_verify(root: &Path, native: bool, max_steps: Option<u64>) -> Result<Verif
     Ok(Verified { project, files, passed: seen.is_empty(), open, json })
 }
 
-pub fn verify(root: &Path, native: bool, max_steps: Option<u64>) -> Report {
-    let v = try_or_usage!(run_verify(root, native, max_steps));
+pub fn verify(root: &Path, native: bool, max_steps: Option<u64>, approve_usage: bool) -> Report {
+    let v = try_or_usage!(run_verify(root, native, max_steps, approve_usage));
     let mut text = String::new();
+    // What --approve-usage approved, before what is still open (round sixteen's routes ran verify,
+    // usage, usage approve and verify again for each change they meant).
+    for f in &v.files {
+        if let Some(t) = f["usage_approved"].as_str() {
+            text.push_str(t);
+        }
+    }
     for f in &v.open {
         text.push_str(&format!(
             "#{} {}{} [{}] {}\n",
@@ -911,7 +939,7 @@ pub fn verify(root: &Path, native: bool, max_steps: Option<u64>) -> Report {
 
 /// Runs verify, then writes `out/review.md`: the sheet a person reads before signing off.
 pub fn review(root: &Path, native: bool, max_steps: Option<u64>) -> Report {
-    let v = try_or_usage!(run_verify(root, native, max_steps));
+    let v = try_or_usage!(run_verify(root, native, max_steps, false));
     let record = try_or_usage!(Record::open(&v.project.root));
     let summary = try_or_usage!(record.summary());
     let mut md = format!(
@@ -1094,7 +1122,7 @@ pub fn watch(
     let mut done = 0;
     loop {
         let before = snapshot(root);
-        let report = verify(root, native, max_steps);
+        let report = verify(root, native, max_steps, false);
         done += 1;
         let last = runs.is_some_and(|n| done >= n);
         emit(&report, !last);

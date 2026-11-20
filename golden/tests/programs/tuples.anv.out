@@ -1,0 +1,16 @@
+exit: 0
+---
+route s
+4 3 3 4
+right left
+x 2.5 3
+seven 7
+1 9 a
+fig date kiwi pear apple
+true false true false
+false true true
+u! false true
+true true
+0 4 1 6 -1
+0 1 1 2 -1
+2 3 3 3

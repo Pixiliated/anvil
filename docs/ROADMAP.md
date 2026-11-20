@@ -431,6 +431,17 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M74: What round sixteen asked for (v0.75)
+- [x] Tuples: `(A, B)` values, parts by place, `let (a, b): (A, B) = ...`, `(a, b) = ...`, and an
+  order part by part; several results from one function come back in registers
+- [x] `std.heap`, least first, over any ordered type: a tuple orders its entries
+- [x] `verify --approve-usage`: one command for a usage change that was meant, instead of four
+- [x] An array written under a test a loop never changes has its owner checked once, before the
+  loop: round sixteen's machine ran 1.23x to 1.27x as fast with counts in the release build
+- [ ] Left for next: that machine still runs 1.4x as long with its count as without in the release
+  build, with no call left in its loop (MSVC on a 14,000-line function); the compiler doing the
+  first write for writes the first round may not reach; tuples as map keys
+
 ## M73: Proving ground, sixteenth round (v0.74)
 - [x] Fresh agents built shortest routes over 300000 places and 2 million roads (ties by fewest
   roads, then by names) and a spreadsheet (ranges over cells mostly undefined, cycles, overflow),

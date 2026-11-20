@@ -2384,6 +2384,10 @@ impl<'p, 'h> Interp<'p, 'h> {
                 Value::Bool(match (&a, &b) {
                     (Value::Bool(x), Value::Bool(y)) => cmp(*op, x, y),
                     (Value::Bytes(x), Value::Bytes(y)) => cmp(*op, x.as_slice(), y.as_slice()),
+                    // Tuples are ordered: the first pair of parts that differs decides.
+                    (Value::Struct(_), Value::Struct(_)) if !matches!(op, CmpOp::Eq | CmpOp::Ne) => {
+                        tuple_cmp(*op, &a, &b).unwrap_or(matches!(op, CmpOp::Le | CmpOp::Ge))
+                    }
                     // Arrays, structs, enums and maps have == and != only.
                     _ if *op == CmpOp::Eq => a == b,
                     _ if *op == CmpOp::Ne => a != b,
@@ -2974,6 +2978,20 @@ fn option(v: Option<Value>) -> Value {
     match v {
         Some(v) => Value::Enum(OPTION_SOME, vec![v].into()),
         None => Value::Enum(OPTION_NONE, Fields::default()),
+    }
+}
+
+/// `a op b` on two tuples as decided by the first pair of parts, nested tuples taken part by part,
+/// that differs (`!=`, so a NaN differs from itself); None when every part is equal.
+fn tuple_cmp(op: CmpOp, a: &Value, b: &Value) -> Option<bool> {
+    match (a, b) {
+        (Value::Struct(x), Value::Struct(y)) => x.iter().zip(y.iter()).find_map(|(p, q)| tuple_cmp(op, p, q)),
+        _ if a == b => None,
+        (Value::I64(x), Value::I64(y)) => Some(cmp(op, x, y)),
+        (Value::F64(x), Value::F64(y)) => Some(cmp(op, x, y)),
+        (Value::Str(x), Value::Str(y)) => Some(cmp(op, x.as_bytes(), y.as_bytes())),
+        (Value::Bytes(x), Value::Bytes(y)) => Some(cmp(op, x.as_slice(), y.as_slice())),
+        _ => unreachable!("order {a:?} and {b:?}"),
     }
 }
 

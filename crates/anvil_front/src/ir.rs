@@ -137,6 +137,14 @@ pub struct StructDef {
     pub fields: Vec<(String, Ty)>,
 }
 
+impl StructDef {
+    /// A tuple, `(i64, str)`, whose fields are its parts `0`, `1`, ...: no declared struct's name
+    /// starts with a parenthesis.
+    pub fn is_tuple(&self) -> bool {
+        self.name.starts_with('(')
+    }
+}
+
 /// A user enum, or one instantiation of the built-in `Option[T]` / `Result[T, E]`.
 #[derive(Clone, Debug)]
 pub struct EnumDef {

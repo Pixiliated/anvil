@@ -409,7 +409,10 @@ impl Checked {
             "differs" => {
                 let regressions: Vec<&Change> = self.changes.iter().filter(|c| c.regression()).collect();
                 match regressions.as_slice() {
-                    [c] => vec![format!("usage {}; if that is meant, `anvil usage approve {f}`", c.text)],
+                    [c] => vec![format!(
+                        "usage {}; if that is meant, `anvil usage approve {f}` (or `anvil verify --approve-usage`)",
+                        c.text
+                    )],
                     many => {
                         let most = many.iter().max_by_key(|c| c.grew).expect("more than one");
                         let runs = {
@@ -419,7 +422,8 @@ impl Checked {
                         };
                         vec![format!(
                             "usage of {runs} run(s) differs from the approved ({} change(s)), the most {}; each is \
-                             in `anvil usage {f}`; if that is meant, `anvil usage approve {f}`",
+                             in `anvil usage {f}`; if that is meant, `anvil usage approve {f}` (or `anvil \
+                             verify --approve-usage`)",
                             many.len(),
                             most.text
                         )]
@@ -603,6 +607,58 @@ pub fn usage(root: &Path, file: Option<&str>, max_steps: Option<u64>) -> Report 
     Report { json, stdout: text, stderr: String::new(), exit, failed: bad > 0 }
 }
 
+/// Writes what `c` measured as the approved usage of `f`, or removes the approved file when nothing
+/// runs any more: what was done (`new`, `changed`, ...), or None when there is nothing to approve.
+/// The caller has made sure every run was measured.
+pub(crate) fn store(project: &Project, f: &str, c: &Checked) -> Result<Option<&'static str>, String> {
+    let p = path(project, f);
+    Ok(Some(match (c.status, c.measured.runs.is_empty()) {
+        ("none", _) => return Ok(None),
+        // Unchanged, but approved with older inputs: the counts hold for today's, so say so.
+        ("ok", _)
+            if !(c.measured.runs.iter().any(|u| u.property)
+                && approved_inputs(project, f) < anvil_interp::INPUTS_VERSION) =>
+        {
+            return Ok(None)
+        }
+        (_, true) => {
+            std::fs::remove_file(&p).map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
+            "removed: nothing runs any more"
+        }
+        _ => {
+            let mut body: String = c.measured.runs.iter().map(|u| format!("{}\n", u.line())).collect();
+            if c.measured.runs.iter().any(|u| u.property) {
+                body.insert_str(0, &format!("{INPUTS}{}\n", anvil_interp::INPUTS_VERSION));
+            }
+            p.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|_| std::fs::write(&p, body))
+                .map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+            match c.status {
+                "missing" => "new",
+                "ok" => "unchanged, now noted as measured with today's inputs",
+                _ => "changed",
+            }
+        }
+    }))
+}
+
+/// What an approval of `f`'s usage says: each run as approved, then what had changed.
+pub(crate) fn approved_text(f: &str, what: &str, c: &Checked) -> String {
+    let mut text = format!("approved the usage of {f} ({what}):\n");
+    for u in &c.measured.runs {
+        text.push_str(&format!("    {}\n", u.line()));
+    }
+    // What changed is said as `usage` found it before this approval ("is not approved yet").
+    if !c.changes.is_empty() {
+        text.push_str("  as found before approving:\n");
+    }
+    for ch in &c.changes {
+        text.push_str(&format!("  {}\n", ch.text));
+    }
+    text
+}
+
 /// Stores a file's current usage as approved (every project file's without one), or removes the
 /// approved usage of a file where nothing runs any more. Refused while a run cannot be measured.
 pub fn usage_approve(root: &Path, file: Option<&str>, max_steps: Option<u64>) -> Report {
@@ -625,60 +681,23 @@ pub fn usage_approve(root: &Path, file: Option<&str>, max_steps: Option<u64>) ->
             text.push_str(&format!("not approved: {m}\n"));
             continue;
         }
-        let p = path(&project, f);
+        if c.status == "none" && file.is_some() {
+            return Report::usage(format!("{f} has no tests and no golden-checked main, so no usage to approve"));
+        }
         if c.status != "none" {
             if let Err(e) = keep_parts(&project, &c) {
                 text.push_str(&format!("could not keep where {f}'s counts went: {e}\n"));
             }
         }
-        let what = match (c.status, c.measured.runs.is_empty()) {
-            ("none", _) if file.is_some() => {
-                return Report::usage(format!("{f} has no tests and no golden-checked main, so no usage to approve"))
-            }
-            ("none", _) => continue,
-            // Unchanged, but approved with older inputs: the counts hold for today's, so say so.
-            ("ok", _)
-                if !(c.measured.runs.iter().any(|u| u.property)
-                    && approved_inputs(&project, f) < anvil_interp::INPUTS_VERSION) =>
-            {
-                continue
-            }
-            (_, true) => {
-                if let Err(e) = std::fs::remove_file(&p) {
-                    return Report::error(format!("cannot remove {}: {e}", p.display()));
-                }
-                "removed: nothing runs any more"
-            }
-            _ => {
-                let mut body: String = c.measured.runs.iter().map(|u| format!("{}\n", u.line())).collect();
-                if c.measured.runs.iter().any(|u| u.property) {
-                    body.insert_str(0, &format!("{INPUTS}{}\n", anvil_interp::INPUTS_VERSION));
-                }
-                let written = p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&p, body));
-                if let Err(e) = written {
-                    return Report::error(format!("cannot write {}: {e}", p.display()));
-                }
-                match c.status {
-                    "missing" => "new",
-                    "ok" => "unchanged, now noted as measured with today's inputs",
-                    _ => "changed",
-                }
-            }
+        let what = match store(&project, f, &c) {
+            Ok(Some(what)) => what,
+            Ok(None) => continue,
+            Err(e) => return Report::error(e),
         };
-        text.push_str(&format!("approved the usage of {f} ({what}):\n"));
-        for u in &c.measured.runs {
-            text.push_str(&format!("    {}\n", u.line()));
-        }
-        // What changed is said as `usage` found it before this approval ("is not approved yet").
-        if !c.changes.is_empty() {
-            text.push_str("  as found before approving:\n");
-        }
-        for ch in &c.changes {
-            text.push_str(&format!("  {}\n", ch.text));
-        }
+        text.push_str(&approved_text(f, what, &c));
         let mut json = c.to_json();
         json["approved"] = json!(what);
-        json["path"] = json!(p.display().to_string());
+        json["path"] = json!(path(&project, f).display().to_string());
         done.push(json);
     }
     if done.is_empty() {

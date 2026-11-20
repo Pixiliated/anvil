@@ -3,6 +3,20 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.75.0
+- What round sixteen asked for and did not get in v0.74.
+- Tuples: `(A, B)` values and types, parts read and changed by place (`t.0`), taken apart by
+  `let (a, b): (A, B) = ...`, assigned together by `(a, b) = ...`, and ordered part by part when
+  every part is ordered. A function gives several results by returning one, in registers, as a
+  struct is passed.
+- `std.heap`: `Heap[T: ordered]`, least first, with `add`, `least`, `remove_least`, `len` and
+  `sorted`, and `heap_of`; a tuple orders its entries by its parts.
+- `verify --approve-usage` approves the usage changes it measures, as `usage approve` would, and
+  lists them; the usage finding mentions it.
+- A loop that writes an array under a test it never changes (`if counting { ... }` at the start of
+  a round) checks the array's owner once before the loop when the test holds, not on every round:
+  round sixteen's machine ran 1.23x to 1.27x as fast with its counts in the release build.
+
 ## 0.74.0
 - Proving ground, sixteenth round: shortest routes, a spreadsheet, and `pick` and counts for round
   fifteen's machine, built by fresh agents from the specification (123/123, 140/140 and 301/301
