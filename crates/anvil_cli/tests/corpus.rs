@@ -1240,10 +1240,14 @@ fn what_round_fourteen_left() {
     }
     let out = String::from_utf8_lossy(&p.anvil(&["hot", "src/spin.anv", "--", "30000000"]).stdout).to_string();
     assert!(out.contains("By line,") && out.contains("src/spin.anv:7  t = (t * 31 + i) % 1000003;"), "{out}");
-    // mutate says how long the whole run could take before it starts.
+    // mutate says how long the unchanged runs took, and promises no time for the rest.
     let out = p.anvil(&["mutate", "src/maths.anv"]);
     let err = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(err.contains("the unchanged runs took ") && err.contains("if every mutant ran them all"), "{err}");
+    assert!(
+        err.contains("the unchanged runs took ") && err.contains("every 15 s a line says how long is left"),
+        "{err}"
+    );
+    assert!(!err.contains("at most about"), "{err}");
     // measure says its time is a wall clock.
     let out =
         String::from_utf8_lossy(&p.anvil(&["measure", "src/spin.anv", "--native-only", "--", "10"]).stdout).to_string();
@@ -5470,4 +5474,116 @@ fn what_round_sixteen_asked_for() {
     q.write("src/sums.anv", &sums.replace("t = t + k;\n", "t = t + k;\n        t = t + 0;\n        t = t - 0;\n"));
     assert!(!q.anvil(&["verify"]).status.success());
     assert!(!q.anvil(&["verify"]).status.success());
+}
+
+#[test]
+fn what_round_seventeen_found() {
+    let p = hello_project("round_seventeen_found");
+    // An unknown escape before a character of more than one byte is an error, not a crash.
+    for (text, part) in [("print(\"\\\u{e9}\");", "unknown escape"), ("print(\"a\\x\u{e9}\");", "`\\x` in a str")] {
+        p.write("src/esc.anv", &format!("fn main() uses io {{\n    {text}\n}}\n"));
+        for cmd in ["check", "fmt", "test"] {
+            let out = p.anvil(&[cmd, "src/esc.anv"]);
+            assert_eq!(out.status.code(), Some(1), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        let v = p.json(&["check", "src/esc.anv"]);
+        assert_eq!(v["diagnostics"][0]["code"], "E0002", "{v}");
+        assert!(v["diagnostics"][0]["message"].as_str().unwrap().contains(part), "{v}");
+    }
+    std::fs::remove_file(p.0.join("src/esc.anv")).unwrap();
+    // A tuple is taken apart by `let ... else` too.
+    let parts = "fn find(xs: [i64], x: i64) -> Option[(i64, i64)] {\n    for i in 0..xs.len() {\n        if xs[i] == x {\n            return Some((i, xs[i] * 10));\n        }\n    }\n    return None;\n}\n\nfn half(n: i64) -> Result[(i64, bool), str] {\n    if n < 0 {\n        return Err(\"below zero\");\n    }\n    return Ok((n / 2, n % 2 == 1));\n}\n\nfn main() uses io {\n    for x in [7, 9] {\n        let (at, ten): (i64, i64) = find(xs: [5, 7], x: x) else {\n            print(\"no {x}\");\n            continue;\n        };\n        print(\"{x} at {at}, {ten}\");\n    }\n    for n in [5, -1] {\n        var (h, odd): (i64, bool) = half(n) else why {\n            print(why);\n            break;\n        };\n        h = h + 100;\n        odd = !odd;\n        print(\"{h} {odd}\");\n    }\n}\n";
+    p.write("src/parts.anv", parts);
+    assert!(p.anvil(&["fmt", "--check", "src/parts.anv"]).status.success());
+    let out = p.anvil(&["run", "src/parts.anv"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "7 at 1, 70\nno 9\n102 false\nbelow zero\n");
+    // The native build agrees.
+    assert!(p.anvil(&["golden", "approve", "src/parts.anv"]).status.success());
+    assert!(p.anvil(&["golden", "check", "src/parts.anv", "--native"]).status.success());
+    std::fs::remove_file(p.0.join("golden/src/parts.anv.out")).unwrap();
+    p.write("src/parts.anv", "fn main() uses io {\n    let (a, b): (i64, i64) = (1, 2) else {\n        return;\n    };\n    print(\"{a}{b}\");\n}\n");
+    let v = p.json(&["check", "src/parts.anv"]);
+    assert_eq!(v["diagnostics"][0]["code"], "E0352", "{v}");
+    std::fs::remove_file(p.0.join("src/parts.anv")).unwrap();
+    // A missing import says so, and nothing about the names used under it.
+    p.write(
+        "src/import.anv",
+        "fn main() uses io {\n    var at: i64 = -1;\n    let text: str = \"b\";\n    match index_of(xs: [\"a\", \"b\"], x: text) {\n        Some(i) => {\n            at = i;\n        }\n        None => {}\n    }\n    print(\"{at}\");\n}\n",
+    );
+    let v = p.json(&["check", "src/import.anv"]);
+    let codes: Vec<&str> = v["diagnostics"].as_array().unwrap().iter().map(|d| d["code"].as_str().unwrap()).collect();
+    assert_eq!(codes, ["E0200"], "{v}");
+    std::fs::remove_file(p.0.join("src/import.anv")).unwrap();
+    // A mutant an allow on another constant lets survive says which allow that is.
+    p.write(
+        "src/tags.anv",
+        "allow mutants \"tags are only compared with each other\"\nconst RED: i64 = 1;\nconst GREEN: i64 = 2;\n\npub fn is_red(t: i64) -> bool {\n    return t == RED;\n}\n\ntest \"red\" {\n    assert(is_red(RED));\n    assert(!is_red(GREEN));\n}\n",
+    );
+    let text = String::from_utf8_lossy(&p.anvil(&["mutate", "src/tags.anv"]).stdout).to_string();
+    assert!(text.contains("in `GREEN` (by the allow on `RED`, which covers its run of constants"), "{text}");
+    assert!(!text.contains("in `RED` (by"), "{text}");
+    std::fs::remove_file(p.0.join("src/tags.anv")).unwrap();
+    // An empty golden argument is written quoted, as an editor could strip the space after `arg:`.
+    p.write("src/echo.anv", "fn main() uses io {\n    for a in args() {\n        print(\"[{a}]\");\n    }\n}\n");
+    assert!(p.anvil(&["golden", "add", "src/echo.anv", "empty", "--", "", "x"]).status.success());
+    let input = std::fs::read_to_string(p.0.join("golden/src/echo.anv.empty.in")).unwrap();
+    assert_eq!(input, "arg-quoted: \"\"\narg: x\n");
+    let out = String::from_utf8_lossy(&p.anvil(&["golden", "approve", "src/echo.anv"]).stdout).to_string();
+    assert!(out.contains("[]\n[x]\n"), "{out}");
+    // While a golden differs, its cases are not measured, and not called gone.
+    assert!(p.anvil(&["usage", "approve", "src/echo.anv"]).status.success());
+    p.write("src/echo.anv", "fn main() uses io {\n    for a in args() {\n        print(\"<{a}>\");\n    }\n}\n");
+    let text = String::from_utf8_lossy(&p.anvil(&["usage", "src/echo.anv"]).stdout).to_string();
+    assert!(text.contains("main: not measured") && !text.contains("no longer runs"), "{text}");
+    // A golden keeps stderr byte for byte: a byte that is not UTF-8 is not its replacement character.
+    p.write("src/raw.anv", "fn main() uses io {\n    eprint_raw(b\"b\\xffc\\n\");\n    eprint(\"ok\");\n}\n");
+    assert!(p.anvil(&["golden", "approve", "src/raw.anv"]).status.success());
+    let golden = std::fs::read_to_string(p.0.join("golden/src/raw.anv.out")).unwrap();
+    assert_eq!(golden, "exit: 0\nstderr-bytes: 62 ff 63\nstderr: ok\n---\n");
+    assert!(p.anvil(&["golden", "check", "src/raw.anv", "--native"]).status.success());
+    p.write("src/raw.anv", "fn main() uses io {\n    eprint(\"b\u{fffd}c\");\n    eprint(\"ok\");\n}\n");
+    let out = p.anvil(&["golden", "check", "src/raw.anv"]);
+    assert!(!out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("stderr differs in bytes that are not UTF-8"), "{text}");
+    std::fs::remove_file(p.0.join("src/raw.anv")).unwrap();
+    // hot says how much of its run the program was on a processor.
+    p.write(
+        "src/spin.anv",
+        "fn main() uses io {\n    var t: i64 = 0;\n    for i in 0..60000000 {\n        t = (t * 31 + i) % 1000003;\n    }\n    print(\"{t}\");\n}\n",
+    );
+    let v = p.json(&["hot", "src/spin.anv"]);
+    assert_eq!(v["ok"], true, "{v}");
+    let (cpu, ms) = (v["cpu_ms"].as_u64().unwrap(), v["ms"].as_u64().unwrap());
+    assert!(cpu > 0 && cpu <= ms + 50, "{v}");
+    let text = String::from_utf8_lossy(&p.anvil(&["hot", "src/spin.anv"]).stdout).to_string();
+    assert!(text.contains(" ms of it on a processor (the rest it waited for one"), "{text}");
+    std::fs::remove_file(p.0.join("src/spin.anv")).unwrap();
+    // When usage grows in many runs, the finding names the most added, and the most by share
+    // when that is another run.
+    let count = "pub fn count(n: i64) -> i64 {\n    var t: i64 = 0;\n    for i in 0..n {\n        t = t + i;\n    }\n    return t;\n}\n\ntest \"small\" {\n    assert(count(1) == 0);\n}\n\ntest \"big\" {\n    assert(count(1000) == 499500);\n}\n";
+    p.write("src/count.anv", count);
+    assert!(p.anvil(&["usage", "approve", "src/count.anv"]).status.success());
+    p.write(
+        "src/count.anv",
+        &count
+            .replace(
+                "    var t: i64 = 0;\n",
+                "    var t: i64 = 0;\n    t = t + 0;\n    t = t + 0;\n    t = t + 0;\n    t = t + 0;\n",
+            )
+            .replace("        t = t + i;\n", "        t = t + i;\n        t = t + 0;\n"),
+    );
+    let v = p.json(&["verify"]);
+    let found: Vec<&str> = v["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["check"] == "usage" && f["file"] == "src/count.anv")
+        .map(|f| f["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(found.len(), 1, "{v}");
+    assert!(
+        found[0].contains("the most test \"big\": ") && found[0].contains("; by share, test \"small\": "),
+        "{found:?}"
+    );
 }

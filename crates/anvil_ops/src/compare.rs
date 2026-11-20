@@ -295,6 +295,16 @@ mod os {
     }
 }
 
+/// Waits for a child to end: its exit code and the seconds of processor time it was charged.
+pub(crate) fn wait_charged(child: &mut std::process::Child) -> Result<(i32, f64), String> {
+    loop {
+        if let Some(ended) = os::ended(child)? {
+            return Ok(ended);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// Keeps a processor idle for as long as it lives, so no other work slows the core next to it.
 struct Idle {
     stop: Arc<AtomicBool>,

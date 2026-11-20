@@ -135,7 +135,8 @@ fn program_function(program: &Program, symbol: &str) -> Option<String> {
 }
 
 /// Runs the program as tests do (writes stay in memory), sampling; returns the exit code.
-fn run(exe: &Path, input: &Input, cwd: &Path, samples: &Path) -> Result<i32, String> {
+/// Runs the program: its exit code and the processor time it was charged, in seconds.
+fn run(exe: &Path, input: &Input, cwd: &Path, samples: &Path) -> Result<(i32, f64), String> {
     let mut child = Command::new(std::path::absolute(exe).map_err(|e| e.to_string())?)
         .args(&input.args)
         .current_dir(cwd)
@@ -156,9 +157,9 @@ fn run(exe: &Path, input: &Input, cwd: &Path, samples: &Path) -> Result<i32, Str
         // A program may exit without reading it all; that is not an error.
         let _ = pipe.write_all(&bytes);
     });
-    let status = child.wait().map_err(|e| format!("cannot wait for {}: {e}", exe.display()))?;
+    let ended = crate::compare::wait_charged(&mut child).map_err(|e| format!("{}: {e}", exe.display()));
     let _ = writer.join();
-    status.code().ok_or_else(|| format!("{} ended without an exit code", exe.display()))
+    ended
 }
 
 /// Samples from the runtime's file: the address `anvil_program` had, then one per line, each an
@@ -284,8 +285,9 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
         let built = anvil_codegen::build_exe_with_symbols(&program, &exe, &scratch.join("work"), release)?;
         let sample_file = scratch.join("samples.txt");
         let started = std::time::Instant::now();
-        let code = run(&exe, &run_input, root, &sample_file)?;
+        let (code, charged) = run(&exe, &run_input, root, &sample_file)?;
         let ms = started.elapsed().as_millis() as u64;
+        let cpu_ms = (charged * 1000.0).round() as u64;
         let text = std::fs::read_to_string(&sample_file).map_err(|e| format!("{file}: no samples: {e}"))?;
         let (base, samples) = parse_samples(&text).ok_or_else(|| format!("{file}: unreadable samples"))?;
         let at: Vec<u64> = samples.iter().map(|(a, _)| *a).collect();
@@ -317,6 +319,7 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
             "ok": true,
             "exit": code,
             "ms": ms,
+            "cpu_ms": cpu_ms,
             "samples": samples.len(),
             "rows": table,
             "lines": lines,
@@ -329,9 +332,10 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
         Err(e) => return Report::failed(json!({ "ok": false, "error": e }), format!("error: {e}\n"), EXIT_FAILED),
     };
     let mut text = format!(
-        "{}: {} samples over a run of {} ms (starting and ending the process included), exit code {}; time \
-         differs from run to run (to time a change, `anvil compare` the old and the new)\n",
-        file, v["samples"], v["ms"], v["exit"]
+        "{}: {} samples over a run of {} ms (starting and ending the process included), {} ms of it on a \
+         processor (the rest it waited for one: a busy machine), exit code {}; time differs from run to run \
+         (to time a change, `anvil compare` the old and the new)\n",
+        file, v["samples"], v["ms"], v["cpu_ms"], v["exit"]
     );
     if v["samples"] == 0 {
         text.push_str(

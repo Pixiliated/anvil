@@ -449,6 +449,16 @@ fn bytes_end(bytes: &[u8], start: usize) -> Option<usize> {
 }
 
 /// The value of the two hex digits after `\x` at `at` (the `\`), or None.
+/// `end`, moved on past the rest of a character it falls inside, and at most the end: a span
+/// that ends inside one cannot be shown (round seventeen's `"\é"` stopped every command).
+fn whole_chars(bytes: &[u8], end: usize) -> usize {
+    let mut end = end.min(bytes.len());
+    while end < bytes.len() && bytes[end] & 0xC0 == 0x80 {
+        end += 1;
+    }
+    end
+}
+
 fn hex_escape(bytes: &[u8], at: usize) -> Option<u8> {
     let digit = |b: u8| (b as char).to_digit(16);
     Some((digit(*bytes.get(at + 2)?)? * 16 + digit(*bytes.get(at + 3)?)?) as u8)
@@ -483,7 +493,7 @@ fn lex_bytes(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
                         None => {
                             return Err(Diagnostic::new(
                                 "E0002",
-                                Span::new(*i, (*i + 4).min(bytes.len())),
+                                Span::new(*i, whole_chars(bytes, *i + 4)),
                                 "`\\x` takes two hex digits: `\\x00` to `\\xff`",
                             ))
                         }
@@ -491,7 +501,7 @@ fn lex_bytes(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
                     _ => {
                         return Err(Diagnostic::new(
                             "E0002",
-                            Span::new(*i, (*i + 2).min(bytes.len())),
+                            Span::new(*i, whole_chars(bytes, *i + 2)),
                             "unknown escape; valid escapes in bytes are \\n \\r \\t \\\" \\\\ \\0 \\xNN",
                         ))
                     }
@@ -586,7 +596,7 @@ fn lex_string(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
                         _ => {
                             return Err(Diagnostic::new(
                                 "E0002",
-                                Span::new(*i, (*i + 4).min(bytes.len())),
+                                Span::new(*i, whole_chars(bytes, *i + 4)),
                                 "`\\x` in a str takes `\\x00` to `\\x7f`: a str is UTF-8",
                             )
                             .note("for any byte, write a bytes literal: b\"\\xff\"", None))
@@ -595,7 +605,7 @@ fn lex_string(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
                     _ => {
                         return Err(Diagnostic::new(
                             "E0002",
-                            Span::new(*i, (*i + 2).min(bytes.len())),
+                            Span::new(*i, whole_chars(bytes, *i + 2)),
                             "unknown escape; valid escapes are \\n \\r \\t \\\" \\\\ \\0 \\xNN",
                         ))
                     }

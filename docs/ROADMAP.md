@@ -431,6 +431,22 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M75: Proving ground, seventeenth round (v0.76)
+- [x] Fresh agents built a job scheduler (2 million jobs, 100000 workers) and totals by group (3
+  million rows in a million groups), and gave round sixteen's routes `via` questions and `--avoid`,
+  from the specification alone: 143/143, 150/150 and 159/159 hidden tests; the scheduler takes
+  0.96x to 1.06x Rust's time, the totals 0.41x to 0.50x, the routes 0.93x to 0.96x
+- [x] What they found: `"\é"` crashed every command; no tuple in `let ... else`; a missing import
+  also called names unused, with a wrong fix; a golden's stderr lost bytes that are not UTF-8;
+  `golden add` wrote an empty argument an editor could break; `mutate` promised 65 s and took 11
+  minutes; an allow on one constant hid a real mutant of the next; a usage finding named a 4-step
+  run's +75% over 5504 more steps; `hot` gave no processor time on a busy machine; and, found
+  checking the scheduler again, `usage` called every golden case gone while one case differed
+- [ ] Left for next: arrays of an ordered type ordered (a tally's keys); a way to give the contract
+  lint parameters that must agree (jobs that index into this text); a one-argument call over 100
+  columns kept on one line; a check that one golden case costs at most twice another; why a native
+  build with fewer steps ran slower (the scheduler's last design)
+
 ## M74: What round sixteen asked for (v0.75)
 - [x] Tuples: `(A, B)` values, parts by place, `let (a, b): (A, B) = ...`, `(a, b) = ...`, and an
   order part by part; several results from one function come back in registers

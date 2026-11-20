@@ -204,7 +204,8 @@ item. A constant that nothing reads is an error (E0340), and no local may take i
 A value that needs a call, or an array or a map, is a function that returns it. `anvil mutate`
 mutates constants as it does the literals in functions, against every run; `allow mutants "why"`
 before a constant is the only allow it takes, and before the first of a run of constants (lines
-with no blank line between them, as one doc comment covers them) it covers the run.
+with no blank line between them, as one doc comment covers them) it covers the run: each mutant it
+lets survive in a constant after the first says which allow covers it (a blank line ends a run).
 
 ### Moves
 
@@ -723,6 +724,9 @@ fn split(s: str, at: i64) -> (str, str) {
 }
 
 let (head, tail): (str, str) = split(s: line, at: 5);   // each name takes a part, in order
+let (at, ten): (i64, i64) = find(xs, x) else {           // of the tuple an Option or Result holds
+    continue;
+};
 let p: (i64, str) = (3, "x");
 let n: i64 = p.0;                                        // parts by place: p.0, p.1, p.0.1
 (table, total) = step(table: table, k: k);               // several places assigned at once
@@ -733,7 +737,8 @@ let todo: Heap[(i64, i64, i64)] = heap_of([(0, 0, start)]); // ordered: distance
   gives several results by returning one. `t.0` and `t.1` read its parts, and `t.0 = x` changes one
   in a `var`, as fields are read and changed.
 - `let (a, b): (A, B) = value;` (or `var`) gives each name its part, in order; the binding states
-  the tuple's type, as every binding states its type, and `_` takes no part. `(a, b) = value;`
+  the tuple's type, as every binding states its type, and `_` takes no part. With `else`, as in a
+  `let ... else`, the value is an Option or a Result of that tuple. `(a, b) = value;`
   assigns the parts to places, left to right, after the value is worked out, so `(a, b) = (b, a)`
   swaps them. Taking a tuple apart is a step for the value and one for each name.
 - Tuples compare with `==` and `!=`. When every part is ordered (i64, f64, str, bytes, or a tuple of
@@ -1309,7 +1314,8 @@ anvil watch [--native] [--runs N]           verify, and again after every change
 ```
 
 A **golden** (`golden/<file>.out`) is a program's approved output: its exit code, its panic
-message if any, the lines it wrote with eprint (`stderr: ...`), each file it wrote, kept in memory
+message if any, the lines it wrote with eprint (`stderr: ...`, or `stderr-bytes: 62 ff 63` in hex
+for a line that is not UTF-8, so it is compared byte for byte), each file it wrote, kept in memory
 (`wrote: data/out.bin (1200 bytes, fnv 5bfbf4692c663c45)`: its length and FNV-1a hash, by path,
 and for a file of at most 512 bytes its bytes too, to be read when it is approved: `text:` lines
 for text that ends with a newline and has no control characters but tabs, else `bytes:` lines of
@@ -1324,10 +1330,10 @@ its stdin, or `--stdin-text TEXT` the text itself, with nothing added; a case is
 or `api`, which name the file's approved usage and API beside its goldens; with no CASE it writes the
 file's own `golden/<file>.in` (`golden check` lists each case not approved yet on lines of its own,
 with its arguments, its stdin's size and the first lines it prints now); an input already there is
-never written over): a line `arg: VALUE` per argument (`arg-quoted: "> "` for one with spaces or
-tabs at an end, or control characters, which an editor could strip or a line could not hold: in
-double quotes, with the escapes `\"`, `\\`, `\n`, `\r`, `\t` and `\u{1b}`; `golden add` writes that
-form for those) and
+never written over): a line `arg: VALUE` per argument (`arg-quoted: "> "` for one that is empty, has
+spaces or tabs at an end, or control characters, which an editor could strip or a line could not
+hold: in double quotes, with the escapes `\"`, `\\`, `\n`, `\r`, `\t` and `\u{1b}`; `golden add` writes
+that form for those) and
 `env: NAME=value` per variable, then
 `---`, then the stdin byte for byte (with no stdin, the `---` line may be left out). Without one,
 it runs with none of them. A program can
@@ -1404,7 +1410,9 @@ a branch there either. It is built with its lines: each statement stores its lin
 starts, so each sample also names the line running then, inlined code included, and the ten lines
 with the most samples are listed with their source (a call's time goes to the lines it runs; the
 store costs a little on each statement). With `--release` it samples a release build, as a program ships;
-more is compiled into its caller there. The numbers differ from run to run and nothing compares them. It
+more is compiled into its caller there. The numbers differ from run to run and nothing compares them;
+beside the run's length it says how much of it the program was on a processor, the rest being time it
+waited for one on a busy machine. It
 runs one `parallel_map` worker, as `measure` does, and a single worker runs on the thread that called
 `parallel_map`, so the work is sampled where it is done. `anvil profile`
 is the exact count, in the interpreter, of steps, bytes and copies; use `hot` first to see whether
@@ -1544,7 +1552,10 @@ variable every input sets before reading it (which the compiler cannot see) is a
 and a survivor in code whose runs have no approved usage yet says that approving it may kill it.
 
 Sentinel numbers breed survivors: where `-1` means none and only `< 0` is tested, `-2` does as
-well; an `Option` has no such neighbour. Some survivors change nothing a program can see, like
+well; an `Option` has no such neighbour. So do comparisons that answer -1, 0 or 1 when callers
+read only the sign (`2` does as well as `1`), and `<` under a guard `if x != y` (where `<=` gives
+the same): a function `less(a, b) -> bool` written as `if a < b { return true; } if b < a {
+return false; }` leaves no such room. Some survivors change nothing a program can see, like
 `<` for `<=` in a `min`, where both pick
 the same value when the two are equal. Bit idioms make them too: in `x & (x - 1)` (drop the
 lowest set bit), `x - 2` drops the same bit when bit 0 is never set; `x - (x & -x)` says the same
@@ -1566,8 +1577,9 @@ value differed but that no test looked at, then those whose value never differed
 gives, or a placeholder overwritten before any read), then those no test reaches; `--json` gives
 each one's `kind` and the counts in `survivor_kinds`. Mutation testing is not part of `verify`: it runs every test once per mutant.
 The standard library's modules, which ship in the binary, are measured by their own tests. While it runs, `mutate` says on stderr how many
-mutants it has, how long the unchanged runs took and so the longest the whole run could take, and
-every 15 seconds how many are done.
+mutants it has and how long the unchanged runs took, and every 15 seconds how many are done and
+about how long is left at the pace so far (a mutant is checked before it runs, and one that loops
+runs to its step limit, so the unchanged runs alone do not say how long it takes).
 
 `anvil-mcp` serves the same commands, except `watch` and `lsp`, as MCP tools over stdio (`type-at` is
 `type_at`, `golden check` is `golden_check`), with the same arguments and the same JSON; a

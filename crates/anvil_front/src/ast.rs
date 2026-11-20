@@ -253,13 +253,15 @@ pub enum StmtKind {
         init: Expr,
         otherwise: Option<LetElse>,
     },
-    /// `let (a, b): (A, B) = value;`: each name takes its part of a tuple.
+    /// `let (a, b): (A, B) = value;`: each name takes its part of a tuple; with `else`, of the
+    /// tuple an Option or a Result holds.
     LetParts {
         mutable: bool,
         kw_span: Span,
         names: Vec<Ident>,
         ty: TypeExpr,
         init: Expr,
+        otherwise: Option<LetElse>,
     },
     /// `target = value;`, or `target = value else { ... };` with an Option or a Result whose value
     /// is assigned, the `else` taken as a `let ... else` takes it.

@@ -877,6 +877,21 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M75 (v0.76)
+
+- **Names under an unknown name are not called unused.** The code under a call that did not resolve
+  is not fully checked, so what it reads and assigns is not known; the E0340 or E0341 comes once
+  the import is there, and a fix built on half a check is never offered.
+- **A golden's stderr is bytes, its lines text where they can be.** Lines that are UTF-8 are written
+  as before, so no golden changes; only a line that is not becomes `stderr-bytes:` hex, compared
+  byte for byte as stdout is.
+- **An allow on a run of constants stays, and says what it covers.** Round sixteen needed it for
+  tags; round seventeen's hid a real mutant behind it. Naming the covering allow beside each mutant
+  it excuses makes a misplaced one visible without one allow per constant.
+- **`mutate` estimates from its own pace, not from the unchanged runs.** A mutant is checked before
+  it runs and one that loops runs to its step limit, so the unchanged runs say little; an estimate
+  is only given once mutants have ended.
+
 ## M74 (v0.75)
 
 - **Tuples are built-in structs, not a new kind of value.** `(i64, str)` is a struct whose fields

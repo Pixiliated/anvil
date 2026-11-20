@@ -366,6 +366,9 @@ struct LocalMeta {
 
 /// Per-function (or per-test) state while checking a body.
 struct Body {
+    /// How many errors there were when it began: an unknown name among those after leaves the
+    /// code under it unchecked, so what that code reads and assigns is not known.
+    errors_at: usize,
     /// Where each function literal in it starts, in the order met: a literal is named by its
     /// place here, so lines added elsewhere keep its name.
     literals: Vec<usize>,
@@ -1634,6 +1637,7 @@ impl<'a> Checker<'a> {
         noalloc: Option<Span>,
     ) -> Body {
         Body {
+            errors_at: self.diags.len(),
             literals: Vec::new(),
             locals: Vec::new(),
             meta: Vec::new(),
@@ -1832,17 +1836,26 @@ impl<'a> Checker<'a> {
 
     /// `let (a, b): (A, B) = e;`: `e` held in a hidden local, then each name takes its part, in
     /// order. The statements before the last go in `b.before`.
-    fn let_parts(
-        &mut self,
-        b: &mut Body,
-        mutable: bool,
-        kw_span: Span,
-        names: &[ast::Ident],
-        ty: &ast::TypeExpr,
-        init: &ast::Expr,
-    ) -> Option<Stmt> {
+    fn let_parts(&mut self, b: &mut Body, s: &ast::Stmt) -> Option<Stmt> {
+        let StmtKind::LetParts { mutable, kw_span, names, ty, init, otherwise } = &s.kind else {
+            unreachable!("a let of parts")
+        };
+        let (mutable, kw_span) = (*mutable, *kw_span);
         let t = self.resolve_type(ty);
-        let e = self.value(b, init, &t);
+        let e = match otherwise {
+            None => self.value(b, init, &t),
+            // With `else`: the match that leaves when there is no value goes first, and the parts
+            // are taken from the value it binds.
+            Some(other) => {
+                let Some(got) = self.parts_else(b, init, &t, other) else {
+                    for n in names {
+                        self.failed_imports.insert(n.name.clone());
+                    }
+                    return None;
+                };
+                got
+            }
+        };
         let parts = match self.tuple_parts(&t) {
             Some(p) if p.len() == names.len() => p.clone(),
             _ if t == Ty::Error => {
@@ -1893,6 +1906,48 @@ impl<'a> Checker<'a> {
         let last = out.pop();
         b.before.extend(out);
         last
+    }
+
+    /// `let (a, b): T = e else { ... };`: the match on `e` goes before, binding its value to a
+    /// hidden local, which is read as the tuple.
+    fn parts_else(&mut self, b: &mut Body, init: &ast::Expr, t: &Ty, other: &ast::LetElse) -> Option<Expr> {
+        let e = self.expr(b, init);
+        let enum_id = match &e.ty {
+            Ty::Enum(id)
+                if self.enums[*id].name.starts_with("Option[") || self.enums[*id].name.starts_with("Result[") =>
+            {
+                *id
+            }
+            Ty::Error => return None,
+            other_ty => {
+                let shown = self.show(other_ty);
+                self.err(Diagnostic::new(
+                    "E0352",
+                    init.span,
+                    format!("`let ... else` takes an Option or a Result, not {shown}"),
+                ));
+                return None;
+            }
+        };
+        let value_ty = self.enums[enum_id].variants[0].fields[0].1.clone();
+        if value_ty != *t && *t != Ty::Error {
+            let (holds, declared) = (self.show(&value_ty), self.show(t));
+            self.err(Diagnostic::new(
+                "E0300",
+                init.span,
+                format!("this holds {holds}, but the tuple is declared {declared}"),
+            ));
+            return None;
+        }
+        let (bindings, body) = self.else_arm(b, other, enum_id, "let");
+        let held = self.hidden(b, e.ty.clone());
+        let got = self.hidden(b, value_ty.clone());
+        let arms = vec![
+            Arm { variant: 0, also: Vec::new(), bindings: vec![(0, got)], body: Vec::new() },
+            Arm { variant: 1, also: Vec::new(), bindings, body },
+        ];
+        b.before.push(Stmt::Match { held, scrutinee: e, arms });
+        Some(Expr { kind: ExprKind::Local(got), ty: value_ty })
     }
 
     /// `(a, b) = e;`: `e` held in a hidden local, then each place, left to right, takes its part.
@@ -2173,6 +2228,12 @@ impl<'a> Checker<'a> {
     }
 
     fn finish_locals(&mut self, b: &Body) {
+        // Under an unknown name (a missing import, say), names read or assigned in code that was not
+        // checked would be called unused: round seventeen's `var at` was, with a fix to make it
+        // `let`. Those are said once the name is known.
+        if self.diags.get(b.errors_at..).is_some_and(|d| d.iter().any(|d| d.code == "E0200")) {
+            return;
+        }
         for (id, m) in b.meta.iter().enumerate() {
             let name = &b.locals[id].name;
             // A method may ignore `self` (an interface asks for the method, not for its use).
@@ -2947,9 +3008,7 @@ impl<'a> Checker<'a> {
                 let id = self.declare_local(b, name, t, meta);
                 Stmt::Let(id, e)
             }
-            StmtKind::LetParts { mutable, kw_span, names, ty, init } => {
-                return self.let_parts(b, *mutable, *kw_span, names, ty, init)
-            }
+            StmtKind::LetParts { .. } => return self.let_parts(b, s),
             StmtKind::Assign { target, value, otherwise: Some(other) } => {
                 return self.assign_else(b, s, target, value, other);
             }
@@ -5962,9 +6021,9 @@ fn breaks_out(stmts: &[ast::Stmt]) -> bool {
                 })
         }
         StmtKind::Match { arms, .. } => arms.iter().any(|a| breaks_out(&a.body.stmts)),
-        StmtKind::Let { otherwise: Some(o), .. } | StmtKind::Assign { otherwise: Some(o), .. } => {
-            breaks_out(&o.body.stmts)
-        }
+        StmtKind::Let { otherwise: Some(o), .. }
+        | StmtKind::LetParts { otherwise: Some(o), .. }
+        | StmtKind::Assign { otherwise: Some(o), .. } => breaks_out(&o.body.stmts),
         _ => false,
     })
 }

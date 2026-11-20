@@ -133,7 +133,12 @@ impl Sites<'_> {
                     self.block(&other.body);
                 }
             }
-            StmtKind::LetParts { init, .. } => self.expr(init),
+            StmtKind::LetParts { init, otherwise, .. } => {
+                self.expr(init);
+                if let Some(other) = otherwise {
+                    self.block(&other.body);
+                }
+            }
             StmtKind::Assign { target, value, otherwise } => {
                 self.expr(target);
                 self.expr(value);
@@ -318,6 +323,10 @@ struct Found {
     excused: Vec<Excuse>,
     /// The functions left alone because only tests use them (of those in `only`).
     helpers: Vec<String>,
+    /// Each constant an allow on another covers (the allow sits before the first of their run),
+    /// with that other's name: said beside each mutant it lets survive, since round seventeen's
+    /// allow for a hash's start also let a real mutant of the next constant through unseen.
+    covered_by: HashMap<String, String>,
 }
 
 /// The words of a piece of source: every name it could use, and more (locals, fields, words in
@@ -412,18 +421,23 @@ fn mutants(src: &SourceFile, file: &ast::File, only: Option<&[String]>) -> Found
     let mut left_alone = Vec::new();
     // An `allow mutants` before the first of a run of constants (no blank line between them, as
     // one doc comment covers them) covers the run: tags that only need to differ come in runs.
-    let mut run: Option<(usize, usize)> = None; // (where the run starts, where its allow's const is)
+    // (where the run starts, where its allow's const is, that const's name)
+    let mut run: Option<(usize, usize, String)> = None;
+    let mut covered_by = HashMap::new();
     for item in &file.items {
         if let Item::Const(c) = item {
             let starts = crate::proj::first_of_const_run(&src.text, c.name.span.start);
             if c.allows.iter().any(|a| a.lint.name == "mutants") {
-                run = Some((starts, c.name.span.start));
-            } else if run.is_some_and(|(s, _)| s != starts) {
+                run = Some((starts, c.name.span.start, c.name.name.clone()));
+            } else if run.as_ref().is_some_and(|(s, ..)| *s != starts) {
                 run = None;
             }
             if only.is_none_or(|o| o.contains(&c.name.name)) {
-                if let Some((_, at)) = run {
-                    allowed.push((c.name.name.clone(), at));
+                if let Some((_, at, owner)) = &run {
+                    allowed.push((c.name.name.clone(), *at));
+                    if *owner != c.name.name {
+                        covered_by.insert(c.name.name.clone(), owner.clone());
+                    }
                 }
                 sites.function = c.name.name.clone();
                 sites.line = EVERYWHERE;
@@ -454,7 +468,7 @@ fn mutants(src: &SourceFile, file: &ast::File, only: Option<&[String]>) -> Found
         sites.block(&d.body);
     }
     sites.out.sort_by_key(|m| (m.start, m.end));
-    Found { list: sites.out, allowed, excused: sites.excused, helpers: left_alone }
+    Found { list: sites.out, allowed, excused: sites.excused, helpers: left_alone, covered_by }
 }
 
 /// The spans of the values of `let` and `var` statements in `file` that no path reads, by what
@@ -500,7 +514,9 @@ fn dead_values(src: &SourceFile, file: &ast::File, program: &Program, name: &str
                     block(body, src, found, out)
                 }
                 StmtKind::Match { arms, .. } => arms.iter().for_each(|a| block(&a.body, src, found, out)),
-                StmtKind::Assign { otherwise: Some(o), .. } => block(&o.body, src, found, out),
+                StmtKind::Assign { otherwise: Some(o), .. } | StmtKind::LetParts { otherwise: Some(o), .. } => {
+                    block(&o.body, src, found, out)
+                }
                 _ => {}
             }
         }
@@ -1214,7 +1230,7 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
         Err(d) => return crate::diagnostics(std::slice::from_ref(&src), &d),
     };
     let only: Option<Vec<String>> = only.map(|o| o.split(',').map(|s| s.trim().to_string()).collect());
-    let Found { list, allowed, excused, helpers } = mutants(&src, &ast, only.as_deref());
+    let Found { list, allowed, excused, helpers, covered_by } = mutants(&src, &ast, only.as_deref());
     // A name the file does not declare is a mistake; one with nothing to change is said and passed.
     let mut nothing = Vec::new();
     if let Some(names) = &only {
@@ -1277,18 +1293,20 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
     drop(programs);
     let total = list.len();
     let show = crate::PROGRESS.load(Ordering::Relaxed);
+    // No time is promised before any mutant ran: a mutant is checked before it runs, and one that
+    // loops runs to its step limit, so round seventeen's "at most about 65 s" took 11 minutes. The
+    // pace measured as they end says how long is left.
     if show {
         let once = started.elapsed().as_secs_f64();
-        let most = once * total as f64 / threads.max(1) as f64;
         eprintln!(
             "mutate: {total} mutant(s) of {file}, against {}, on {threads} thread(s); the unchanged runs took \
-             {once:.1} s, so at most about {} if every mutant ran them all (each runs only those that reach \
-             its line, cheapest first, until one notices)",
+             {once:.1} s (each mutant runs only those that reach its line, cheapest first, until one \
+             notices; one that loops runs to its step limit); every 15 s a line says how long is left",
             names.join(", "),
-            duration(most)
         );
     }
     let next = AtomicUsize::new(0);
+    let began = Instant::now();
     let finished = Mutex::new((vec![None; total], 0usize, 0usize, Instant::now()));
     std::thread::scope(|scope| {
         for _ in 0..threads {
@@ -1304,7 +1322,13 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
                 }
                 if show && f.3.elapsed().as_secs() >= 15 {
                     f.3 = Instant::now();
-                    eprintln!("mutate: {} of {total} done, {} survived", f.1, f.2);
+                    let left = began.elapsed().as_secs_f64() * (total - f.1) as f64 / f.1 as f64;
+                    eprintln!(
+                        "mutate: {} of {total} done, {} survived; about {} left at this pace",
+                        f.1,
+                        f.2,
+                        duration(left)
+                    );
                 }
                 f.0[k] = Some(v);
             });
@@ -1382,8 +1406,15 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
             "invalid" => invalid += 1,
             "allowed" => {
                 allowed_to_survive += 1;
+                let by = match covered_by.get(&m.function) {
+                    Some(owner) => format!(
+                        " (by the allow on `{owner}`, which covers its run of constants; a blank line after \
+                         `{owner}` ends the run)"
+                    ),
+                    None => String::new(),
+                };
                 allowed_lines
-                    .push_str(&format!("{file}:{l}:{c} allowed: `{}` to `{}` in `{}`\n", m.from, m.to, m.function));
+                    .push_str(&format!("{file}:{l}:{c} allowed: `{}` to `{}` in `{}`{by}\n", m.from, m.to, m.function));
             }
             _ => {
                 survived += 1;

@@ -915,6 +915,15 @@ impl Parser {
         Ok(s)
     }
 
+    /// `else why { ... }` after a binding's value, if there is one.
+    fn let_else_tail(&mut self) -> PResult<Option<LetElse>> {
+        if !self.eat(&Tok::Else) {
+            return Ok(None);
+        }
+        let binding = if self.peek() == &Tok::LBrace { None } else { Some(self.ident("a name or `{`")?) };
+        Ok(Some(LetElse { binding, body: self.block()? }))
+    }
+
     fn bare_stmt(&mut self) -> PResult<Stmt> {
         let start = self.span();
         let kind = match self.peek() {
@@ -936,8 +945,9 @@ impl Parser {
                 let ty = self.type_expr()?;
                 self.expect(Tok::Assign)?;
                 let init = self.expr()?;
+                let otherwise = self.let_else_tail()?;
                 self.expect(Tok::Semi)?;
-                StmtKind::LetParts { mutable, kw_span, names, ty, init }
+                StmtKind::LetParts { mutable, kw_span, names, ty, init, otherwise }
             }
             Tok::Let | Tok::Var => {
                 let mutable = self.peek() == &Tok::Var;
@@ -952,12 +962,7 @@ impl Parser {
                 let ty = self.type_expr()?;
                 self.expect(Tok::Assign)?;
                 let init = self.expr()?;
-                let otherwise = if self.eat(&Tok::Else) {
-                    let binding = if self.peek() == &Tok::LBrace { None } else { Some(self.ident("a name or `{`")?) };
-                    Some(LetElse { binding, body: self.block()? })
-                } else {
-                    None
-                };
+                let otherwise = self.let_else_tail()?;
                 self.expect(Tok::Semi)?;
                 StmtKind::Let { mutable, kw_span, name, ty, init, otherwise }
             }

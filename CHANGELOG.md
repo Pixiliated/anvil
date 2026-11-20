@@ -3,6 +3,26 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.76.0
+- Proving ground, seventeenth round: a job scheduler, totals by group, and `via` questions and
+  `--avoid` for round sixteen's routes, built by fresh agents from the specification (143/143,
+  150/150 and 159/159 hidden tests; 0.41x to 1.06x Rust's time).
+- An unknown escape before a character of more than one byte (`"\é"`) is an error, not a crash of
+  every command.
+- `let (a, b): (A, B) = value else { ... };` takes apart the tuple an Option or a Result holds.
+- A function with an unknown name (a missing import) no longer also calls the names under it
+  unused or never reassigned (E0340, E0341), with a fix that would have been wrong.
+- A golden keeps stderr byte for byte: a line that is not UTF-8 is written `stderr-bytes:` in hex.
+  A golden approved before with such a line differs once, and is approved again after a look.
+- While a program's golden differs, `usage` leaves its golden cases unmeasured instead of calling
+  each one gone.
+- `golden add` writes an empty argument as `arg-quoted: ""`.
+- `mutate` no longer promises a time before it starts; every 15 seconds it says about how long is
+  left at the pace so far. A mutant an allow on another constant lets survive names that allow.
+- A usage finding over many runs names the run that grew most, and the one that grew most by share
+  when that is another.
+- `hot` says how much of its run the program was on a processor.
+
 ## 0.75.0
 - What round sixteen asked for and did not get in v0.74.
 - Tuples: `(A, B)` values and types, parts read and changed by place (`t.0`), taken apart by

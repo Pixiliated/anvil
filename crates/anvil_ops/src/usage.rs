@@ -154,6 +154,10 @@ pub(crate) struct Change {
     /// For `more`, how much it grew, in millionths of what was approved, so the biggest change
     /// of many can be named; 0 otherwise.
     pub grew: u64,
+    /// For `more`, how much it grew, in its count's own unit; 0 otherwise. A run of 4 steps that
+    /// takes 7 grew most by share, but round seventeen's 5504 more steps reading roads were the
+    /// change that mattered.
+    pub added: u64,
     /// For `more` and `less`, which count (an index into UNITS).
     pub unit: Option<usize>,
     /// Where it changed, by part, when the approved run's parts were kept (`usage approve` keeps
@@ -218,6 +222,7 @@ fn changes(approved: &[Usage], now: &Measured, inputs: u64) -> Vec<Change> {
                 text: format!("{} is not approved yet", u.line()),
                 run: u.run.clone(),
                 grew: 0,
+                added: 0,
                 unit: None,
                 moved: Vec::new(),
             });
@@ -239,6 +244,7 @@ fn changes(approved: &[Usage], now: &Measured, inputs: u64) -> Vec<Change> {
                 text: format!("{}: {old} -> {new} {unit} ({sign}{d}{pct}){}", u.run, other_inputs(u)),
                 run: u.run.clone(),
                 grew,
+                added: if kind == "more" { d } else { 0 },
                 unit: Some(k),
                 moved: Vec::new(),
             });
@@ -246,7 +252,9 @@ fn changes(approved: &[Usage], now: &Measured, inputs: u64) -> Vec<Change> {
     }
     for a in approved {
         let measured = now.runs.iter().any(|u| u.run == a.run);
-        let skipped = now.skipped.iter().any(|(r, _)| *r == a.run);
+        // Main not measured leaves its golden cases unmeasured too: they are not gone (round
+        // seventeen's jobs had fifteen called so when one case's output differed).
+        let skipped = now.skipped.iter().any(|(r, _)| *r == a.run || (r == "main" && a.run.starts_with("main `")));
         // A run gone and a new one with the same counts is one renamed (a test retitled, or
         // examples numbered anew): said as that, not as one lost and one added.
         let renamed = (!measured && !skipped)
@@ -262,6 +270,7 @@ fn changes(approved: &[Usage], now: &Measured, inputs: u64) -> Vec<Change> {
                 text: format!("{} is now {to}, with the same counts", a.run),
                 run: to,
                 grew: 0,
+                added: 0,
                 unit: None,
                 moved: Vec::new(),
             };
@@ -273,6 +282,7 @@ fn changes(approved: &[Usage], now: &Measured, inputs: u64) -> Vec<Change> {
                 text: format!("{}: approved, but it no longer runs", a.run),
                 run: a.run.clone(),
                 grew: 0,
+                added: 0,
                 unit: None,
                 moved: Vec::new(),
             });
@@ -414,7 +424,14 @@ impl Checked {
                         c.text
                     )],
                     many => {
-                        let most = many.iter().max_by_key(|c| c.grew).expect("more than one");
+                        // The most added, and the most by share when that is another change.
+                        let most = many.iter().max_by_key(|c| c.added).expect("more than one");
+                        let share = many.iter().max_by_key(|c| c.grew).expect("more than one");
+                        let most_text = if std::ptr::eq(*most, *share) || share.grew <= most.grew {
+                            most.text.clone()
+                        } else {
+                            format!("{}; by share, {}", most.text, share.text)
+                        };
                         let runs = {
                             let mut r: Vec<&str> = many.iter().map(|c| c.run.as_str()).collect();
                             r.dedup();
@@ -425,7 +442,7 @@ impl Checked {
                              in `anvil usage {f}`; if that is meant, `anvil usage approve {f}` (or `anvil \
                              verify --approve-usage`)",
                             many.len(),
-                            most.text
+                            most_text
                         )]
                     }
                 }

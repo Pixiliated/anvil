@@ -10,6 +10,7 @@
 //! panic: index 3 out of bounds for length 3 at src/main.anv:7:22
 //! panic: (each further line of a panic's text says `panic:` too)
 //! stderr: a line the program wrote with eprint
+//! stderr-bytes: 62 ff 63 (a line of stderr that is not UTF-8, in hex)
 //! wrote: out/small.bin (5 bytes, fnv 4a02723deb580229)
 //! bytes: 4c 5a 53 31 00                                   |LZS1.|
 //! ---
@@ -84,10 +85,11 @@ impl Input {
 }
 
 /// The line an input file gives an argument on: `arg: VALUE` as it is, or `arg-quoted: "..."` when
-/// VALUE has blanks at an end or control characters, which an editor could strip or no line could
-/// hold (round fifteen's `-p '> '` rested on a trailing space).
+/// VALUE is empty, has blanks at an end or control characters, which an editor could strip (the
+/// space after `arg:` included) or no line could hold (round fifteen's `-p '> '` rested on a
+/// trailing space, round seventeen's `--avoid ""` on the space after `arg:`).
 pub fn arg_line(a: &str) -> String {
-    let blank_end = a.starts_with([' ', '\t']) || a.ends_with([' ', '\t']);
+    let blank_end = a.is_empty() || a.starts_with([' ', '\t']) || a.ends_with([' ', '\t']);
     if !blank_end && !a.chars().any(char::is_control) {
         return format!("arg: {a}\n");
     }
@@ -265,8 +267,9 @@ pub struct Output {
     pub panic: Option<String>,
     /// Byte for byte: output that is not UTF-8 is compared as it is.
     pub stdout: Vec<u8>,
-    /// What eprint wrote (the panic message is apart).
-    pub stderr: String,
+    /// What eprint wrote (the panic message is apart), byte for byte: round seventeen's `b\xffc`
+    /// and `b\u{fffd}c` were one golden while it was kept as text.
+    pub stderr: Vec<u8>,
     /// The files the run wrote (kept in memory), by path.
     pub files: Vec<Written>,
 }
@@ -343,8 +346,20 @@ impl Output {
                 s.push_str(&format!("panic: {line}\n"));
             }
         }
-        for line in self.stderr.lines() {
-            s.push_str(&format!("stderr: {line}\n"));
+        // Lines as `str::lines` makes them (a CR before each LF dropped); one that is not UTF-8 is
+        // given in hex, so no byte is lost.
+        let mut lines: Vec<&[u8]> = self.stderr.split(|&b| b == b'\n').collect();
+        if lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        for line in lines {
+            match std::str::from_utf8(line) {
+                Ok(t) => s.push_str(&format!("stderr: {}\n", t.strip_suffix('\r').unwrap_or(t))),
+                Err(_) => s.push_str(&format!(
+                    "stderr-bytes: {}\n",
+                    line.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ")
+                )),
+            }
         }
         for w in &self.files {
             s.push_str(&format!("wrote: {} ({})\n", w.path, w.summary()));
@@ -366,7 +381,7 @@ impl Output {
         let stdout = &bytes[at + 4..];
         let mut exit = None;
         let mut panic = None;
-        let mut stderr = String::new();
+        let mut stderr: Vec<u8> = Vec::new();
         let mut files: Vec<Written> = Vec::new();
         // Whether each file's bytes are shown as text (`text:`) or not (`bytes:`), once seen.
         let mut forms: Vec<Option<bool>> = Vec::new();
@@ -379,8 +394,13 @@ impl Output {
                     None => v.to_string(),
                 });
             } else if let Some(v) = line.strip_prefix("stderr: ") {
-                stderr.push_str(v);
-                stderr.push('\n');
+                stderr.extend_from_slice(v.as_bytes());
+                stderr.push(b'\n');
+            } else if let Some(v) = line.strip_prefix("stderr-bytes: ") {
+                for x in v.split_whitespace() {
+                    stderr.push(u8::from_str_radix(x, 16).map_err(|_| format!("bad byte `{x}` in `{line}`"))?);
+                }
+                stderr.push(b'\n');
             } else if let Some(v) = line.strip_prefix("wrote: ") {
                 files.push(written_line(v).ok_or_else(|| format!("bad `wrote:` line `{line}`"))?);
                 forms.push(None);
@@ -407,7 +427,8 @@ impl Output {
                 }
             } else {
                 return Err(format!(
-                    "unknown header line `{line}`; expected `exit:`, `panic:`, `stderr:`, `wrote:`, `text:` or `bytes:`"
+                    "unknown header line `{line}`; expected `exit:`, `panic:`, `stderr:`, `stderr-bytes:`, `wrote:`, `text:` or \
+                     `bytes:`"
                 ));
             }
         }
@@ -443,9 +464,12 @@ impl Output {
             "exit": self.exit,
             "panic": self.panic,
             "stdout": String::from_utf8_lossy(&self.stdout),
-            "stderr": self.stderr,
+            "stderr": String::from_utf8_lossy(&self.stderr),
             "files": files
         });
+        if std::str::from_utf8(&self.stderr).is_err() {
+            j["stderr_hex"] = json!(self.stderr.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        }
         // Output that is not UTF-8 is also given exactly.
         if std::str::from_utf8(&self.stdout).is_err() {
             j["stdout_hex"] = json!(self.stdout.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -488,7 +512,14 @@ pub fn difference(want: &Output, got: &Output) -> Option<String> {
         return Some(format!("exits with {}, approved {}", got.exit, want.exit));
     }
     output_differs(&want.stdout, &got.stdout)
-        .or_else(|| lines_differ("stderr", &want.stderr, &got.stderr))
+        .or_else(|| {
+            (want.stderr != got.stderr).then(|| {
+                let (w, g) = (String::from_utf8_lossy(&want.stderr), String::from_utf8_lossy(&got.stderr));
+                lines_differ("stderr", &w, &g).unwrap_or_else(|| {
+                    "stderr differs in bytes that are not UTF-8 (see its `stderr-bytes:` lines)".into()
+                })
+            })
+        })
         .or_else(|| files_differ(&want.files, &got.files))
 }
 
@@ -618,7 +649,7 @@ pub(crate) fn interpret_reaching(
     });
     let (counts, files) = counts;
     let stdout = bytes;
-    let stderr = String::from_utf8_lossy(&err).into_owned();
+    let stderr = err;
     match outcome {
         anvil_interp::Outcome::Exit(exit) => Ok((Output { exit, panic: None, stdout, stderr, files }, counts, entered)),
         anvil_interp::Outcome::Panicked(m) => {
@@ -784,21 +815,25 @@ pub(crate) fn run_native(
     });
     let out = child.wait_with_output().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
     let _ = writer.join();
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut err = out.stderr;
     let stdout = out.stdout;
     let exit = out.status.code().ok_or("the executable was killed")?;
-    if let Some(at) = stderr.find("anvil runtime error: ") {
-        return Err(format!("runtime error: {}", stderr[at + 21..].trim_end()));
+    const RUNTIME: &[u8] = b"anvil runtime error: ";
+    if let Some(at) = err.windows(RUNTIME.len()).position(|w| w == RUNTIME) {
+        return Err(format!("runtime error: {}", String::from_utf8_lossy(&err[at + RUNTIME.len()..]).trim_end()));
     }
-    // A panic is the last line of stderr; what eprint wrote comes before it.
-    let mut err = stderr.into_owned();
+    // A panic is the last line of stderr; what eprint wrote comes before it, byte for byte.
     let mut panic = None;
     if exit == PANIC_EXIT_CODE {
-        let body = err.strip_suffix('\n').unwrap_or(&err);
+        let body = err.strip_suffix(b"\n").unwrap_or(&err);
         // A panic's text can run over several lines, and comes last.
-        let start = body.rfind("\npanic: ").map(|i| i + 1).or(body.starts_with("panic: ").then_some(0));
+        let start = body
+            .windows(8)
+            .rposition(|w| w == b"\npanic: ")
+            .map(|i| i + 1)
+            .or(body.starts_with(b"panic: ").then_some(0));
         if let Some(start) = start {
-            panic = Some(body[start + "panic: ".len()..].to_string());
+            panic = Some(String::from_utf8_lossy(&body[start + "panic: ".len()..]).into_owned());
             err.truncate(start);
         }
     }

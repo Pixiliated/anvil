@@ -588,6 +588,10 @@ impl Printer<'_> {
                 let kw = if *mutable { "var" } else { "let" };
                 Some((format!("{kw} {}: {} = ", name.name, self.ty(ty)), init, other))
             }
+            StmtKind::LetParts { mutable, names, ty, init, otherwise: Some(other), .. } => {
+                let kw = if *mutable { "var" } else { "let" };
+                Some((format!("{kw} ({}): {} = ", parts_of(names), self.ty(ty)), init, other))
+            }
             StmtKind::Assign { target, value, otherwise: Some(other) } => {
                 Some((format!("{} = ", self.expr(target)), value, other))
             }
