@@ -453,6 +453,7 @@ fn lex_bytes(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
             None | Some(b'\n') => {
                 return Err(Diagnostic::new("E0002", Span::new(start, *i), "unterminated bytes literal"));
             }
+            Some(&c) if c < 0x20 && c != b'\t' => return Err(raw_control(c, *i)),
             Some(b'"') => {
                 *i += 1;
                 break;
@@ -524,6 +525,22 @@ fn string_end(bytes: &[u8], start: usize) -> Option<usize> {
     }
 }
 
+/// A control character written as itself in a string or bytes literal, at `at`: round sixteen's
+/// route had carriage returns from a shell edit sit unseen in seven literals until a test's output
+/// showed `\r\n`. A tab may stand as itself; the others are written as escapes.
+fn raw_control(c: u8, at: usize) -> Diagnostic {
+    let escape = match c {
+        b'\r' => "\\r".to_string(),
+        0 => "\\0".to_string(),
+        _ => format!("\\x{c:02x}"),
+    };
+    let what = if c == b'\r' { "a carriage return (CR)".to_string() } else { format!("control character {c:#04x}") };
+    let span = Span::new(at, at + 1);
+    Diagnostic::new("E0002", span, format!("{what} written as itself in a string literal; write it as `{escape}`"))
+        .note("only a tab may stand as itself; a line break or CR in a file is easy to put there unseen", None)
+        .fix1(FixKind::Mechanical, format!("write it as `{escape}`"), span, &escape)
+}
+
 /// A string literal starting at `"`. `{expr}` interpolates; `{{` and `}}` are literal braces.
 fn lex_string(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
     let bytes = text.as_bytes();
@@ -537,6 +554,7 @@ fn lex_string(text: &str, i: &mut usize) -> Result<Token, Diagnostic> {
                 // No fix: where the string should end is a guess, and a wrong guess compiles.
                 return Err(Diagnostic::new("E0002", Span::new(start, *i), "unterminated string literal"));
             }
+            Some(&c) if c < 0x20 && c != b'\t' => return Err(raw_control(c, *i)),
             Some(b'"') => {
                 *i += 1;
                 break;

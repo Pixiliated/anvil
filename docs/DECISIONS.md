@@ -877,6 +877,18 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M73 (v0.74)
+
+- **Layout stops `check`, `build` and `verify`, not `test` and `run`.** A program in any other
+  layout still has one meaning, so running it says nothing false; the error comes after what they
+  print. Everything that keeps or ships the file still refuses it, so no file stays out of layout.
+- **A control character in a literal is an error, not a lint.** Nobody means a raw CR there that
+  `\r` would not say better, and an editor or a shell can put one in unseen; `fix` writes it.
+- **`result` is a keyword only where a value is read.** A field or a method is always read after a
+  `.`, so it cannot be taken for the ensures' value; a local still cannot be named so.
+- **One allow covers a run of constants, as one doc does.** Tags that only need to differ come in
+  runs; a blank line ends the run, so the allow's reach is visible.
+
 ## M71 (v0.72)
 
 - **A `match` of four or more variants is a jump table.** Cranelift's `br_table`, written as a C

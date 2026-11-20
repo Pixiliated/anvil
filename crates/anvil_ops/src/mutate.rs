@@ -409,11 +409,20 @@ fn mutants(src: &SourceFile, file: &ast::File, only: Option<&[String]>) -> Found
     let mut allowed = Vec::new();
     let helpers = test_helpers(src, file);
     let mut left_alone = Vec::new();
+    // An `allow mutants` before the first of a run of constants (no blank line between them, as
+    // one doc comment covers them) covers the run: tags that only need to differ come in runs.
+    let mut run: Option<(usize, usize)> = None; // (where the run starts, where its allow's const is)
     for item in &file.items {
         if let Item::Const(c) = item {
+            let starts = crate::proj::first_of_const_run(&src.text, c.name.span.start);
+            if c.allows.iter().any(|a| a.lint.name == "mutants") {
+                run = Some((starts, c.name.span.start));
+            } else if run.is_some_and(|(s, _)| s != starts) {
+                run = None;
+            }
             if only.is_none_or(|o| o.contains(&c.name.name)) {
-                if c.allows.iter().any(|a| a.lint.name == "mutants") {
-                    allowed.push((c.name.name.clone(), c.name.span.start));
+                if let Some((_, at)) = run {
+                    allowed.push((c.name.name.clone(), at));
                 }
                 sites.function = c.name.name.clone();
                 sites.line = EVERYWHERE;
@@ -1312,6 +1321,9 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
     // allowed function: an allow made stale that way may still have a true reason.
     let mut slower_in_span = vec![0usize; excused.len()];
     let mut slower_in_fn: HashMap<&str, usize> = HashMap::new();
+    // What killed the mutants an allow covers, so a stale one says which test made it so.
+    let mut killers_in_span: Vec<Vec<String>> = vec![Vec::new(); excused.len()];
+    let mut killers_in_fn: HashMap<&str, Vec<String>> = HashMap::new();
     let mut allowed_lines = String::new();
     // Survivors by kind, the likeliest test gaps first: a value that differed and was lost, one that
     // never differed (a placeholder, or an input no test gives), then code no test reaches.
@@ -1342,6 +1354,21 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
             "killed" => {
                 killed += 1;
                 by_usage += usize::from(v.by_usage);
+                if let Some(by) = &v.by {
+                    let add = |list: &mut Vec<String>| {
+                        if !list.contains(by) {
+                            list.push(by.clone());
+                        }
+                    };
+                    for (k, x) in excused.iter().enumerate() {
+                        if x.covers(m) {
+                            add(&mut killers_in_span[k]);
+                        }
+                    }
+                    if allowed.iter().any(|(f, _)| *f == m.function) {
+                        add(killers_in_fn.entry(m.function.as_str()).or_default());
+                    }
+                }
                 if v.by_usage {
                     for (k, x) in excused.iter().enumerate() {
                         if x.covers(m) {
@@ -1420,24 +1447,64 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
             )
         }
     };
+    // Who killed them: the test (or golden) to look at, to judge whether it or the allow is wrong.
+    // Round sixteen's vm read a stale allow that named nothing, and had to find its own new test.
+    let by = |list: Option<&Vec<String>>| match list.map(|l| l.as_slice()).unwrap_or(&[]) {
+        [] => String::new(),
+        [one] => format!(" (by {one})"),
+        [one, two] => format!(" (by {one} and {two})"),
+        [one, two, rest @ ..] => format!(" (by {one}, {two} and {} more)", rest.len()),
+    };
+    let check = "or, if its reason still holds, see whether that test checks more than it means to";
     // An allow that excuses nothing is stale, like the lints' (only for functions mutated here).
+    // One allow covers a run of constants: it is stale when every mutant of all of them is killed.
     let mut stale = Vec::new();
+    let mut groups: Vec<(usize, Vec<&String>)> = Vec::new();
     for (f, offset) in &allowed {
-        if !survivors_in.contains_key(f.as_str()) && list.iter().any(|m| m.function == *f) {
+        match groups.iter_mut().find(|(o, _)| o == offset) {
+            Some((_, names)) => names.push(f),
+            None => groups.push((*offset, vec![f])),
+        }
+    }
+    for (offset, names) in &groups {
+        let mutated = names.iter().any(|f| list.iter().any(|m| m.function == **f));
+        if mutated && names.iter().all(|f| !survivors_in.contains_key(f.as_str())) {
             let (l, c) = src.line_col(*offset);
-            let how = slower(slower_in_fn.get(f.as_str()).copied().unwrap_or(0));
+            let slow = names.iter().map(|f| slower_in_fn.get(f.as_str()).copied().unwrap_or(0)).sum();
+            let how = slower(slow);
+            let mut killed_by: Vec<String> = Vec::new();
+            for f in names {
+                for k in killers_in_fn.get(f.as_str()).into_iter().flatten() {
+                    if !killed_by.contains(k) {
+                        killed_by.push(k.clone());
+                    }
+                }
+            }
+            let who = by(Some(&killed_by));
+            let what = match names.as_slice() {
+                [one] => format!("`{one}`"),
+                [first @ .., last] => format!(
+                    "the run of constants {} and `{last}`",
+                    first.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ")
+                ),
+                [] => unreachable!("a group has a name"),
+            };
             text.push_str(&format!(
-                "{file}:{l}:{c} stale: every mutant of `{f}` is killed{how}, so its `allow mutants` is stale: remove it\n"
+                "{file}:{l}:{c} stale: every mutant of {what} is killed{who}{how}, so its `allow mutants` is \
+                 stale: remove it, {check}\n"
             ));
-            stale.push(json!({ "function": f, "at": format!("{l}:{c}") }));
+            let f = names[0];
+            stale.push(json!({ "function": f, "at": format!("{l}:{c}"), "killed_by": killed_by }));
         }
     }
     for (k, (x, _)) in excused.iter().zip(&useful).enumerate().filter(|(_, (_, u))| !**u) {
         let (l, c) = src.line_col(x.start);
         let how = slower(slower_in_span[k]);
+        let who = by(Some(&killers_in_span[k]));
         match x.column {
             None => text.push_str(&format!(
-                "{file}:{l}:{c} stale: every mutant of this statement is killed{how}, so its `allow mutants` is stale: remove it\n"
+                "{file}:{l}:{c} stale: every mutant of this statement is killed{who}{how}, so its `allow mutants` is \
+                 stale: remove it, {check}\n"
             )),
             // A column no mutant starts at is a slip, or what was there has moved.
             Some(col) if !list.iter().any(|m| x.covers(m)) => {
@@ -1456,11 +1523,11 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
                 ));
             }
             Some(col) => text.push_str(&format!(
-                "{file}:{l}:{c} stale: every mutant at column {col} of this statement is killed{how}, so its `allow \
-                 mutants at {col}` is stale: remove it\n"
+                "{file}:{l}:{c} stale: every mutant at column {col} of this statement is killed{who}{how}, so its \
+                 `allow mutants at {col}` is stale: remove it, {check}\n"
             )),
         }
-        stale.push(json!({ "function": "", "at": format!("{l}:{c}") }));
+        stale.push(json!({ "function": "", "at": format!("{l}:{c}"), "killed_by": killers_in_span[k] }));
     }
     for n in &nothing {
         text.push_str(&format!("{file}: `{n}` has nothing to mutate (a sample fn, or no operator, literal or call)\n"));

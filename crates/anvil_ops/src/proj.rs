@@ -184,6 +184,13 @@ pub fn golden_add(root: &Path, file: &str, case: Option<&str>, args: &[String], 
     {
         return Report::usage(format!("a case is named with letters, digits, `-` and `_`, not `{case}`"));
     }
+    // Round sixteen's sheet named a case `usage`, whose files then sat beside the approved usage.
+    if let Some(case) = case.filter(|c| ["usage", "api"].contains(c)) {
+        return Report::usage(format!(
+            "a case cannot be named `{case}`: {rel}.{case} is the file's approved {case}, kept beside its goldens; \
+             name the case for what it runs, such as `no-args`"
+        ));
+    }
     let name = case.map_or(rel.clone(), |c| format!("{rel}.{c}"));
     let path = golden::input_path(&project, &name);
     let shown = path.strip_prefix(&project.root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
@@ -590,7 +597,7 @@ fn contract_findings(
 
 /// An offset on the first line of the run of `const` lines, with no blank line between, that the
 /// line holding `offset` belongs to.
-fn first_of_const_run(text: &str, offset: usize) -> usize {
+pub(crate) fn first_of_const_run(text: &str, offset: usize) -> usize {
     let mut start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
     while start > 0 {
         let prev = text[..start - 1].rfind('\n').map_or(0, |i| i + 1);

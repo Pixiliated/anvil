@@ -93,6 +93,8 @@ pub struct Unproved {
     pub function: String,
     pub at: String,
     pub local: String,
+    /// Whether the write is in a branch of the loop, which no write before it can stand for.
+    pub branch: bool,
 }
 
 /// An executable as `build_exe` makes it, and what looking at its running needs.
@@ -909,6 +911,10 @@ struct Gen<'a, 'b> {
     rt_refs: HashMap<&'static str, FuncRef>,
     /// (continue target, break target) for enclosing loops.
     loops: Vec<(Block, Block)>,
+    /// How many `if` and `match` statements the statement being emitted is inside, and that count
+    /// where each loop being emitted starts: a write deeper than its loop is in a branch of it.
+    in_if: u32,
+    loop_ifs: Vec<u32>,
     exit: Block,
     local_types: Vec<Ty>,
     /// Flags for loads and stores of runtime objects: aligned and never trapping.
@@ -977,6 +983,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             func_refs: HashMap::new(),
             rt_refs: HashMap::new(),
             loops: Vec::new(),
+            in_if: 0,
+            loop_ifs: Vec::new(),
             exit,
             local_types,
             trusted,
@@ -1649,6 +1657,13 @@ impl<'a, 'b> Gen<'a, 'b> {
     }
 
     fn emit(&mut self, s: &Stmt) {
+        let branches = matches!(s, Stmt::If(..) | Stmt::Match { .. });
+        self.in_if += u32::from(branches);
+        self.emit_one(s);
+        self.in_if -= u32::from(branches);
+    }
+
+    fn emit_one(&mut self, s: &Stmt) {
         match s {
             Stmt::Let(l, e) => {
                 let vals = self.expr(e);
@@ -2001,7 +2016,9 @@ impl<'a, 'b> Gen<'a, 'b> {
         let i = self.b.use_var(counter);
         bind(self, i);
         self.loops.push((step, exit));
+        self.loop_ifs.push(self.in_if);
         self.block(body);
+        self.loop_ifs.pop();
         self.loops.pop();
         self.b.ins().jump(step, &[]);
         self.b.switch_to_block(step);
@@ -2056,7 +2073,9 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.seal_block(body_b);
         self.learn(c);
         self.loops.push((header, exit));
+        self.loop_ifs.push(self.in_if);
         self.block(body);
+        self.loop_ifs.pop();
         self.loops.pop();
         self.b.ins().jump(header, &[]);
         self.b.seal_block(header);
@@ -2283,6 +2302,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                     function: self.function.clone(),
                     at: site.to_string(),
                     local: self.local_names[*l].clone(),
+                    branch: self.branching > 0 || self.loop_ifs.last().is_some_and(|at| self.in_if > *at),
                 };
                 self.be.notes.push(note);
             }

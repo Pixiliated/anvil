@@ -3,6 +3,21 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.74.0
+- Proving ground, sixteenth round: shortest routes, a spreadsheet, and `pick` and counts for round
+  fifteen's machine, built by fresh agents from the specification (123/123, 140/140 and 301/301
+  hidden tests).
+- `test` and `run` go on when a file's layout is all that is wrong, and give the layout after what
+  they print; `check`, `build` and `verify` still refuse it.
+- A carriage return or other control character written as itself in a string or bytes literal is
+  an error (E0002) whose fix writes it as an escape.
+- `result` may name a struct's field or a method.
+- One `allow mutants` before the first of a run of constants covers the run; a stale allow names
+  the tests that killed its mutants.
+- The contract lint generates fitted inputs until half its cases were checked.
+- `golden add` refuses the case names `usage` and `api`.
+- `hot` gives each array check its own line's share and says when it is in a branch.
+
 ## 0.73.0
 - What round fifteen asked for and did not get in v0.72.
 - Bytes are built in place: `b + s` appends a str's UTF-8 bytes, interpolated numbers written

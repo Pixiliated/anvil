@@ -34,7 +34,8 @@ Comments start with `//` and run to the end of the line (see Doc comments below)
 and `_`, not starting with a digit. Keywords: `allow const fn import let pub var if else while for in
 match return break continue struct enum unit test requires ensures uses noalloc extern interface
 self true false result`. `sample` starts a sample fn only before `fn` at the top level, and is a
-name everywhere else, as `steps` and `allocs` are. The names
+name everywhere else, as `steps` and `allocs` are; `result` may also name a struct's field or a
+method (`acc.result()`), since only a value can be read as it. The names
 `Some`, `None`, `Ok` and `Err` are reserved for the built-in enums.
 
 ## Modules
@@ -100,7 +101,9 @@ machine's tests, 212 million steps, ran in 2.9 s instead of 102 s).
 ## Layout
 
 Every program has one layout, the one `anvil fmt` prints, and a file in any other layout is an
-error (E0110) whose mechanical fix is the formatted file. Four-space indents; one statement
+error (E0110) whose mechanical fix is the formatted file. It is reported last, once the rest checks;
+`test` and `run` then go on, and give it after what they print, while `check`, `build` and `verify`
+refuse the file. Four-space indents; one statement
 per line; `{` ends the line that opens a block, and an empty block is `{}`; struct fields and
 enum variants one per line, each ending in `,`; one blank line between items (consecutive
 `unit` lines may stay together) and at most one between statements. A function with contracts
@@ -197,7 +200,8 @@ of the name is that value, in any function, contract or test. `pub const` is imp
 item. A constant that nothing reads is an error (E0340), and no local may take its name (E0202).
 A value that needs a call, or an array or a map, is a function that returns it. `anvil mutate`
 mutates constants as it does the literals in functions, against every run; `allow mutants "why"`
-before a constant is the only allow it takes.
+before a constant is the only allow it takes, and before the first of a run of constants (lines
+with no blank line between them, as one doc comment covers them) it covers the run.
 
 ### Moves
 
@@ -421,7 +425,8 @@ are fitted as constant, or logarithmic, linear or quadratic in one size (`xs.len
 parameter `n`, `abs(n)` when it may be negative, or the same of a field of a struct parameter:
 `h.keys.len()`), logarithmic being `n.bit_len()` and quadratic including `n * (n + 1) / 2`, the sum
 of copying everything so far once a round: the simplest form that fits about as tightly as the
-best. Calls that `requires` excludes are tried again with arrays of one length and small numbers.
+best. Calls that `requires` excludes are tried again with arrays of one length and small numbers,
+until half the calls have been measured.
 `--only` takes a function's name, which for a generic means each of its instances, or one instance
 (`--only 'push[i64, str]'`). Bounds are reported, not held to, while measuring, so a bound that does
 not hold is shown with how far it is exceeded. It prints the growth, the most steps at each size, and the tightest
@@ -594,7 +599,8 @@ let shouted: [str] = words.parallel_map(fn(w: str) -> str { return w.to_upper();
 
 A **raw string** is written in backticks: `` `{"a": 1}\n` `` is exactly those characters, with no
 escapes, no interpolation, and line breaks kept (a CRLF as `\n`); it cannot hold a backtick. Other
-strings stay on one line.
+strings stay on one line, and hold no control character as itself but a tab: a carriage return
+written there is an error (E0002) whose fix writes it `\r`, as any other is written `\xNN`.
 
 `str` values are immutable. `+` joins two strings; `==`, `!=`, `<`, `<=`, `>`, `>=` compare
 them byte by byte; `s.len()` is the length in bytes. Strings are not indexed by position, but
@@ -1108,8 +1114,15 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
 - A call that passes an array, map, text or bytes touches its reference count going in and coming
   out. In the hottest loop, pass the integers the callee needs, or write its few lines in place: a
   word counter measured 1.07x for one such call.
+- A `Map` keeps its elements in key order and, from 32 elements on, also a table finding a key by its
+  hash, so a lookup costs a hash and a compare or two, not a search. Each `str` or `bytes` key is a
+  value of its own: a map keyed by names cut from the input makes one per lookup. Where a table of
+  hundreds of thousands of names is the hot part, an open-addressing table of your own over the
+  input's bytes (a hash and the name's start and length per slot) makes nothing per lookup.
 - Measure with `anvil compare A.anv B.anv --release`, which charges CPU time on one core; a wall clock on a
-  busy machine moves several times over. `anvil hot FILE --release` says where the time goes.
+  busy machine moves several times over. `anvil hot FILE --release` says where the time goes. Do not
+  time a run by sending its output through a shell: PowerShell's `>` re-encodes what it writes, and
+  made 0.4-second runs look like 13 to 20 seconds.
 
 ## Tooling
 
@@ -1266,7 +1279,8 @@ program that reads arguments, the environment or stdin is given them by `golden/
 (the file's path from the project root, so `golden/src/main.anv.in` for `src/main.anv`; `verify` and
 `golden approve` report a file there that belongs to no program, and where it should be),
 written by hand, or by `anvil golden add FILE CASE -- ARGS` (`--stdin F` gives the bytes of F as
-its stdin, or `--stdin-text TEXT` the text itself, with nothing added; with no CASE it writes the
+its stdin, or `--stdin-text TEXT` the text itself, with nothing added; a case is not named `usage`
+or `api`, which name the file's approved usage and API beside its goldens; with no CASE it writes the
 file's own `golden/<file>.in` (`golden check` lists each case not approved yet on lines of its own,
 with its arguments, its stdin's size and the first lines it prints now); an input already there is
 never written over): a line `arg: VALUE` per argument (`arg-quoted: "> "` for one with spaces or
@@ -1339,7 +1353,10 @@ given, looking at where it is about every millisecond. It reports the share of e
 of what the runtime does for them: copying arrays and maps, making and freeing objects, maps, sorting,
 text, printing, files and the system. Small functions are compiled into their callers and show
 there. It lists the arrays that a loop checks for a second owner on every round, as the compiler
-could not prove they have one. It is built with its lines: each statement stores its line as it
+could not prove they have one, each with the share of the time on the line of its check (the most
+the check can cost; under 5%, little to gain) and of its function, and whether the write is in a
+branch (an `if` or `match` in the loop), which a write before the loop stands for only when not in
+a branch there either. It is built with its lines: each statement stores its line as it
 starts, so each sample also names the line running then, inlined code included, and the ten lines
 with the most samples are listed with their source (a call's time goes to the lines it runs; the
 store costs a little on each statement). With `--release` it samples a release build, as a program ships;
@@ -1406,7 +1423,9 @@ covered by the files that import it):
   small arguments and shown as Anvil values. A call that overflows i64 counts as one the
   requires excluded, since the language itself refuses it. A call that runs past 1,000,000
   steps is a finding (a loop that never ends, or inputs a requires should bound), and so is a
-  requires that accepts none of the 100: the contract went unchecked. With a `steps` bound, the
+  requires that accepts none of the 100: the contract went unchecked. While fewer than 50 were
+  accepted, more are generated, with arrays of one length and small numbers (a requires tying two
+  arrays' lengths together rejects most others), up to 400 more. With a `steps` bound, the
   bound is computed from the arguments first and the call may take that many steps, no more:
   one more is a finding ("takes more than N steps"), shrunk like the others; arguments whose
   bound is more than a check may run are not run, since the function says they may take that
@@ -1490,7 +1509,9 @@ statement in it, or before a constant (tags compared only with each other), excu
 `allowed`), and is stale, which also fails, when none of those mutants survive. Before a statement,
 `allow mutants at 25 "reason"` excuses only the mutants starting at that column (as `mutate` reports
 a survivor, `file:line:column`), on any line of the statement, so the excuse is as wide as its
-reason; one naming a column no mutant starts at is stale and lists the columns that would do.
+reason; one naming a column no mutant starts at is stale and lists the columns that would do. A
+stale allow names the tests or goldens that killed its mutants, to judge whether the allow is wrong
+or a test checks more than it means to (comparing a field no one reads, say).
 A long reason of any `allow` goes on in strings on the lines after it, one level in, joined by a
 space: `allow mutants "a sentinel: callers ask only whether it is"` then `"below 0"`. A stale allow says
 how many of its mutants only usage killed (they change nothing but the steps taken, so its reason

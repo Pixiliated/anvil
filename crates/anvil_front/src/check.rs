@@ -409,8 +409,8 @@ impl Body {
 pub fn check(src: &SourceFile, file: &ast::File) -> Result<Program, Vec<Diagnostic>> {
     let a = analyze(src, file);
     match a.program {
-        Some(p) => Ok(p),
-        None => Err(a.diags),
+        Some(p) if a.diags.is_empty() => Ok(p),
+        _ => Err(a.diags),
     }
 }
 
@@ -548,7 +548,9 @@ pub fn analyze_modules<'a>(modules: &[Module<'a>], order: &[usize], keep_lines: 
     if c.diags.is_empty() {
         crate::moves::mark(&mut program);
     }
-    let program = c.diags.is_empty().then_some(program);
+    // Kept when layout is all that is wrong: `test` and `run` go on and report it (see
+    // compile_unlaid); everything else still takes the diagnostics as errors.
+    let program = c.diags.iter().all(|d| d.code == "E0110").then_some(program);
     Analysis { program, diags: c.diags, facts: c.facts }
 }
 

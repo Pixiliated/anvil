@@ -431,6 +431,22 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M73: Proving ground, sixteenth round (v0.74)
+- [x] Fresh agents built shortest routes over 300000 places and 2 million roads (ties by fewest
+  roads, then by names) and a spreadsheet (ranges over cells mostly undefined, cycles, overflow),
+  and gave round fifteen's machine `pick` and `-c` counts, from the specification alone: 123/123,
+  140/140 and 301/301 hidden tests; the routes take 0.96x to 1.05x Rust's time, the spreadsheet
+  0.49x to 0.72x
+- [x] What they found: a stale `allow mutants` named no test; a contract checked on 13 of 100
+  inputs said only "held"; a golden case named `usage` sat beside the approved usage; `result`
+  could not name a method; a layout difference stopped `test` and `run` (asked twice); a carriage
+  return in a string literal passed unseen; tags and packing constants each needed an allow;
+  `hot` blamed an array check for its function's whole share; nothing said what a `Map` costs or
+  not to time through a shell
+- [ ] Left for next: a write in a never-taken branch of a hot loop (the machine's count) made the
+  release build 1.7x as slow; a heap in std, or ordering of structs; several results from one
+  function; `verify` approving usage it was told to change
+
 ## M72: What round fifteen asked for (v0.73)
 - [x] Bytes built in place: `b + s` appends text's UTF-8 bytes (interpolated numbers written
   straight on) and `x.to_byte()` one byte; ten million numbers and bytes ran 2.6x as fast as

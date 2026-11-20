@@ -53,7 +53,21 @@ pub fn compile(src: &SourceFile) -> Result<ir::Program, Vec<Diagnostic>> {
 pub fn compile_with(src: &SourceFile, load: Load) -> (Vec<SourceFile>, Result<ir::Program, Vec<Diagnostic>>) {
     let (sources, a) = analyze_with(src, load);
     match a.program {
-        Some(p) => (sources, Ok(p)),
+        Some(p) if a.diags.is_empty() => (sources, Ok(p)),
+        _ => (sources, Err(a.diags)),
+    }
+}
+
+/// A program that compiled, and its layout errors (E0110), if any.
+pub type Unlaid = (ir::Program, Vec<Diagnostic>);
+
+/// `compile_with`, but a program whose only errors are layout (E0110) comes back too, with them:
+/// `test` and `run` go on and report the layout after what they print, while `check`, `build`
+/// and `verify` refuse it. Two rounds of agents met a layout error first on every new test.
+pub fn compile_unlaid(src: &SourceFile, load: Load) -> (Vec<SourceFile>, Result<Unlaid, Vec<Diagnostic>>) {
+    let (sources, a) = analyze_with(src, load);
+    match a.program {
+        Some(p) => (sources, Ok((p, a.diags))),
         None => (sources, Err(a.diags)),
     }
 }
@@ -63,8 +77,8 @@ pub fn compile_with(src: &SourceFile, load: Load) -> (Vec<SourceFile>, Result<ir
 pub fn compile_lines(src: &SourceFile, load: Load) -> (Vec<SourceFile>, Result<ir::Program, Vec<Diagnostic>>) {
     let (sources, a) = analyze_lines(src, load, true);
     match a.program {
-        Some(p) => (sources, Ok(p)),
-        None => (sources, Err(a.diags)),
+        Some(p) if a.diags.is_empty() => (sources, Ok(p)),
+        _ => (sources, Err(a.diags)),
     }
 }
 

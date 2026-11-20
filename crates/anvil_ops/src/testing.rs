@@ -2,7 +2,7 @@
 //! inputs, and with `native` the plain tests again as one executable, whose results must equal
 //! the interpreter's (pass or the same panic, the same output, every object freed).
 
-use crate::{compile, golden, unique, Report, EXIT_FAILED, EXIT_OK};
+use crate::{golden, unique, Report, EXIT_FAILED, EXIT_OK};
 use anvil_front::ir::{FuncId, Program};
 use anvil_interp::{Contract, Property, TestFail};
 use serde_json::json;
@@ -274,7 +274,18 @@ pub fn test(
     cases: Option<u64>,
     seed: Option<u64>,
 ) -> Report {
-    let (_, program) = try_report!(compile(root, file));
+    let (_, program, layout) = try_report!(crate::compile_laxly(root, file));
+    crate::with_layout(test_program(root, program, max_steps, native, cases, seed), layout)
+}
+
+fn test_program(
+    root: &Path,
+    program: Program,
+    max_steps: Option<u64>,
+    native: bool,
+    cases: Option<u64>,
+    seed: Option<u64>,
+) -> Report {
     let cases = cases.unwrap_or(PROPERTY_CASES);
     if cases == 0 {
         return Report::usage("--cases must be at least 1");

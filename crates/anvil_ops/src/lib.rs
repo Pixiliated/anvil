@@ -520,6 +520,34 @@ fn compile_lines(root: &Path, file: &str) -> Result<Program, Report> {
     }
 }
 
+/// `compile`, but a file whose only error is its layout (E0110) compiles, with a note saying so
+/// for `test` and `run` to give after what they print.
+pub(crate) fn compile_laxly(root: &Path, file: &str) -> Result<(SourceFile, Program, Option<String>), Report> {
+    let src = load(root, file)?;
+    match anvil_front::compile_unlaid(&src, &loader(root)) {
+        (_, Ok((p, layout))) if layout.is_empty() => Ok((src, p, None)),
+        (sources, Ok((p, layout))) => {
+            let mut note = rendered(&sources, &layout);
+            note.push_str(&format!(
+                "{} file(s) not in canonical layout: this ran anyway, but `check`, `build` and `verify` refuse \
+                 it until `anvil fmt` lays it out\n",
+                layout.len()
+            ));
+            Ok((src, p, Some(note)))
+        }
+        (sources, Err(d)) => Err(diagnostics(&sources, &d)),
+    }
+}
+
+/// Gives a report the layout note `compile_laxly` made, after everything else it says.
+pub(crate) fn with_layout(mut r: Report, note: Option<String>) -> Report {
+    if let Some(note) = note {
+        r.stderr.push_str(&note);
+        r.json["layout"] = json!(note);
+    }
+    r
+}
+
 fn with_main(root: &Path, file: &str) -> Result<(SourceFile, Program), Report> {
     let (src, program) = compile(root, file)?;
     if program.main.is_none() {
@@ -565,9 +593,23 @@ pub fn run(
     file: &str,
     max_steps: Option<u64>,
     input: &ProgramInput,
+    streams: (&mut (dyn Write + Send), &mut (dyn Write + Send)),
+) -> Report {
+    let (src, program, layout) = try_report!(compile_laxly(root, file));
+    if program.main.is_none() {
+        let d = Diagnostic::new("E0350", Span::new(0, 0), "this file has no main function");
+        return diagnostics(std::slice::from_ref(&src), &[d]);
+    }
+    with_layout(run_program(root, program, max_steps, input, streams), layout)
+}
+
+fn run_program(
+    root: &Path,
+    program: Program,
+    max_steps: Option<u64>,
+    input: &ProgramInput,
     (out, err): (&mut (dyn Write + Send), &mut (dyn Write + Send)),
 ) -> Report {
-    let (_, program) = try_report!(with_main(root, file));
     let bytes = try_report!(input.file_bytes(root));
     let mut ffi = match c_functions(&program) {
         Ok(f) => f,

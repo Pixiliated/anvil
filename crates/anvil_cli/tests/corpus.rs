@@ -1677,7 +1677,7 @@ fn sample_fns_make_the_values_checks_generate() {
         |name: &str| file["contracts"].as_array().unwrap().iter().find(|c| c["function"] == name).unwrap().clone();
     // Made-up boards would index past an empty `squares`: made ones never do.
     assert_eq!(status("count")["status"], "held", "{file}");
-    assert!(status("count")["checked"].as_u64().unwrap() > 50, "{file}");
+    assert!(status("count")["checked"].as_u64().unwrap() >= 50, "{file}");
     // The sample fn is checked too: it must make a board from any moves.
     assert_eq!(status("reached")["status"], "held", "{file}");
     let open = |v: &serde_json::Value, check: &str| -> Vec<String> {
@@ -2537,7 +2537,19 @@ fn fmt_and_check_agree_on_the_layout() {
     let v = p.json(&["check", "src/hello.anv"]);
     assert_eq!(v["diagnostics"][0]["code"], "E0110", "{v}");
     assert_eq!(v["diagnostics"][0]["fixes"][0]["kind"], "mechanical");
-    assert_eq!(p.anvil(&["run", "src/hello.anv"]).status.code(), Some(1));
+    assert_eq!(p.anvil(&["build", "src/hello.anv"]).status.code(), Some(1));
+    // `run` and `test` go on, and give the layout after what they print.
+    let ran = p.anvil(&["run", "src/hello.anv"]);
+    assert_eq!(ran.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "hello\n");
+    let err = String::from_utf8_lossy(&ran.stderr).to_string();
+    assert!(
+        err.contains("E0110") && err.contains("this ran anyway, but `check`, `build` and `verify` refuse it"),
+        "{err}"
+    );
+    let tested = p.anvil(&["test", "src/hello.anv"]);
+    assert_eq!(tested.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&tested.stderr).contains("this ran anyway"));
 
     let checked = p.anvil(&["fmt", "--check", "--json"]);
     assert_eq!(checked.status.code(), Some(1));
@@ -4140,11 +4152,17 @@ fn hot_says_where_a_compiled_programs_time_goes() {
     let unproved = v["unproved"].as_array().unwrap();
     assert!(unproved.iter().any(|n| n["local"] == "ys" && n["function"] == "churn"), "{v}");
     let out = String::from_utf8_lossy(&p.anvil(&["hot", "src/spin.anv", "--", "200000000"]).stdout).to_string();
-    assert!(out.contains("samples over") && out.contains("`ys` in churn"), "{out}");
+    assert!(out.contains("samples over") && out.contains("`ys` in churn: its line"), "{out}");
     // Its share is the function's own row (it was 0.0% for every function).
     if v["rows"][0]["what"] == "churn" {
-        assert!(!out.contains("`ys` in churn (0.0% of the time"), "{out}");
+        assert!(!out.contains("the function 0.0%"), "{out}");
     }
+    // With the share of the check's own line, the most it can cost, and that it is in a branch.
+    let ys = unproved.iter().find(|n| n["local"] == "ys").unwrap();
+    assert_eq!(ys["in_branch"], true, "{v}");
+    // The write runs on nearly every round, so its line has samples of its own.
+    assert!(ys["line_percent"].as_f64().unwrap() > 0.0, "{v}");
+    assert!(out.contains("written in a branch"), "{out}");
     // A release build is sampled too, and its functions keep their names.
     let v = json_of(&p.anvil(&["hot", "--json", "src/spin.anv", "--release", "--", "200000000"]));
     assert_eq!(v["ok"], true, "{v}");
@@ -5102,7 +5120,9 @@ fn mutate_lists_what_it_allowed_and_says_when_only_usage_killed() {
     let text = String::from_utf8_lossy(&p.anvil(&["mutate", "src/m.anv"]).stdout).to_string();
     assert!(text.contains("allowed: `>` to `>=` in `positive`"), "{text}");
     // ROUNDS + 1 only repeats the work: the approved steps notice it, nothing else could.
-    assert!(text.contains("every mutant of `ROUNDS` is killed (1 only by usage"), "{text}");
+    // And it names what killed them: the approved usage of the test.
+    assert!(text.contains("every mutant of `ROUNDS` is killed (by the approved usage of test \"last\""), "{text}");
+    assert!(text.contains("(1 only by usage"), "{text}");
 }
 
 #[test]
@@ -5290,4 +5310,75 @@ fn usage_sums_where_many_runs_moved_by_function() {
     p.write("src/w.anv", &body("        s = s + 0;\n"));
     let text = String::from_utf8_lossy(&p.anvil(&["usage", "src/w.anv"]).stdout).to_string();
     assert!(text.contains("steps, summed over the runs that moved: work +21 in 6 run(s)"), "{text}");
+}
+
+#[test]
+fn what_round_sixteen_found() {
+    let p = hello_project("round_sixteen_found");
+    // `result` names a field or a method; only a value cannot be named so.
+    p.write(
+        "src/acc.anv",
+        "struct Acc {\n    result: i64,\n}\n\nfn Acc.twice(self) -> i64 {\n    return self.result * 2;\n}\n\nstruct Total {\n    n: i64,\n}\n\nfn Total.result(self) -> i64 {\n    return self.n;\n}\n\nfn main() uses io {\n    let a: Acc = Acc { result: 4 };\n    let t: Total = Total { n: 3 };\n    print(\"{a.twice()} {a.result} {t.result()}\");\n}\n",
+    );
+    assert!(p.anvil(&["fmt", "--check", "src/acc.anv"]).status.success());
+    assert_eq!(String::from_utf8_lossy(&p.anvil(&["run", "src/acc.anv"]).stdout), "8 4 3\n");
+    p.write("src/local.anv", "fn main() uses io {\n    let result: i64 = 1;\n    print(\"{result}\");\n}\n");
+    let v = p.json(&["check", "src/local.anv"]);
+    assert_eq!(v["diagnostics"][0]["code"], "E0100", "{v}");
+    std::fs::remove_file(p.0.join("src/local.anv")).unwrap();
+    // A golden case is not named after the record files beside the goldens.
+    for case in ["usage", "api"] {
+        let out = p.anvil(&["golden", "add", "src/acc.anv", case]);
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
+        assert!(err.contains(&format!("a case cannot be named `{case}`")), "{err}");
+    }
+    assert!(!p.0.join("golden/src/acc.anv.usage.in").exists());
+    // A carriage return or other control character written as itself in a literal is an error,
+    // and `fix` writes it as an escape.
+    p.write(
+        "src/cr.anv",
+        "fn main() uses io {\n    print(\"a\rb\");\n    let b: bytes = b\"x\u{1}\";\n    print(b.hex());\n}\n",
+    );
+    let v = p.json(&["check", "src/cr.anv"]);
+    assert_eq!(v["diagnostics"][0]["code"], "E0002", "{v}");
+    let message = v["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains("a carriage return (CR) written as itself in a string literal; write it as `\\r`"), "{v}");
+    assert!(p.anvil(&["fix", "src/cr.anv"]).status.success());
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("src/cr.anv")).unwrap(),
+        "fn main() uses io {\n    print(\"a\\rb\");\n    let b: bytes = b\"x\\x01\";\n    print(b.hex());\n}\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&p.anvil(&["run", "src/cr.anv"]).stdout), "a\rb\n7801\n");
+    // One allow before the first of a run of constants covers the run.
+    let tags = "allow mutants \"tags are only compared with each other\"\nconst RED: i64 = 1;\nconst GREEN: i64 = 2;\nconst BLUE: i64 = 3;\n\npub fn is_red(t: i64) -> bool {\n    return t == RED;\n}\n\ntest \"red\" {\n    assert(is_red(RED));\n    assert(!is_red(GREEN));\n    assert(!is_red(BLUE));\n}\n";
+    p.write("src/tags.anv", tags);
+    assert!(p.anvil(&["fmt", "--check", "src/tags.anv"]).status.success());
+    let v = p.json(&["mutate", "src/tags.anv"]);
+    assert_eq!(v["survived"], 0, "{v}");
+    let text = String::from_utf8_lossy(&p.anvil(&["mutate", "src/tags.anv"]).stdout).to_string();
+    assert!(text.contains("in `GREEN`") && text.contains("in `BLUE`") && !text.contains("stale"), "{text}");
+    // Once a test kills every mutant of the run, the allow is stale, and says which test did it.
+    p.write(
+        "src/tags.anv",
+        &tags.replace("    assert(!is_red(BLUE));\n", "    assert(RED + GREEN * 10 + BLUE * 100 == 321);\n"),
+    );
+    let text = String::from_utf8_lossy(&p.anvil(&["mutate", "src/tags.anv"]).stdout).to_string();
+    assert!(
+        text.contains(
+            "src/tags.anv:2:7 stale: every mutant of the run of constants `RED`, `GREEN` and `BLUE` is killed (by test \"red\" in src/tags.anv)"
+        ),
+        "{text}"
+    );
+    // A requires tying two arrays' lengths together still gets half its calls checked.
+    p.write(
+        "src/dot.anv",
+        "fn dot(xs: [i64], ys: [i64]) -> i64\n    requires xs.len() == ys.len()\n{\n    var t: i64 = 0;\n    for i in 0..xs.len() {\n        t = t + xs[i] % 100 * (ys[i] % 100);\n    }\n    return t;\n}\n\ntest \"dot\" {\n    assert(dot(xs: [1, 2], ys: [3, 4]) == 11);\n}\n",
+    );
+    assert!(p.anvil(&["fmt", "--check", "src/dot.anv"]).status.success());
+    let v = p.json(&["verify"]);
+    let file = v["files"].as_array().unwrap().iter().find(|f| f["file"] == "src/dot.anv").unwrap().clone();
+    let dot = file["contracts"].as_array().unwrap().iter().find(|c| c["function"] == "dot").unwrap().clone();
+    assert_eq!(dot["status"], "held", "{file}");
+    assert!(dot["checked"].as_u64().unwrap() >= 50, "{file}");
 }

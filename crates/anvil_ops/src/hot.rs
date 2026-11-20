@@ -13,7 +13,7 @@ use crate::project::Project;
 use crate::{ProgramInput, Report, EXIT_FAILED};
 use anvil_front::ir::Program;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -291,8 +291,28 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
         let at: Vec<u64> = samples.iter().map(|(a, _)| *a).collect();
         let table = rows(&program, &built.symbols, base, &at)?;
         let lines = line_rows(&program, root, &samples);
-        let notes: Vec<Value> =
-            built.notes.iter().map(|n| json!({ "function": n.function, "at": n.at, "local": n.local })).collect();
+        // Each check's own line's share, which is what the check can cost at most: round sixteen's
+        // route moved arrays out of a parameter for a function at 70% and gained nothing.
+        let mut per_line: HashMap<&str, u64> = HashMap::new();
+        for (_, line) in &samples {
+            if let Some(at) = usize::try_from(*line).ok().and_then(|i| program.lines.get(i)) {
+                *per_line.entry(at.as_str()).or_default() += 1;
+            }
+        }
+        let line_share = |at: &str| {
+            let line = at.rsplit_once(':').map_or(at, |(l, _)| l);
+            (per_line.get(line).copied().unwrap_or(0) as f64 * 1000.0 / samples.len().max(1) as f64).round() / 10.0
+        };
+        let notes: Vec<Value> = built
+            .notes
+            .iter()
+            .map(|n| {
+                json!({
+                    "function": n.function, "at": n.at, "local": n.local, "in_branch": n.branch,
+                    "line_percent": line_share(&n.at),
+                })
+            })
+            .collect();
         Ok::<_, String>(json!({
             "ok": true,
             "exit": code,
@@ -367,22 +387,34 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
                 // An empty sum is -0.0.
                 + 0.0
         };
-        let mut listed: Vec<(&Value, f64)> =
-            unproved.iter().map(|n| (n, share(n["function"].as_str().unwrap_or("")))).collect();
-        listed.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let mut listed: Vec<(&Value, f64, f64)> = unproved
+            .iter()
+            .map(|n| (n, n["line_percent"].as_f64().unwrap_or(0.0), share(n["function"].as_str().unwrap_or(""))))
+            .collect();
+        listed.sort_by(|a, b| (b.1, b.2).partial_cmp(&(a.1, a.2)).unwrap_or(std::cmp::Ordering::Equal));
         text.push_str(
-            "\nArrays checked for a second owner on every round of a loop, by their function's share of the time:\n",
+            "\nArrays checked for a second owner on every round of a loop, by the share of the time on the line \
+             of the check\n(the most it can cost) and of its function:\n",
         );
-        for (n, pct) in listed {
+        let mut branches = false;
+        for (n, line, pct) in listed {
+            let in_branch = n["in_branch"].as_bool().unwrap_or(false);
+            branches |= in_branch;
             text.push_str(&format!(
-                "  {}  `{}` in {} ({pct:.1}% of the time{})\n",
+                "  {}  `{}` in {}: its line {line:.1}%, the function {pct:.1}%{}{}\n",
                 n["at"].as_str().unwrap_or(""),
                 n["local"].as_str().unwrap_or(""),
                 n["function"].as_str().unwrap_or(""),
-                if pct < 5.0 { ", little to gain" } else { "" }
+                if in_branch { ", written in a branch" } else { "" },
+                if line < 5.0 { ", little to gain" } else { "" }
             ));
         }
         text.push_str("  An array made in the function, or returned new by a call, has one owner from the start;\n  a parameter or a copy of one does not until its first write, so write one element of it\n  before the loop (a write copies it only when it is shared).\n");
+        if branches {
+            text.push_str(
+                "  A write in a branch only counts before the loop when it is not in a branch there either.\n",
+            );
+        }
     }
     Report::ok(v, text)
 }

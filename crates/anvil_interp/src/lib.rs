@@ -1285,9 +1285,11 @@ pub fn check_contract(
     let (mut checked, mut excluded, mut overflowed, mut beyond) = (0, 0, 0, 0);
     // Requires that tie arguments together rarely hold by chance, so if too few inputs got past
     // them, more try arrays of one length and small numbers, which take that length as their limit.
+    // Fitted inputs go on until half the cases were checked: round sixteen's vm read "held" for a
+    // contract checked on 13 of 100, its requires tying two arrays' lengths together.
     let more = 4 * cases;
     for case in 0..cases + more {
-        if case == cases && checked >= cases / 10 {
+        if case >= cases && checked >= cases / 2 {
             break;
         }
         let size = 1 + case.min(cases) * largest / cases.max(1);

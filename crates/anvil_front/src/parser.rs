@@ -146,6 +146,16 @@ impl Parser {
         }
     }
 
+    /// A struct's field or a method: any name, and `result` too, which is a keyword only where
+    /// it could be read as a value (round sixteen's sheet wanted an `Acc.result()`).
+    fn member(&mut self, what: &str) -> PResult<Ident> {
+        if self.peek() == &Tok::Result {
+            let span = self.bump().span;
+            return Ok(Ident { name: "result".into(), span });
+        }
+        self.ident(what)
+    }
+
     fn ident(&mut self, what: &str) -> PResult<Ident> {
         match self.peek().clone() {
             Tok::Ident(name) => {
@@ -493,7 +503,7 @@ impl Parser {
                 return Err(self.unexpected("`fn` and a method signature ending in `;`, or `}`"));
             }
             let fstart = self.bump().span;
-            let mname = self.ident("method name")?;
+            let mname = self.member("method name")?;
             if self.peek() == &Tok::LBracket {
                 return Err(self.unexpected("`(`").note("interface methods are not generic", None));
             }
@@ -576,7 +586,7 @@ impl Parser {
         self.expect(Tok::LBrace)?;
         let mut fields = Vec::new();
         while self.peek() != &Tok::RBrace {
-            let f = self.ident("field name")?;
+            let f = self.member("field name")?;
             self.expect(Tok::Colon)?;
             let t = self.type_expr()?;
             fields.push((f, t));
@@ -715,7 +725,7 @@ impl Parser {
             self_ty =
                 Some(TypeExpr { kind: TypeKind::Named { name: name.clone(), unit: None, args }, span: name.span });
             receiver = Some(Receiver { ty: name, type_params: type_params.clone() });
-            name = self.ident("method name")?;
+            name = self.member("method name")?;
             type_params.extend(self.type_params()?);
         }
         let params = self.params(self_ty)?;
@@ -1348,7 +1358,7 @@ impl Parser {
         let mut e = self.primary(s)?;
         loop {
             if self.eat(&Tok::Dot) {
-                let f = self.ident("field or method name")?;
+                let f = self.member("field or method name")?;
                 if self.eat(&Tok::LParen) {
                     let args = self.args()?;
                     let span = e.span.to(self.prev_span());
@@ -1555,7 +1565,7 @@ impl Parser {
                     self.bump();
                     let mut fields = Vec::new();
                     while self.peek() != &Tok::RBrace {
-                        let f = self.ident("field name")?;
+                        let f = self.member("field name")?;
                         self.expect(Tok::Colon)?;
                         let v = self.expr()?;
                         fields.push((f, v));
