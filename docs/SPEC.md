@@ -88,7 +88,7 @@ your own). `anvil std` lists them with their pub items; `anvil std list` prints 
 |---|---|
 | `std.expect` | `expect(o: option, why: text)` and `expect_ok(r: result, why: text)`: the value, or a panic with `why` |
 | `std.heap` | `Heap[T: ordered]`, least first, with `add`, `least`, `remove_least`, `len`, `sorted`; `heap_of` (see Tuples) |
-| `std.list` | `map`, `keep`, `fold`, `any`, `all`, `count`, `first_where`, `index_of`, `contains`, `sort_by` (stable), `sort_by_key`, `min_by_key`, `max_by_key`, `sum`, `range`, `filled`, `concat`, `flatten`, `unique`, `chunks` |
+| `std.list` | `map`, `keep`, `fold`, `any`, `all`, `count`, `first_where`, `index_of`, `contains`, `sort_by` (stable), `sort_by_key`, `sort_order`, `min_by_key`, `max_by_key`, `sum`, `range`, `filled`, `concat`, `flatten`, `unique`, `chunks` |
 | `std.set` | `Set[T: key]` with `has`, `add`, `remove`, `len`, `items`, `union`, `intersection`, `difference`; `set_of` |
 | `std.text` | `pad_left`, `pad_right`, `repeat`, `lines`, `words` |
 | `std.math` | `min`, `max`, `clamp`, `pow`, `gcd`, `sign`, `floor`, `ceil`, `round` (halves to even) |
@@ -114,7 +114,9 @@ whose body is one simple statement stays on one line (`Empty => { return 0; }`) 
 literal with two or more elements puts one element per line, each ending in `,`, and so does one
 whose value ends in such a list after an operator (`out = out + f(a: 1, b: 2);`), and an `if` or
 `while` whose head would pass 100 columns and whose condition ends in one (`if ok && same(...) {`,
-closing with `) {`); a list inside a call's argument stays on its line. So does the value of a
+closing with `) {`); a list inside a call's argument stays on its line, but a call whose one
+argument is such a list opens it on the call's line: `return Ok(Point {`, then a field per line,
+then `});`. So does the value of a
 `let ... else` whose first line would pass 100 columns, closing with `) else {`, and
 a signature of two or more parameters, closing with `) -> T {`. Literals keep
 their spelling (`1_000`, `2.5e-3`); units lose their spaces (`f64[m/s]`). The names an `import`
@@ -494,6 +496,7 @@ while cond { }
 for i in start..end { }      // i64, end exclusive, both evaluated once
 for i in (start..end).reversed() { }   // end - 1 down to start, both evaluated once
 for x in array { }           // each element, in order
+for (k, v) in pairs { }      // an array of tuples: each element's parts, in order
 match value { Variant(field) => { } ... }
 return value;  return;  break;  continue;
 call(...);  array.push(x);
@@ -591,7 +594,12 @@ let shouted: [str] = words.parallel_map(fn(w: str) -> str { return w.to_upper();
   `parallel_map`. Native workers share what `f` captures and the elements of `xs`, copying
   nothing: while they run, those values cannot change (a worker that changes one changes its own
   copy, as value semantics says), so a large table captured once costs no more memory with 64
-  workers than with one.
+  workers than with one. While shared, such a value's reference count is changed atomically by
+  every worker that passes it to a call, and all of them write that one count: round eighteen's
+  word search passed a captured `bytes` to a function per candidate and took 24 to 33 s of
+  processor time on 12 workers, against 4 s with the function's loop written where it was called.
+  In a worker's hot loop, index a captured array or text in place rather than passing it on.
+  `anvil hot` runs one worker, so it does not show this.
 - Native executables start at most one worker per processor (at most 64); the environment
   variable `ANVIL_THREADS` (1 to 64) sets the number instead. Anything else there is a runtime
   error. The workers are started by the first call and kept, so a call costs handing out the work
@@ -741,6 +749,8 @@ let todo: Heap[(i64, i64, i64)] = heap_of([(0, 0, start)]); // ordered: distance
   `let ... else`, the value is an Option or a Result of that tuple. `(a, b) = value;`
   assigns the parts to places, left to right, after the value is worked out, so `(a, b) = (b, a)`
   swaps them. Taking a tuple apart is a step for the value and one for each name.
+- `for (k, v) in pairs` takes each element of an array of tuples apart, as `let (k, v)` would, with
+  the types the array's elements give (a loop variable states none); `_` takes no part.
 - Tuples compare with `==` and `!=`. When every part is ordered (i64, f64, str, bytes, or a tuple or
   an array of them) so is the tuple: the first pair of parts that differs decides, by `<` on them (a NaN
   differs from itself, so it decides `false`), and equal tuples are `<=` and `>=`. A tuple can be
@@ -1148,6 +1158,10 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   `[Span]` keeps a record's numbers together where three parallel arrays spread them apart.
 - Pick the top few by walking the table once rather than sorting everything.
 - Make a table of `n` zeros with `filled(x: 0, n: n)` from std.list.
+- Order records by a number with `sort_order(keys)` from std.list: the indices that sort the keys,
+  ties by index, by a radix sort that skips the bytes every key shares. Sorting indices with
+  `sort_by_key` calls a function per comparison, and packing key and index into one `i64` for
+  `sorted()` then searching for each was half of round eighteen's window program's time.
 - Build output in one `str` with `s = s + ...`: interpolated numbers are written onto its end with no
   text of their own in between. Print it once.
 - Build binary output in one `bytes` with `out = out + c.to_byte()` and, for numbers and text,
@@ -1466,7 +1480,9 @@ interpolated into text are temporaries. Heap numbers are the same on every run a
 platform; the time is reported and never compared. A native run that differs from the
 interpreter fails. `--native-only` leaves the interpreter out, for an input too big to wait for: no
 steps, and nothing compared (`anvil measure src/main.anv --native-only -- big.txt` gives the peak
-heap of one big run). Its time is a wall clock; `anvil compare` charges CPU time on one core.
+heap of one big run). It gives both the wall clock (`ms`) and the processor time the run was
+charged (`cpu ms`, `cpu_ms` in JSON), which a busy machine does not stretch; `anvil compare` runs
+two programs in turn on one core.
 
 **Lints** are checks `verify` makes beyond type errors. Each counts what the project's tests
 and golden-checked `main`s run, in the interpreter, across every project file (a module is
@@ -1594,7 +1610,9 @@ each one's `kind` and the counts in `survivor_kinds`. Mutation testing is not pa
 The standard library's modules, which ship in the binary, are measured by their own tests. While it runs, `mutate` says on stderr how many
 mutants it has and how long the unchanged runs took, and every 15 seconds how many are done and
 about how long is left at the pace so far (a mutant is checked before it runs, and one that loops
-runs to its step limit, so the unchanged runs alone do not say how long it takes).
+runs to its step limit, so the unchanged runs alone do not say how long it takes). The mutants run
+in an order shuffled by a fixed seed, so that pace is a fair sample of the file's, and the report
+keeps source order.
 
 `anvil-mcp` serves the same commands, except `watch` and `lsp`, as MCP tools over stdio (`type-at` is
 `type_at`, `golden check` is `golden_check`), with the same arguments and the same JSON; a

@@ -291,6 +291,8 @@ pub enum StmtKind {
     },
     ForEach {
         var: Ident,
+        /// `for (a, b) in xs`: the names of each element's parts (then `var` is `_`).
+        parts: Vec<Ident>,
         iter: Expr,
         body: Block,
     },

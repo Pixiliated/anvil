@@ -808,6 +808,19 @@ pub(crate) fn run_native(
     stdin: &[u8],
     env: &[(String, String)],
 ) -> Result<Output, String> {
+    Ok(run_native_charged(exe, args, cwd, stdin, env, false)?.0)
+}
+
+/// `run_native`, and with `charge` the seconds of processor time the run was charged, which a busy
+/// machine does not inflate as it does the wall clock (round eighteen timed by hand for want of it).
+pub(crate) fn run_native_charged(
+    exe: &Path,
+    args: &[&str],
+    cwd: &Path,
+    stdin: &[u8],
+    env: &[(String, String)],
+    charge: bool,
+) -> Result<(Output, Option<f64>), String> {
     let exe = std::path::absolute(exe).map_err(|e| format!("cannot find {}: {e}", exe.display()))?;
     // What the run writes is listed here at its end (`wrote:` lines).
     let list = std::env::temp_dir().join(format!("anvil_written_{}_{}", std::process::id(), crate::unique()));
@@ -834,11 +847,24 @@ pub(crate) fn run_native(
         // A program may exit without reading it all; that is not an error.
         let _ = pipe.write_all(&bytes);
     });
-    let out = child.wait_with_output().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+    let (stdout, mut err, exit, charged) = if charge {
+        let drain = |mut r: Box<dyn std::io::Read + Send>| {
+            std::thread::spawn(move || {
+                let mut v = Vec::new();
+                let _ = r.read_to_end(&mut v);
+                v
+            })
+        };
+        let out = drain(Box::new(child.stdout.take().expect("stdout is piped")));
+        let err = drain(Box::new(child.stderr.take().expect("stderr is piped")));
+        let (exit, cpu) = crate::compare::wait_charged(&mut child)?;
+        let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+        (out, err, exit, Some(cpu))
+    } else {
+        let out = child.wait_with_output().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+        (out.stdout, out.stderr, out.status.code().ok_or("the executable was killed")?, None)
+    };
     let _ = writer.join();
-    let mut err = out.stderr;
-    let stdout = out.stdout;
-    let exit = out.status.code().ok_or("the executable was killed")?;
     const RUNTIME: &[u8] = b"anvil runtime error: ";
     if let Some(at) = err.windows(RUNTIME.len()).position(|w| w == RUNTIME) {
         return Err(format!("runtime error: {}", String::from_utf8_lossy(&err[at + RUNTIME.len()..]).trim_end()));
@@ -872,7 +898,7 @@ pub(crate) fn run_native(
         files.push(Written { path: path.to_string(), len, hash, bytes: None });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Output { exit, panic, stdout, stderr: err, files })
+    Ok((Output { exit, panic, stdout, stderr: err, files }, charged))
 }
 
 pub fn path(project: &Project, file: &str) -> PathBuf {

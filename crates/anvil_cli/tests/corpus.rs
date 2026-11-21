@@ -1249,10 +1249,10 @@ fn what_round_fourteen_left() {
         "{err}"
     );
     assert!(!err.contains("at most about"), "{err}");
-    // measure says its time is a wall clock.
+    // measure says its time is a wall clock, and gives the processor time beside it.
     let out =
         String::from_utf8_lossy(&p.anvil(&["measure", "src/spin.anv", "--native-only", "--", "10"]).stdout).to_string();
-    assert!(out.contains("it is a wall clock"), "{out}");
+    assert!(out.contains("`ms` is a wall clock") && out.contains("cpu ms"), "{out}");
 }
 
 #[test]
@@ -4836,7 +4836,8 @@ fn an_index_held_in_a_let_clears_its_loop_like_one_written_inline() {
         40,
         "        var up: i64 = 2 * (i - stride);\n        up = up + 0;\n        let down: i64 = up + 1;\n",
     ));
-    assert!(c.contains("/* cleared loops: 0 */"), "{}", &c[..c.len().min(3000)]);
+    // (std.list's own loops may be cleared: the count is the whole program's.)
+    assert!(!c.contains("the loop indexing at src/l.anv"), "{}", &c[..c.len().min(3000)]);
 }
 
 #[test]
@@ -5667,4 +5668,72 @@ fn what_round_seventeen_asked_for() {
     let out = p.anvil(&["golden", "check", "src/work.anv"]);
     let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     assert!(text.contains("is not `steps-at-most: K x RUN`"), "{text}");
+}
+
+#[test]
+fn what_round_eighteen_found() {
+    let p = hello_project("round_eighteen_found");
+    let codes = |file: &str| -> Vec<String> {
+        let v = p.json(&["check", file]);
+        v["diagnostics"].as_array().unwrap().iter().map(|d| d["code"].as_str().unwrap().to_string()).collect()
+    };
+    // An array of tuples taken apart in `for`, alike on all three backends.
+    p.write(
+        "src/pairs.anv",
+        "fn main() uses io {\n    let xs: [(str, i64)] = [(\"a\", 1), (\"skip\", 10), (\"b\", 100)];\n    var sum: i64 = 0;\n    for (name, n) in xs {\n        if name != \"skip\" {\n            sum = sum + n;\n        }\n    }\n    let ws: [(str, [i64])] = [(\"x\", [1, 2]), (\"y\", [3])];\n    for (_, v) in ws {\n        sum = sum + v.len();\n    }\n    for (w, _) in ws {\n        print(w);\n    }\n    print(\"{sum}\");\n}\n",
+    );
+    assert!(p.anvil(&["fmt", "--check", "src/pairs.anv"]).status.success());
+    assert_eq!(String::from_utf8_lossy(&p.anvil(&["run", "src/pairs.anv"]).stdout), "x\ny\n104\n");
+    assert!(p.anvil(&["golden", "approve", "src/pairs.anv"]).status.success());
+    let g = p.anvil(&["golden", "check", "src/pairs.anv", "--release"]);
+    assert!(g.status.success(), "{}", String::from_utf8_lossy(&g.stdout));
+    // Names that do not match the parts are one error, not unused names as well.
+    p.write(
+        "src/parts_wrong.anv",
+        "fn main() uses io {\n    let xs: [(str, i64)] = [(\"a\", 1)];\n    for (a, b, c) in xs {\n        print(a);\n    }\n}\n",
+    );
+    assert_eq!(codes("src/parts_wrong.anv"), ["E0300"]);
+    let v = p.json(&["check", "src/parts_wrong.anv"]);
+    assert!(v.to_string().contains("takes 3 parts, but the elements, (str, i64), have 2"), "{v}");
+    p.write("src/parts_range.anv", "fn main() {\n    for (a, b) in 0..3 {\n    }\n}\n");
+    let v = p.json(&["check", "src/parts_range.anv"]);
+    assert!(v.to_string().contains("a range hands out one number at a time"), "{v}");
+    // A name declared twice is one error: its later uses add none (round eighteen's `start`).
+    p.write(
+        "src/twice.anv",
+        "fn main() uses io {\n    let start: [i64] = [1, 2];\n    if start.len() > 1 {\n        let start: i64 = 5;\n        for x in start {\n            print(\"{x}\");\n        }\n        print(\"{start + 1}\");\n    }\n}\n",
+    );
+    assert_eq!(codes("src/twice.anv"), ["E0202"]);
+    // A parameter named like a function: the note reads as one sentence.
+    p.write(
+        "src/clash.anv",
+        "fn opts() -> i64 {\n    return 1;\n}\n\npub fn f(opts: i64) -> i64 {\n    return opts + opts();\n}\n",
+    );
+    let v = p.json(&["check", "src/clash.anv"]);
+    assert!(
+        v.to_string().contains(
+            "give the parameter a name for what it holds; callers name it too, so rename it there as well (`anvil refs"
+        ),
+        "{v}"
+    );
+    for f in ["parts_wrong", "parts_range", "twice", "clash"] {
+        std::fs::remove_file(p.0.join(format!("src/{f}.anv"))).unwrap();
+    }
+    // `sort_order` gives the indices that sort the keys, ties by index, natively as well.
+    p.write(
+        "src/order.anv",
+        "import std.list.{sort_order};\n\nfn main() uses io {\n    let o: [i64] = sort_order([30, -1, 30, 7, -9223372036854775807 - 1, 256, 255]);\n    for i in o {\n        print(\"{i}\");\n    }\n    print(\"{sort_order([]).len()} {sort_order([5, 5, 5]) == [0, 1, 2]}\");\n}\n",
+    );
+    assert!(p.anvil(&["fmt", "--check", "src/order.anv"]).status.success());
+    assert_eq!(String::from_utf8_lossy(&p.anvil(&["run", "src/order.anv"]).stdout), "4\n1\n3\n0\n2\n6\n5\n0 true\n");
+    assert!(p.anvil(&["golden", "approve", "src/order.anv"]).status.success());
+    let g = p.anvil(&["golden", "check", "src/order.anv", "--release"]);
+    assert!(g.status.success(), "{}", String::from_utf8_lossy(&g.stdout));
+    // `measure` gives the processor time a run was charged beside its wall clock.
+    let v = p.json(&["measure", "src/order.anv"]);
+    assert!(v["programs"][0]["native"]["cpu_ms"].is_u64(), "{v}");
+    let v = p.json(&["measure", "src/order.anv", "--native-only"]);
+    assert!(v["programs"][0]["native"]["cpu_ms"].is_u64(), "{v}");
+    let out = p.anvil(&["measure", "src/order.anv"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("cpu ms"));
 }

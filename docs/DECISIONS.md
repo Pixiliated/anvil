@@ -877,6 +877,23 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M77 (v0.78)
+
+- **Tuple parts in `for` take no types.** A loop variable states none, so its parts state none
+  either; the array's element type gives them, and a mismatch is reported once, at the names.
+- **A second declaration's uses get the error type.** They may mean either declaration, and only
+  renaming one fixes it, so a type for them could only add errors that the rename removes.
+- **`sort_order` is std code, not a runtime sort.** An index order is a radix sort over bytes,
+  linear and short in Anvil; it skips bytes every key shares, so small keys and the interpreter's
+  tests pay for one or two passes, not eight.
+- **Mutants run shuffled, not weighted.** Weighting the pace by the steps of each mutant's runs
+  made round eighteen's early estimate worse (73 s left of 329): what a mutant costs depends on
+  which run kills it. A fixed shuffle makes the pace so far a fair sample, and keeps runs repeatable.
+- **Shared counts under `parallel_map` are documented, not changed yet.** Every worker writes a
+  frozen value's count atomically when it passes the value to a call; not counting frozen values,
+  or passing values a callee cannot keep without a count, changes both native backends, so it is
+  next round's.
+
 ## M76 (v0.77)
 
 - **Arrays order as text does.** Element by element, the first pair that differs deciding, and a

@@ -431,6 +431,22 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M77: Proving ground, eighteenth round (v0.78)
+- [x] Fresh agents built rolling statistics (2 million readings, count, least, greatest and median
+  of each key's last SPAN ticks) and nearest words (200000 words, 20000 queries within 2 edits),
+  and gave round seventeen's tally `--min`, `--max` and `--where`, from the specification alone:
+  137/137, 138/138 and 201/201 hidden tests; the statistics take 1.00x to 1.13x Rust's time, the
+  words 1.00x to 2.40x, the tally 0.41x to 0.47x (its old modes no slower)
+- [x] What they found: `for` could not take a tuple apart; a name declared twice also gave a type
+  error from its uses; E0202's note for a parameter was two sentences spliced; nothing said how a
+  call of one struct literal is laid out; no way to order indices by a key but packing and
+  searching (half the statistics' time); `mutate` said 65 s left and took 9 minutes; `measure`
+  gave only a wall clock on a busy machine; a captured value passed to a call in `parallel_map`
+  made 12 workers write one count (24 to 33 s against 4 s)
+- [ ] Left for next: no count written for values `parallel_map` shares (or for arguments a callee
+  cannot keep); a map lookup by a slice of bytes without making a key; `Set[bytes]` and `sorted()`
+  of `[bytes]`; usage telling a fixed cost from one that grows with the input; tuples as map keys
+
 ## M76: What round seventeen asked for (v0.77)
 - [x] Arrays of ordered values ordered, element by element, a prefix first: a tally's keys
   (`[str]`) sort and go in a heap as they are

@@ -172,6 +172,47 @@ pub fn sum(xs: [i64]) -> i64
     return total;
 }
 
+// The indices of keys in the order that sorts them, ties by index: `xs[i]` for each `i` in it is xs
+// sorted by the key at its index. A radix sort over the keys' bytes, skipping each byte every key
+// shares, so it is linear. Two keys: order by the second (`o`), then by the first of each `o[j]`
+// (`p`); `o[p[j]]` is then the order by both, as the sort is stable.
+// example: sort_order([30, -1, 30, 7]) == [1, 3, 0, 2]
+pub fn sort_order(keys: [i64]) -> [i64] {
+    let n: i64 = keys.len();
+    var at: [i64] = range(from: 0, to: n);
+    var next: [i64] = filled(x: 0, n: n);
+    if n == 0 {
+        return at;
+    }
+    // The bits where some key differs from the first: a byte with none would move nothing.
+    var differ: i64 = 0;
+    for k in keys {
+        differ = differ | k.xor(keys[0]);
+    }
+    for pass in 0..8 {
+        if differ.unsigned_shr(8 * pass) & 255 == 0 {
+            continue;
+        }
+        // The top byte holds the sign: flipping its high bit puts the negatives first.
+        let flip: i64 = if pass == 7 { 128 } else { 0 };
+        var seen: [i64] = filled(x: 0, n: 257);
+        for k in keys {
+            let d: i64 = (k.unsigned_shr(8 * pass) & 255).xor(flip);
+            seen[d + 1] = seen[d + 1] + 1;
+        }
+        for d in 0..256 {
+            seen[d + 1] = seen[d + 1] + seen[d];
+        }
+        for i in at {
+            let d: i64 = (keys[i].unsigned_shr(8 * pass) & 255).xor(flip);
+            next[seen[d]] = i;
+            seen[d] = seen[d] + 1;
+        }
+        (at, next) = (next, at);
+    }
+    return at;
+}
+
 // from, from + 1, ..., to - 1.
 pub fn range(from: i64, to: i64) -> [i64] {
     var out: [i64] = [];
@@ -294,6 +335,29 @@ test "sort_by sorts" for all xs: [i64] {
         return a < b;
     });
     assert(sorted == xs.sorted());
+}
+
+test "sort_order sorts, ties by index" for all xs: [i64] {
+    let o: [i64] = sort_order(xs);
+    assert(o.len() == xs.len());
+    assert(o.sorted() == range(from: 0, to: xs.len()));
+    for k in 1..o.len() {
+        let (a, b): (i64, i64) = (xs[o[k - 1]], xs[o[k]]);
+        assert(a < b || a == b && o[k - 1] < o[k]);
+    }
+    // Keys apart by every byte, the sign's too.
+    let wide: [i64] = [
+        256,
+        -1,
+        9223372036854775807,
+        0,
+        -9223372036854775807 - 1,
+        255,
+        65536,
+        -256,
+        1,
+    ];
+    assert(sort_order(wide) == [4, 7, 1, 3, 8, 5, 0, 6, 2]);
 }
 
 test "min and max by key" {

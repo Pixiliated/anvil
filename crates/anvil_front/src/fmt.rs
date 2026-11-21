@@ -647,8 +647,13 @@ impl Printer<'_> {
                 };
                 self.block(&head, body, "");
             }
-            StmtKind::ForEach { var, iter, body } => {
-                let head = format!("for {} in {}", var.name, self.expr(iter));
+            StmtKind::ForEach { var, parts, iter, body } => {
+                let names = if parts.is_empty() {
+                    var.name.clone()
+                } else {
+                    format!("({})", parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "))
+                };
+                let head = format!("for {names} in {}", self.expr(iter));
                 self.block(&head, body, "");
             }
             StmtKind::Match { scrutinee, arms, span_end } => {

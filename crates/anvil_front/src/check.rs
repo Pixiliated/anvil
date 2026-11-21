@@ -2144,13 +2144,16 @@ impl<'a> Checker<'a> {
         (bindings, body)
     }
 
-    fn declare_local(&mut self, b: &mut Body, name: &ast::Ident, ty: Ty, meta: LocalMeta) -> LocalId {
+    fn declare_local(&mut self, b: &mut Body, name: &ast::Ident, mut ty: Ty, meta: LocalMeta) -> LocalId {
         if b.scopes.iter().any(|s| s.contains_key(&name.name)) {
             let prev = b.declared[&name.name];
             self.err(
                 Diagnostic::new("E0202", name.span, format!("`{}` is already declared here", name.name))
                     .note("first declared here, and still in scope", Some(prev)),
             );
+            // Its uses from here on may mean either declaration; a type for them would only add
+            // errors that renaming one of the two removes (round eighteen's `start`).
+            ty = Ty::Error;
         } else if let Some((_, prev)) = b.enclosing.as_ref().and_then(|e| e.get(&name.name)) {
             let prev = *prev;
             self.err(
@@ -2164,12 +2167,15 @@ impl<'a> Checker<'a> {
         } else if self.consts.contains_key(&name.name) {
             self.err(Diagnostic::new("E0202", name.span, format!("`{}` is the name of a constant", name.name)));
         } else if self.func_index.contains_key(&name.name) || self.generic_fns.contains_key(&name.name) {
-            let who =
-                if meta.is_param { "a parameter; callers name it too, so rename it there as well" } else { "a local" };
+            let (who, callers) = if meta.is_param {
+                ("the parameter", "; callers name it too, so rename it there as well")
+            } else {
+                ("the local", "")
+            };
             let mut d = Diagnostic::new("E0202", name.span, format!("`{}` is the name of a function", name.name)).note(
                 format!(
                     "a name means one thing in a function, so `{0}(...)` and `{0}` never read alike: give {who} \
-                         a name for what it holds (`anvil refs FILE {0}` lists the function's uses)",
+                         a name for what it holds{callers} (`anvil refs FILE {0}` lists the function's uses)",
                     name.name
                 ),
                 None,
@@ -3133,7 +3139,7 @@ impl<'a> Checker<'a> {
                 }
                 Stmt::For(id, s0, e0, body)
             }
-            StmtKind::ForEach { var, iter, body } => {
+            StmtKind::ForEach { var, parts, iter, body } => {
                 let it = self.expr(b, iter);
                 let elem = match &it.ty {
                     Ty::Array(t) => (**t).clone(),
@@ -3160,20 +3166,62 @@ impl<'a> Checker<'a> {
                 };
                 let held = self.hidden(b, it.ty.clone());
                 b.scopes.push(HashMap::new());
-                let meta = LocalMeta {
-                    span: var.span,
+                let meta = |span, used| LocalMeta {
+                    span,
                     kw_span: None,
                     mutable: false,
                     is_param: false,
                     is_loop_var: true,
-                    used: false,
+                    used,
                     assigned: false,
                     rename_fix: None,
                 };
-                let id = self.declare_local(b, var, elem, meta);
+                let mut takes = Vec::new();
+                let id = if parts.is_empty() {
+                    self.declare_local(b, var, elem, meta(var.span, false))
+                } else {
+                    // Each element goes to a hidden local, and its parts to the names, in order.
+                    let (shapes, failed) = match self.tuple_parts(&elem) {
+                        Some(p) if p.len() == parts.len() => (p.clone(), false),
+                        _ => {
+                            if elem != Ty::Error {
+                                let shown = self.show(&elem);
+                                let pattern = parts.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ");
+                                let has = match self.tuple_parts(&elem) {
+                                    Some(p) => format!("the elements, {shown}, have {}", p.len()),
+                                    None => format!("the elements, {shown}, are not tuples"),
+                                };
+                                self.err(
+                                    Diagnostic::new(
+                                        "E0300",
+                                        var.span.to(parts.last().unwrap().span),
+                                        format!("`({pattern})` takes {} parts, but {has}", parts.len()),
+                                    )
+                                    .note(
+                                        "each name in `for (a, b) in xs` takes one part of the element, in order",
+                                        None,
+                                    ),
+                                );
+                            }
+                            // Not reported unused as well: the names have no parts to hold.
+                            (vec![Ty::Error; parts.len()], true)
+                        }
+                    };
+                    let whole = self.hidden(b, elem.clone());
+                    for (k, (name, pt)) in parts.iter().zip(shapes).enumerate() {
+                        if name.name == "_" {
+                            continue;
+                        }
+                        let pid = self.declare_local(b, name, pt.clone(), meta(name.span, failed));
+                        let take = Expr { kind: ExprKind::Take { local: whole, path: vec![Step::Field(k)] }, ty: pt };
+                        takes.push(Stmt::Let(pid, take));
+                    }
+                    whole
+                };
                 b.loop_depth += 1;
                 let (at, end) = (body.span, body.span.end);
-                let body = self.block(b, body);
+                let mut body = self.block(b, body);
+                body.splice(0..0, takes);
                 let body = self.marked(b, at, BranchKind::Loop, body);
                 b.loop_depth -= 1;
                 self.close_scope(b, end);

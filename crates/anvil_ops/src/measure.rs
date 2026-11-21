@@ -25,8 +25,14 @@ fn parse_heap(text: &str) -> Option<Heap> {
     n.next().is_none().then_some(heap)
 }
 
-/// Builds `program` and runs it as a golden runs, returning its output, heap and milliseconds.
-fn run(program: &Program, project: &Project, file: &str, input: &Input) -> Result<(golden::Output, Heap, u64), String> {
+/// Builds `program` and runs it as a golden runs, returning its output, heap, and milliseconds of
+/// wall clock and of processor time.
+fn run(
+    program: &Program,
+    project: &Project,
+    file: &str,
+    input: &Input,
+) -> Result<(golden::Output, Heap, u64, u64), String> {
     let scratch = std::env::temp_dir().join(format!("anvil_measure_{}_{}", std::process::id(), crate::unique()));
     std::fs::create_dir_all(&scratch).map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
     let result = (|| {
@@ -38,11 +44,12 @@ fn run(program: &Program, project: &Project, file: &str, input: &Input) -> Resul
         env.push(("ANVIL_THREADS".to_string(), "1".to_string()));
         let args: Vec<&str> = input.args.iter().map(String::as_str).collect();
         let started = std::time::Instant::now();
-        let out = golden::run_native(&exe, &args, &project.root, &input.stdin, &env)?;
+        let (out, cpu) = golden::run_native_charged(&exe, &args, &project.root, &input.stdin, &env, true)?;
         let ms = started.elapsed().as_millis() as u64;
+        let cpu_ms = (cpu.unwrap_or(0.0) * 1000.0).round() as u64;
         let text = std::fs::read_to_string(&counts).map_err(|e| format!("{file}: no heap counts: {e}"))?;
         let heap = parse_heap(&text).ok_or_else(|| format!("{file}: unreadable heap counts: {text}"))?;
-        Ok((out, heap, ms))
+        Ok((out, heap, ms, cpu_ms))
     })();
     let _ = std::fs::remove_dir_all(&scratch);
     result
@@ -78,19 +85,22 @@ fn measure_file(
         golden::read_input(project, file)?
     };
     if native_only {
-        let (_, heap, ms) = run(&program, project, file, &input)?;
+        let (_, heap, ms, cpu_ms) = run(&program, project, file, &input)?;
         return Ok(Some(json!({
             "file": file, "steps": null, "bytes": null, "copied": null,
-            "native": { "allocated": heap.allocated, "peak": heap.peak, "objects": heap.objects, "ms": ms, "differs": null },
+            "native": {
+                "allocated": heap.allocated, "peak": heap.peak, "objects": heap.objects, "ms": ms, "cpu_ms": cpu_ms,
+                "differs": null,
+            },
         })));
     }
     let (want, counts) = golden::interpret(program.clone(), max_steps, &project.root, &input)?;
-    let (got, heap, ms) = run(&program, project, file, &input)?;
+    let (got, heap, ms, cpu_ms) = run(&program, project, file, &input)?;
     let same = golden::difference(&want, &got);
     Ok(Some(json!({
         "file": file, "steps": counts.steps, "bytes": counts.bytes, "copied": counts.copied,
         "native": {
-            "allocated": heap.allocated, "peak": heap.peak, "objects": heap.objects, "ms": ms,
+            "allocated": heap.allocated, "peak": heap.peak, "objects": heap.objects, "ms": ms, "cpu_ms": cpu_ms,
             "differs": same,
         },
     })))
@@ -125,8 +135,8 @@ pub fn measure(
         }
     }
     let mut text = format!(
-        "{:>10} {:>12} {:>10} {:>12} {:>12} {:>9} {:>7}  file\n",
-        "steps", "model bytes", "copied", "heap bytes", "peak bytes", "objects", "ms"
+        "{:>10} {:>12} {:>10} {:>12} {:>12} {:>9} {:>7} {:>7}  file\n",
+        "steps", "model bytes", "copied", "heap bytes", "peak bytes", "objects", "ms", "cpu ms"
     );
     let n = |v: &Value| v.as_u64().unwrap_or(0);
     let counted = |v: &Value| v.as_u64().map_or("-".to_string(), |x| x.to_string());
@@ -134,7 +144,7 @@ pub fn measure(
     for r in &rows {
         let h = &r["native"];
         text.push_str(&format!(
-            "{:>10} {:>12} {:>10} {:>12} {:>12} {:>9} {:>7}  {}\n",
+            "{:>10} {:>12} {:>10} {:>12} {:>12} {:>9} {:>7} {:>7}  {}\n",
             counted(&r["steps"]),
             counted(&r["bytes"]),
             counted(&r["copied"]),
@@ -142,6 +152,7 @@ pub fn measure(
             n(&h["peak"]),
             n(&h["objects"]),
             n(&h["ms"]),
+            n(&h["cpu_ms"]),
             r["file"].as_str().unwrap_or("")
         ));
         if let Some(d) = h["differs"].as_str() {
@@ -151,8 +162,9 @@ pub fn measure(
     }
     // Round fourteen's compressor took a wall clock on a loaded machine for quadratic growth.
     text.push_str(&format!(
-        "{} program(s) measured; heap numbers repeat exactly, time does not (it is a wall clock: on a busy \
-         machine `anvil compare` charges CPU time on one core)\n",
+        "{} program(s) measured; heap numbers repeat exactly, time does not: `ms` is a wall clock, which a \
+         busy machine stretches, `cpu ms` the processor time the run was charged, which it does not (to time \
+         two programs against each other, `anvil compare` runs them in turn on one core)\n",
         rows.len()
     ));
     let json = json!({ "ok": bad == 0, "programs": rows });

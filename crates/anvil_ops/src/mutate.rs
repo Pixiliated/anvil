@@ -1305,32 +1305,45 @@ pub fn mutate(root: &Path, file: &str, only: Option<&str>, max_steps: Option<u64
             names.join(", "),
         );
     }
+    // They run in an order shuffled by a fixed seed, so the pace so far is a fair sample: in source
+    // order round eighteen's 426 mutants said 65 s left after the cheap ones and took 9 minutes.
+    // Each verdict keeps its place, so what is reported does not change.
+    let mut order: Vec<usize> = (0..total).collect();
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    for i in (1..total).rev() {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        order.swap(i, (seed % (i as u64 + 1)) as usize);
+    }
     let next = AtomicUsize::new(0);
     let began = Instant::now();
     let finished = Mutex::new((vec![None; total], 0usize, 0usize, Instant::now()));
     std::thread::scope(|scope| {
         for _ in 0..threads {
-            scope.spawn(|| loop {
-                let k = next.fetch_add(1, Ordering::Relaxed);
-                let Some(m) = list.get(k) else { break };
-                let v = try_mutant(&project, &src, &file, m, &targets, max_steps, !excuses(m));
-                let mut f = finished.lock().expect("a mutant's worker crashed");
-                f.1 += 1;
-                // Survivors are counted here and listed once, at the end, on stdout.
-                if matches!(&v, Ok(r) if r.status == "survived") && !excuses(m) {
-                    f.2 += 1;
+            scope.spawn(|| {
+                while let Some(&k) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let m = &list[k];
+                    let v = try_mutant(&project, &src, &file, m, &targets, max_steps, !excuses(m));
+                    let mut f = finished.lock().expect("a mutant's worker crashed");
+                    f.1 += 1;
+                    // Survivors are counted here and listed once, at the end, on stdout.
+                    if matches!(&v, Ok(r) if r.status == "survived") && !excuses(m) {
+                        f.2 += 1;
+                    }
+                    if show && f.3.elapsed().as_secs() >= 15 {
+                        f.3 = Instant::now();
+                        let left = began.elapsed().as_secs_f64() * (total - f.1) as f64 / f.1 as f64;
+                        eprintln!(
+                            "mutate: {} of {total} done, {} survived; about {} left at this pace (they run in a \
+                         shuffled order, so the pace is a fair sample)",
+                            f.1,
+                            f.2,
+                            duration(left)
+                        );
+                    }
+                    f.0[k] = Some(v);
                 }
-                if show && f.3.elapsed().as_secs() >= 15 {
-                    f.3 = Instant::now();
-                    let left = began.elapsed().as_secs_f64() * (total - f.1) as f64 / f.1 as f64;
-                    eprintln!(
-                        "mutate: {} of {total} done, {} survived; about {} left at this pace",
-                        f.1,
-                        f.2,
-                        duration(left)
-                    );
-                }
-                f.0[k] = Some(v);
             });
         }
     });

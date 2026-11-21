@@ -3,6 +3,21 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.78.0
+- Proving ground, eighteenth round: rolling statistics, nearest words, and `--min`, `--max` and
+  `--where` for round seventeen's tally, built by fresh agents from the specification (137/137,
+  138/138 and 201/201 hidden tests; 0.41x to 2.40x Rust's time).
+- `for (a, b) in pairs` takes each element of an array of tuples apart; parts that do not match
+  are one error, not unused names as well.
+- A name declared twice is one error: its later uses no longer add type errors of their own.
+- E0202's note for a parameter named like a function reads as one sentence.
+- `std.list.sort_order(keys)`: the indices that sort an `[i64]`, ties by index, by a radix sort.
+- `measure` gives each run's processor time (`cpu ms`) beside its wall clock.
+- `mutate` runs its mutants in a shuffled (fixed) order, so its time left is a fair estimate; the
+  report keeps source order.
+- The specification says how a call whose one argument is a struct literal is laid out, and that
+  a value captured by `parallel_map` and passed to a call costs every worker a shared count.
+
 ## 0.77.0
 - What round seventeen asked for and did not get in v0.76.
 - Arrays of ordered values are ordered, element by element as text is byte by byte, a shorter

@@ -975,10 +975,28 @@ impl Parser {
             }
             Tok::For => {
                 self.bump();
-                let var = self.ident("loop variable")?;
+                // `for (a, b) in xs`: each element, a tuple, taken apart as `let (a, b)` would.
+                let mut parts = Vec::new();
+                let var = if self.peek() == &Tok::LParen {
+                    let open = self.bump().span;
+                    parts.push(self.ident("loop variable")?);
+                    while self.eat(&Tok::Comma) {
+                        parts.push(self.ident("loop variable")?);
+                    }
+                    self.expect(Tok::RParen)?;
+                    Ident { name: "_".into(), span: open }
+                } else {
+                    self.ident("loop variable")?
+                };
                 self.expect(Tok::In)?;
                 // `(start..end).reversed()`: the same range, counting down.
                 if self.reversed_range_ahead() {
+                    if !parts.is_empty() {
+                        return Err(self.unexpected("an array").note(
+                            "a range hands out one number at a time: `for i in a..b`; parts are for arrays of tuples",
+                            None,
+                        ));
+                    }
                     self.bump();
                     let s = self.bit_or(false)?;
                     self.expect(Tok::DotDot)?;
@@ -991,13 +1009,19 @@ impl Parser {
                 } else {
                     // A range's ends may hold any arithmetic or bit operation, as `0..n >> 1`.
                     let s = self.bit_or(false)?;
+                    if !parts.is_empty() && self.peek() == &Tok::DotDot {
+                        return Err(self.unexpected("`{`").note(
+                            "a range hands out one number at a time: `for i in a..b`; parts are for arrays of tuples",
+                            None,
+                        ));
+                    }
                     if self.eat(&Tok::DotDot) {
                         let e = self.bit_or(false)?;
                         let body = self.block()?;
                         StmtKind::For { var, start: s, end: e, body, reversed: false }
                     } else {
                         let body = self.block()?;
-                        StmtKind::ForEach { var, iter: s, body }
+                        StmtKind::ForEach { var, parts, iter: s, body }
                     }
                 }
             }
