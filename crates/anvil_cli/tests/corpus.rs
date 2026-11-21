@@ -5737,3 +5737,110 @@ fn what_round_eighteen_found() {
     let out = p.anvil(&["measure", "src/order.anv"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("cpu ms"));
 }
+
+#[test]
+fn what_round_eighteen_asked_for() {
+    let p = hello_project("round_eighteen_asked");
+    let codes = |file: &str| -> Vec<String> {
+        let v = p.json(&["check", file]);
+        v["diagnostics"].as_array().unwrap().iter().map(|d| d["code"].as_str().unwrap().to_string()).collect()
+    };
+    // Tuples of keys are keys, in maps and sets; a part that is no key is named.
+    p.write(
+        "src/keys.anv",
+        "import std.set.{Set, set_of};\n\nfn main() uses io {\n    var m: Map[(i64, str), i64] = [(2, \"a\"): 1, (1, \"b\"): 2];\n    m.set(key: (1, \"a\"), value: 3);\n    for (n, t) in m.keys() {\n        print(\"{n}{t}\");\n    }\n    let s: Set[(bytes, i64)] = set_of([(b\"x\", 1), (b\"x\", 1)]);\n    print(\"{s.len()} {[b\"b\", b\"a\"].sorted() == [b\"a\", b\"b\"]}\");\n}\n",
+    );
+    assert!(p.anvil(&["fmt", "--check", "src/keys.anv"]).status.success());
+    assert_eq!(String::from_utf8_lossy(&p.anvil(&["run", "src/keys.anv"]).stdout), "1a\n1b\n2a\n1 true\n");
+    assert!(p.anvil(&["golden", "approve", "src/keys.anv"]).status.success());
+    let g = p.anvil(&["golden", "check", "src/keys.anv", "--release"]);
+    assert!(g.status.success(), "{}", String::from_utf8_lossy(&g.stdout));
+    p.write(
+        "src/bad_key.anv",
+        "fn main() uses io {\n    let m: Map[(i64, f64), i64] = [:];\n    print(\"{m.len()}\");\n}\n",
+    );
+    assert_eq!(codes("src/bad_key.anv"), ["E0408"]);
+    let v = p.json(&["check", "src/bad_key.anv"]);
+    assert!(v.to_string().contains("a tuple key's parts are keys too: (i64, f64) holds f64"), "{v}");
+    p.write("src/bad_key.anv", "fn main() uses io {\n    let m: Map[f64, i64] = [:];\n    print(\"{m.len()}\");\n}\n");
+    let v = p.json(&["check", "src/bad_key.anv"]);
+    assert!(v.to_string().contains("map keys are i64, str, bytes or tuples of them, not f64"), "{v}");
+    std::fs::remove_file(p.0.join("src/bad_key.anv")).unwrap();
+    // A key written as a slice is looked up in place: the release build calls the slice lookup.
+    p.write(
+        "src/slices.anv",
+        "fn main() uses io {\n    let d: bytes = b\"ab ab cd\";\n    var m: Map[bytes, i64] = [:];\n    for i in 0..3 {\n        let n: i64 = m.get_or_set(key: d[3 * i..3 * i + 2], value: 0);\n        m.set(key: d[3 * i..3 * i + 2], value: n + 1);\n    }\n    print(\"{m.len()} {m.has(d[0..2])} {m.has(d[1..3])}\");\n}\n",
+    );
+    assert_eq!(String::from_utf8_lossy(&p.anvil(&["run", "src/slices.anv"]).stdout), "2 true false\n");
+    let exe = p.0.join(format!("slices{}", std::env::consts::EXE_SUFFIX));
+    let v =
+        json_of(&p.anvil(&["build", "src/slices.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    // A call, not the declaration every build carries.
+    assert!(c.contains("= anvil_map_find_slice("), "{}", &c[..c.len().min(2000)]);
+    assert_eq!(String::from_utf8_lossy(&Command::new(&exe).output().unwrap().stdout), "2 true false\n");
+    // parallel_map's workers write no shared count: a closure borrows what it only reads, and a
+    // field of it passed to a reader goes with no count.
+    p.write(
+        "src/workers.anv",
+        "import std.list.{range};\n\nstruct Index {\n    text: bytes,\n    starts: [i64],\n}\n\nfn count(text: bytes, from: i64, to: i64) -> i64 {\n    var n: i64 = 0;\n    for i in from..to {\n        if text[i] == 97 {\n            n = n + 1;\n        }\n    }\n    return n;\n}\n\nfn main() uses io {\n    let index: Index = Index { text: b\"abacab\", starts: [0, 3] };\n    let out: [i64] = range(from: 0, to: 2).parallel_map(fn(q: i64) -> i64 {\n        let a: i64 = index.starts[q];\n        return count(text: index.text, from: a, to: a + 3) + index.starts[1 - q];\n    });\n    print(\"{out[0]} {out[1]}\");\n}\n",
+    );
+    assert!(p.anvil(&["fmt", "--check", "src/workers.anv"]).status.success());
+    let exe = p.0.join(format!("workers{}", std::env::consts::EXE_SUFFIX));
+    let v =
+        json_of(&p.anvil(&["build", "src/workers.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    let at = c.find("main_fn_1(uint64_t a0, uint64_t a1) {").expect("the closure's body");
+    let body = &c[at..at + c[at..].find("\n}\n").unwrap()];
+    assert!(!body.contains("anvil_retain(") && !body.contains("anvil_release("), "{body}");
+    assert_eq!(String::from_utf8_lossy(&Command::new(&exe).output().unwrap().stdout), "5 1\n");
+    // A field of a function's own local goes to a reader with no count, even beside a number
+    // read for the last time.
+    p.write(
+        "src/own.anv",
+        "struct Index {\n    text: bytes,\n    starts: [i64],\n}\n\nfn count(text: bytes, from: i64, to: i64) -> i64 {\n    var n: i64 = 0;\n    for i in from..to {\n        if text[i] == 97 {\n            n = n + 1;\n        }\n    }\n    return n;\n}\n\nfn make(n: i64) -> Index {\n    return Index { text: b\"abacab\", starts: [n] };\n}\n\nfn total(n: i64) -> i64 {\n    let index: Index = make(n);\n    var t: i64 = 0;\n    for q in 0..n {\n        let a: i64 = q % 3;\n        t = t + count(text: index.text, from: a, to: 3);\n    }\n    return t + index.starts[0];\n}\n\nfn main() uses io {\n    print(\"{total(4)}\");\n}\n",
+    );
+    assert!(p.anvil(&["fmt", "--check", "src/own.anv"]).status.success());
+    let exe = p.0.join(format!("own{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/own.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    let at = c.find("_total(uint64_t a0) {").expect("total's body");
+    let body = &c[at..at + c[at..].find("\n}\n").unwrap()];
+    assert!(!body.contains("anvil_retain("), "{body}");
+    assert_eq!(String::from_utf8_lossy(&Command::new(&exe).output().unwrap().stdout), "10\n");
+    // A function that returns a function: laid out with the returned type in parentheses.
+    p.write(
+        "src/pick.anv",
+        "fn twice(x: i64) -> i64 {\n    return x * 2;\n}\n\nfn pick() -> fn(i64) -> i64 {\n    return twice;\n}\n\nfn main() uses io {\n    let f: fn(i64) -> i64 = pick();\n    print(\"{f(4)}\");\n}\n",
+    );
+    assert_eq!(codes("src/pick.anv"), ["E0110"]);
+    assert!(p.anvil(&["fmt", "src/pick.anv"]).status.success());
+    assert!(std::fs::read_to_string(p.0.join("src/pick.anv")).unwrap().contains("fn pick() -> (fn(i64) -> i64) {"));
+    assert_eq!(String::from_utf8_lossy(&p.anvil(&["run", "src/pick.anv"]).stdout), "8\n");
+    for f in ["keys", "slices", "workers", "own", "pick"] {
+        std::fs::remove_file(p.0.join(format!("src/{f}.anv"))).unwrap();
+        let _ = std::fs::remove_file(p.0.join(format!("golden/src/{f}.anv.out")));
+    }
+    // usage says whether a growth is paid once per run or grows with the input.
+    let file = |extra: &str, inner: &str| {
+        format!(
+            "pub fn work(n: i64) -> i64 {{\n    var t: i64 = 0;\n{extra}    for i in 0..n {{\n        t = t + i;\n{inner}    }}\n    return t;\n}}\n\ntest \"small\" {{\n    assert(work(5) >= 10);\n}}\n\ntest \"large\" {{\n    assert(work(2000) >= 1999000);\n}}\n"
+        )
+    };
+    p.write("src/sz.anv", &file("", ""));
+    assert!(p.anvil(&["usage", "approve", "src/sz.anv"]).status.success());
+    p.write("src/sz.anv", &file("    for k in 0..6 {\n        t = t + k - k;\n    }\n", ""));
+    let out = String::from_utf8_lossy(&p.anvil(&["usage", "src/sz.anv"]).stdout).to_string();
+    assert!(
+        out.contains("steps grew by about as much in small runs as in large ones")
+            && out.contains("a cost each run pays once"),
+        "{out}"
+    );
+    let v = p.json(&["usage", "src/sz.anv"]);
+    assert!(v.to_string().contains("\"kind\":\"fixed\""), "{v}");
+    p.write("src/sz.anv", &file("", "        t = t + 0;\n"));
+    let out = String::from_utf8_lossy(&p.anvil(&["usage", "src/sz.anv"]).stdout).to_string();
+    assert!(out.contains("a cost that grows with the input"), "{out}");
+    let v = p.json(&["verify"]);
+    assert!(v.to_string().contains("the steps grew with the runs' size"), "{v}");
+}

@@ -1,4 +1,5 @@
-// A set: each value at most once, kept in order (i64 by value, str bytewise):
+// A set: each value at most once, kept in order (i64 by value, str and bytes bytewise, tuples part
+// by part):
 // `import std.set.{Set, set_of};`. An empty one is written with its type:
 // `let seen: Set[str] = Set { members: [:] };`.
 pub struct Set[T: key] {

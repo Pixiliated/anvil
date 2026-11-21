@@ -55,6 +55,10 @@ __declspec(dllimport) int __stdcall SetThreadStackGuarantee(unsigned long *size)
 #define ATOMIC_ADD(p, v) _InterlockedExchangeAdd64((volatile long long *)(p), (v))
 #define ATOMIC_CAS(p, expected, desired) _InterlockedCompareExchange64((volatile long long *)(p), (desired), (expected))
 #define ATOMIC_SET(p, v) _InterlockedExchange64((volatile long long *)(p), (v))
+/* A read and a write no other thread's RMW waits on: on x64 a volatile access is an acquire load
+ * or a release store (/volatile:ms), and takes no lock. */
+#define ATOMIC_LOAD(p) (*(volatile const long long *)(p))
+#define ATOMIC_STORE(p, v) (*(volatile long long *)(p) = (v))
 #define THREAD_LOCAL __declspec(thread)
 #else
 #include <time.h>
@@ -72,6 +76,8 @@ static int64_t atomic_cas(int64_t *p, int64_t expected, int64_t desired) {
 }
 #define ATOMIC_CAS(p, expected, desired) atomic_cas((p), (expected), (desired))
 #define ATOMIC_SET(p, v) __atomic_store_n((p), (v), __ATOMIC_SEQ_CST)
+#define ATOMIC_LOAD(p) __atomic_load_n((p), __ATOMIC_ACQUIRE)
+#define ATOMIC_STORE(p, v) __atomic_store_n((p), (v), __ATOMIC_RELEASE)
 #define THREAD_LOCAL _Thread_local
 #endif
 
@@ -118,14 +124,16 @@ typedef struct {
     uint32_t where;
 } MapSlot;
 
-/* A map is an array of (key, value) elements, the key in the first slot, and starts out sorted by
- * key. From MAP_SMALL elements on it also has a table finding a key by its hash, and new elements
+/* A map is an array of (key, value) elements, the key in the first slots, and starts out sorted by
+ * key. Its key shape says how many slots the key takes and which hold text: bit i set when slot i
+ * is a str or bytes pointer, the slots less one from bit 32 on. So an i64 key is shape 0, a str
+ * key shape 1, and a tuple key, (i64, str) say, ((2 - 1) << 32) | 2. From MAP_SMALL elements on it also has a table finding a key by its hash, and new elements
  * go on the end: only the first `sorted` are in order until anvil_map_settle, which anything that
  * walks the elements calls first. Elements keep their order otherwise, so what a program sees
  * never depends on the table or the hash. */
 typedef struct {
     AnvArr a;
-    int64_t key_is_str;
+    int64_t key_shape;
     int64_t sorted;
     MapSlot *table;
     int64_t mask;
@@ -717,7 +725,6 @@ typedef struct {
     AnvArr *in;
     AnvArr *out;
     int64_t base;
-    int64_t current;     /* the element being worked on */
     int64_t done;        /* 1 once finished or parked */
     int64_t panic_index; /* -1: none */
     char *message;
@@ -725,6 +732,11 @@ typedef struct {
     int64_t *first_panic; /* the smallest index that panicked so far */
     Wake *wake;           /* signalled once finished or parked */
     int on_caller;        /* run by the thread that called parallel_map: a panic is its own */
+    /* The element being worked on, written by its worker for every element: on a cache line of
+     * its own, which no worker reading its own Job (the next one's, in `jobs`) shares. */
+    char apart[64];
+    int64_t current;
+    char after[64];
 } Job;
 
 static THREAD_LOCAL Job *current_job = NULL;
@@ -1311,10 +1323,10 @@ int64_t anvil_str_eq(const AnvStr *a, const AnvStr *b) {
 
 #define MAP_SMALL 32
 
-AnvArr *anvil_map_new(const AnvTypeInfo *ti, int64_t cap, int64_t key_is_str) {
+AnvArr *anvil_map_new(const AnvTypeInfo *ti, int64_t cap, int64_t key_shape) {
     AnvMap *m = pool_alloc(sizeof(AnvMap));
     arr_init(&m->a, ti, cap, KIND_MAP, (int64_t)sizeof(AnvMap));
-    m->key_is_str = key_is_str;
+    m->key_shape = key_shape;
     m->sorted = 0;
     m->table = NULL;
     m->mask = 0;
@@ -1331,11 +1343,11 @@ static uint32_t hash_i64(int64_t key) {
     return (uint32_t)(h ^ (h >> 29));
 }
 
-static uint32_t hash_str(const AnvStr *key) {
+/* The hash of n bytes at p: a text key's, whether a str or bytes object holds them or they are a
+ * slice of one (anvil_map_find_slice). */
+static uint32_t hash_bytes(const char *p, int64_t n) {
     const uint64_t k = 0x9FB21C651E98DF25ull;
-    uint64_t h = (uint64_t)key->len * k;
-    const char *p = key->bytes;
-    int64_t n = key->len;
+    uint64_t h = (uint64_t)n * k;
     for (; n >= 8; n -= 8, p += 8) {
         uint64_t word;
         memcpy(&word, p, 8);
@@ -1352,15 +1364,63 @@ static uint32_t hash_str(const AnvStr *key) {
     return (uint32_t)(h ^ (h >> 32));
 }
 
+static uint32_t hash_str(const AnvStr *key) { return hash_bytes(key->bytes, key->len); }
+
+#define SHAPE_I64 0
+#define SHAPE_STR 1
+
+static int64_t key_slots(int64_t shape) { return (shape >> 32) + 1; }
+
+/* The hash of the key whose slots start at `key`. */
+static uint32_t hash_key(int64_t shape, const char *key) {
+    if (shape == SHAPE_I64) return hash_i64(*(const int64_t *)key);
+    if (shape == SHAPE_STR) return hash_str(*(const AnvStr *const *)key);
+    uint64_t h = 0x243F6A8885A308D3ull;
+    for (int64_t i = 0, n = key_slots(shape); i < n; i++) {
+        const char *at = key + i * 8;
+        uint32_t part = (shape >> i) & 1 ? hash_str(*(const AnvStr *const *)at) : hash_i64(*(const int64_t *)at);
+        h = (h ^ part) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 29;
+    }
+    return (uint32_t)(h ^ (h >> 32));
+}
+
+/* Negative, zero or positive as key `a` comes before, is, or comes after key `b`: slot by slot,
+ * the first that differs deciding, as tuples are ordered. */
+static int64_t key_cmp(int64_t shape, const char *a, const char *b) {
+    for (int64_t i = 0, n = key_slots(shape); i < n; i++) {
+        const char *x = a + i * 8, *y = b + i * 8;
+        int64_t c;
+        if ((shape >> i) & 1) {
+            c = anvil_str_cmp(*(const AnvStr *const *)x, *(const AnvStr *const *)y);
+        } else {
+            int64_t p = *(const int64_t *)x, q = *(const int64_t *)y;
+            c = (p > q) - (p < q);
+        }
+        if (c) return c;
+    }
+    return 0;
+}
+
+static int key_eq(int64_t shape, const char *a, const char *b) {
+    for (int64_t i = 0, n = key_slots(shape); i < n; i++) {
+        const char *x = a + i * 8, *y = b + i * 8;
+        if ((shape >> i) & 1 ? !anvil_str_eq(*(const AnvStr *const *)x, *(const AnvStr *const *)y)
+                             : *(const int64_t *)x != *(const int64_t *)y)
+            return 0;
+    }
+    return 1;
+}
+
 static uint32_t hash_at(const AnvMap *m, int64_t pos) {
-    const char *key = m->a.data + pos * m->a.ti->elem_size;
-    return m->key_is_str ? hash_str(*(const AnvStr *const *)key) : hash_i64(*(const int64_t *)key);
+    return hash_key(m->key_shape, m->a.data + pos * m->a.ti->elem_size);
 }
 
 static int key_before(const AnvMap *m, int64_t i, int64_t j) {
     const char *a = m->a.data + i * m->a.ti->elem_size, *b = m->a.data + j * m->a.ti->elem_size;
-    if (m->key_is_str) return anvil_str_cmp(*(const AnvStr *const *)a, *(const AnvStr *const *)b) < 0;
-    return *(const int64_t *)a < *(const int64_t *)b;
+    if (m->key_shape == SHAPE_STR) return anvil_str_cmp(*(const AnvStr *const *)a, *(const AnvStr *const *)b) < 0;
+    if (m->key_shape == SHAPE_I64) return *(const int64_t *)a < *(const int64_t *)b;
+    return key_cmp(m->key_shape, a, b) < 0;
 }
 
 static void table_put(MapSlot *table, int64_t mask, uint32_t hash, uint32_t where) {
@@ -1391,7 +1451,7 @@ static void table_grow(AnvMap *m) {
 
 /* A copy of the map without its elements' contents; the caller fills `len` elements. */
 static AnvMap *map_clone(const AnvMap *m) {
-    AnvMap *b = (AnvMap *)anvil_map_new(m->a.ti, m->a.len, m->key_is_str);
+    AnvMap *b = (AnvMap *)anvil_map_new(m->a.ti, m->a.len, m->key_shape);
     b->sorted = m->sorted;
     if (m->table) {
         b->table = table_new(m->mask + 1);
@@ -1457,10 +1517,90 @@ int64_t anvil_map_find_str(const AnvArr *a, const AnvStr *key) {
     return -lo - 1;
 }
 
+/* anvil_map_find_i64 for a key of several slots (a tuple's), which start at `key`. */
+int64_t anvil_map_find_key(const AnvArr *a, const char *key) {
+    AnvMap *m = (AnvMap *)a;
+    int64_t size = a->ti->elem_size, shape = m->key_shape;
+    if (m->table) {
+        /* The key last found is still where it was found: only remove and settle move keys, and
+         * both forget the place. */
+        if (m->last_at < a->len && key_eq(shape, a->data + m->last_at * size, key)) return m->last_at;
+        uint32_t h = m->last_hash = hash_key(shape, key);
+        m->last_at = INT64_MAX;
+        for (int64_t i = (int64_t)h & m->mask;; i = (i + 1) & m->mask) {
+            uint32_t where = m->table[i].where;
+            if (!where) return -1;
+            if (m->table[i].hash == h && key_eq(shape, a->data + (int64_t)(where - 1) * size, key))
+                return m->last_at = where - 1;
+        }
+    }
+    int64_t lo = 0, hi = a->len;
+    while (lo < hi) {
+        int64_t mid = lo + (hi - lo) / 2;
+        int64_t c = key_cmp(shape, a->data + mid * size, key);
+        if (c == 0) return mid;
+        if (c < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    return -lo - 1;
+}
+
+/* anvil_str_slice's checks (anvil_bytes_slice's when `is_str` is 0) of s[from..to], for a key
+ * written as that slice and looked up without making it, where the slice would be made. */
+void anvil_text_range(const AnvStr *s, int64_t from, int64_t to, int64_t is_str, const AnvStr *site) {
+    if (from < 0 || to > s->len || from > to) panic_slice("out of bounds for length", from, to, s->len, site);
+    if (is_str && (continues_char(s, from) || continues_char(s, to))) panic_slice("splits a character", from, to, -1, site);
+}
+
+/* Bytewise order of a text and n bytes at p, as anvil_str_cmp orders two texts. */
+static int64_t text_cmp(const AnvStr *a, const char *p, int64_t n) {
+    int64_t least = a->len < n ? a->len : n;
+    int c = memcmp(a->bytes, p, (size_t)least);
+    if (c != 0) return c < 0 ? -1 : 1;
+    if (a->len != n) return a->len < n ? -1 : 1;
+    return 0;
+}
+
+static int same_text(const AnvStr *a, const char *p, int64_t n) {
+    return a->len == n && memcmp(a->bytes, p, (size_t)n) == 0;
+}
+
+/* anvil_map_find_str for the key s[from..to] (anvil_text_range checked it), found without making
+ * it: a lookup makes no key, and a set makes one only when the key is new. */
+int64_t anvil_map_find_slice(const AnvArr *a, const AnvStr *s, int64_t from, int64_t to) {
+    AnvMap *m = (AnvMap *)a;
+    int64_t size = a->ti->elem_size, n = to - from;
+    const char *p = s->bytes + from;
+    if (m->table) {
+        /* The key last found is still where it was found (see anvil_map_find_key). */
+        if (m->last_at < a->len && same_text(*(const AnvStr *const *)(a->data + m->last_at * size), p, n)) return m->last_at;
+        uint32_t h = m->last_hash = hash_bytes(p, n);
+        m->last_key = 0; /* no object is this key */
+        m->last_at = INT64_MAX;
+        for (int64_t i = (int64_t)h & m->mask;; i = (i + 1) & m->mask) {
+            uint32_t where = m->table[i].where;
+            if (!where) return -1;
+            if (m->table[i].hash == h && same_text(*(const AnvStr *const *)(a->data + (int64_t)(where - 1) * size), p, n))
+                return m->last_at = where - 1;
+        }
+    }
+    int64_t lo = 0, hi = a->len;
+    while (lo < hi) {
+        int64_t mid = lo + (hi - lo) / 2;
+        int64_t c = text_cmp(*(const AnvStr *const *)(a->data + mid * size), p, n);
+        if (c == 0) return mid;
+        if (c < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    return -lo - 1;
+}
+
 /* A slot for a new key, right after a find on this map did not find it (`pos` from that find);
- * the caller fills it. `key` is the key (an i64, or a str pointer). */
+ * the caller fills it. `key` is the key: an i64 or a str pointer, or for a key of several slots
+ * the address of its slots. */
 char *anvil_map_insert_slot(AnvArr *a, int64_t pos, int64_t key) {
     AnvMap *m = (AnvMap *)a;
+    const char *kp = key_slots(m->key_shape) == 1 ? (const char *)&key : (const char *)(intptr_t)key;
     uint32_t hash;
     if (!m->table) {
         if (a->len < MAP_SMALL) return arr_insert_slot(a, pos);
@@ -1470,7 +1610,7 @@ char *anvil_map_insert_slot(AnvArr *a, int64_t pos, int64_t key) {
         m->mask = slots - 1;
         for (int64_t i = 0; i < a->len; i++) table_put(m->table, m->mask, hash_at(m, i), (uint32_t)(i + 1));
         m->sorted = a->len;
-        hash = m->key_is_str ? hash_str((const AnvStr *)(intptr_t)key) : hash_i64(key);
+        hash = hash_key(m->key_shape, kp);
     } else {
         hash = m->last_hash;
     }
@@ -1479,8 +1619,7 @@ char *anvil_map_insert_slot(AnvArr *a, int64_t pos, int64_t key) {
     int64_t at = a->len;
     if (m->sorted == at) {
         const char *last = at ? a->data + (at - 1) * a->ti->elem_size : NULL;
-        int after = !last || (m->key_is_str ? anvil_str_cmp(*(const AnvStr *const *)last, (const AnvStr *)(intptr_t)key) < 0
-                                            : *(const int64_t *)last < key);
+        int after = !last || key_cmp(m->key_shape, last, kp) < 0;
         if (after) m->sorted = at + 1;
     }
     table_put(m->table, m->mask, hash, (uint32_t)(at + 1));
@@ -2265,12 +2404,16 @@ static AnvArr *slice_shared(const AnvArr *a, int64_t from, int64_t to) {
 }
 
 /* Called by the generated worker before element j of its share: 0 when an element before it
- * has panicked, so this one need not run. */
+ * has panicked, so this one need not run. Every worker calls it for every element, so it takes no
+ * lock: a locked read of the one `first_panic` all of them share made each element's call wait
+ * on the others' (4 million trivial elements took 3.8 s of processor time on 12 workers, 0.3 s on
+ * one). A worker that reads `first_panic` a moment late runs one more element, as one that read
+ * it just before the panic would. */
 int64_t anvil_parallel_at(int64_t j) {
     Job *job = current_job;
     int64_t i = job->base + j;
-    if (i > ATOMIC_ADD(job->first_panic, 0)) return 0;
-    ATOMIC_SET(&job->current, i);
+    if (i > ATOMIC_LOAD(job->first_panic)) return 0;
+    ATOMIC_STORE(&job->current, i);
     return 1;
 }
 
@@ -2413,7 +2556,9 @@ AnvArr *anvil_parallel_map(AnvArr *in, void *f, const AnvTypeInfo *out_ti, AnvWo
     for (int64_t k = 0; k < workers; k++) {
         int64_t lo = n * k / workers, hi = n * (k + 1) / workers;
         anvil_retain((AnvObj *)f);
-        Job job = {work, f, slice_shared(in, lo, hi), out, lo, lo, 0, -1, NULL, 0, &first_panic, wake, on_caller};
+        Job job = {.work = work, .f = f, .in = slice_shared(in, lo, hi), .out = out, .base = lo, .current = lo,
+                   .done = 0, .panic_index = -1, .message = NULL, .message_len = 0, .first_panic = &first_panic,
+                   .wake = wake, .on_caller = on_caller};
         jobs[k] = job;
     }
     if (on_caller) {

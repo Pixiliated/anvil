@@ -1,0 +1,5 @@
+exit: 101
+panic: slice 0..3 splits a character at tests/programs/panic_slice_key.anv:13:16
+---
+the value
+false

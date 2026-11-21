@@ -1282,7 +1282,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Map keys are i64, str or bytes: the types with an order every program agrees on.
+    /// Map keys are i64, str, bytes and tuples of them: the types with an order every program
+    /// agrees on. A tuple key is ordered part by part, as `<` orders tuples.
     fn map_key(&mut self, k: &Ty, span: Span) -> bool {
         if matches!(k, Ty::I64 | Ty::Str | Ty::Bytes) {
             return true;
@@ -1295,11 +1296,52 @@ impl<'a> Checker<'a> {
             return false;
         }
         let t = self.show(k);
+        let parts = match k {
+            Ty::Struct(id) => self.tuple_args.get(id).cloned(),
+            _ => None,
+        };
+        if let Some(parts) = parts {
+            if let Some(bad) = parts.iter().find(|p| !self.satisfies(p, Constraint::Key)) {
+                let b = self.show(bad);
+                self.err(
+                    Diagnostic::new("E0408", span, format!("a tuple key's parts are keys too: {t} holds {b}"))
+                        .note("each part of a tuple key is an i64, a str, bytes or a tuple of those", None),
+                );
+                return false;
+            }
+            let leaves = self.key_leaves(k);
+            if leaves > MAX_KEY_PARTS {
+                self.err(
+                    Diagnostic::new(
+                        "E0408",
+                        span,
+                        format!("a tuple key holds at most {MAX_KEY_PARTS} numbers and texts; {t} holds {leaves}"),
+                    )
+                    .note("key by fewer parts, or by an i64 id for the rest", None),
+                );
+                return false;
+            }
+            return true;
+        }
         self.err(
-            Diagnostic::new("E0408", span, format!("map keys are i64, str or bytes, not {t}"))
-                .note("keys are kept in order; key by an i64 id, a str name or the bytes themselves", None),
+            Diagnostic::new("E0408", span, format!("map keys are i64, str, bytes or tuples of them, not {t}")).note(
+                "keys are kept in order; key by an i64 id, a str name, the bytes themselves or a tuple of those",
+                None,
+            ),
         );
         false
+    }
+
+    /// How many numbers and texts a key holds: one, or a tuple's parts' (nested tuples counted
+    /// through).
+    fn key_leaves(&self, k: &Ty) -> usize {
+        match k {
+            Ty::Struct(id) => match self.tuple_args.get(id) {
+                Some(parts) => parts.iter().map(|p| self.key_leaves(p)).sum(),
+                None => 1,
+            },
+            _ => 1,
+        }
     }
 
     /// The tuple of `parts` (two or more), made on first use: a struct named as the type is
@@ -5676,7 +5718,7 @@ impl<'a> Checker<'a> {
             ("join", Ty::Array(e)) if *e == Ty::Str => (Builtin::ArrJoin, Ty::Str),
             ("fixed", Ty::F64(_)) => (Builtin::FloatFixed { message: fixed_message(&site) }, Ty::Str),
             ("reversed", t @ Ty::Array(_)) => (Builtin::ArrReversed, t),
-            ("sorted", Ty::Array(e)) if matches!(*e, Ty::I64 | Ty::F64(_) | Ty::Str) => {
+            ("sorted", Ty::Array(e)) if matches!(*e, Ty::I64 | Ty::F64(_) | Ty::Str | Ty::Bytes) => {
                 (Builtin::ArrSorted { message: sorted_message(&site) }, Ty::Array(e))
             }
             ("xor" | "unsigned_shr", Ty::I64) => {
@@ -5730,7 +5772,7 @@ impl<'a> Checker<'a> {
                 let t = self.show(&x.ty);
                 let have = match x.ty {
                     Ty::Array(_) => {
-                        "arrays have len, push, pop, reversed and parallel_map; sorted on [i64], [f64] and [str]; \
+                        "arrays have len, push, pop, reversed and parallel_map; sorted on [i64], [f64], [str] and [bytes]; \
                          join on [str]; word_bytes on [i64]"
                     }
                     Ty::F64(_) => "f64 has fixed",

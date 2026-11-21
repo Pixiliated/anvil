@@ -1,0 +1,107 @@
+// Tuples are map keys, ordered part by part as `<` orders them: a tally by two columns, nested
+// keys, keys with bytes in them, a set of pairs. Random changes are checked against a map keyed by
+// text made of the same parts, so every backend's tuple keys meet the one they already agree on.
+import std.set.{Set, set_of};
+
+fn next(x: i64) -> i64 {
+    var y: i64 = x.xor(x << 13);
+    y = y.xor(y.unsigned_shr(7));
+    return y.xor(y << 17);
+}
+
+fn name(k: i64) -> str {
+    return ["ant", "bee", "cat", "Dog"][k % 4];
+}
+
+fn main() uses io {
+    // A tally by (day, city): the key is the pair, not a text made of it.
+    let rows: [(i64, str)] = [
+        (3, "oslo"),
+        (1, "rome"),
+        (3, "lima"),
+        (1, "rome"),
+        (2, "oslo"),
+        (3, "oslo"),
+    ];
+    var tally: Map[(i64, str), i64] = [:];
+    for row in rows {
+        let n: i64 = tally.get_or_set(key: row, value: 0);
+        tally.set(key: row, value: n + 1);
+    }
+    for (day, city) in tally.keys() {
+        print("{day} {city}");
+    }
+    print(tally.values().len());
+    let same: Map[(i64, str), i64] = [
+        (1, "rome"): 2,
+        (2, "oslo"): 1,
+        (3, "lima"): 1,
+        (3, "oslo"): 2,
+    ];
+    print("{tally == same} {tally.has((3, "lima"))} {tally.has((3, "Lima"))}");
+
+    // Random sets, gets and removes over 21 x 4 keys, past the size where a map keeps a table.
+    var m: Map[(i64, str), i64] = [:];
+    var model: Map[str, i64] = [:];
+    var x: i64 = 88172645463325252;
+    var found: i64 = 0;
+    for round in 0..4000 {
+        x = next(x);
+        let n: i64 = (x.unsigned_shr(3) % 21) - 10;
+        let t: str = name(x.unsigned_shr(9) % 4);
+        let text: str = "{n}|{t}";
+        let op: i64 = x.unsigned_shr(20) % 5;
+        if op == 0 {
+            if m.has((n, t)) {
+                m.remove((n, t));
+                model.remove(text);
+            }
+        } else if op == 1 {
+            match m.get((n, t)) {
+                Some(v) => { found = found + v; }
+                None => {}
+            }
+        } else {
+            let v: i64 = m.get_or_set(key: (n, t), value: round);
+            m.set(key: (n, t), value: v + 1);
+            model.set(key: text, value: v + 1);
+        }
+        if round % 1000 == 999 {
+            var agree: bool = m.len() == model.len();
+            for (kn, kt) in m.keys() {
+                agree = agree && m.get((kn, kt)) == model.get("{kn}|{kt}");
+            }
+            print("round {round + 1}: {m.len()} keys, agree {agree}, found {found}");
+        }
+    }
+    // keys() comes in ascending order: each before the next, by the tuple's own `<`.
+    let keys: [(i64, str)] = m.keys();
+    var ascending: bool = true;
+    for i in 1..keys.len() {
+        ascending = ascending && keys[i - 1] < keys[i];
+    }
+    let (n0, t0): (i64, str) = keys[0];
+    print("ascending {ascending}, first ({n0}, {t0})");
+
+    // Nested tuples and bytes parts: ((1, -2), "x") before ((1, 2), "a") before ((1, 2), "x").
+    var nest: Map[((i64, i64), bytes), str] = [:];
+    nest.set(key: ((1, 2), b"x"), value: "third");
+    nest.set(key: ((1, -2), b"x"), value: "first");
+    nest.set(key: ((1, 2), b"a"), value: "second");
+    for v in nest.values() {
+        print(v);
+    }
+
+    // A set of pairs, and bytes as set members and sorted (bytewise, so "Z" before "a").
+    let pairs: Set[(str, i64)] = set_of([("b", 2), ("a", 9), ("b", 2), ("b", 1)]);
+    for (s, k) in pairs.items() {
+        print("{s}{k}");
+    }
+    let words: Set[bytes] = set_of([b"pear", b"apple", b"pear", b"Zoo"]);
+    print(words.len());
+    let sorted: [bytes] = [b"pear", b"apple", b"Zoo", b"ap"].sorted();
+    // Each word's length and first byte: Z (90) first, then ap, apple, pear.
+    for w in sorted {
+        print("{w.len()} {w[0]}");
+    }
+}

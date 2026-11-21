@@ -571,8 +571,8 @@ let all: [i64] = xs + mid;   // xs's elements, then mid's
 - **Slices** `xs[from..to]` copy elements `from` up to, not including, `to`. Both bounds are
   required; `from < 0`, `to > len` or `from > to` panics with the range, the length and the
   location. A slice is not a place: it cannot be assigned.
-- `xs.reversed()` is a reversed copy. `xs.sorted()`, on `[i64]`, `[f64]` and `[str]`, is a
-  sorted copy, ascending (str bytewise) and stable, so equal values keep their order (`0.0` and
+- `xs.reversed()` is a reversed copy. `xs.sorted()`, on `[i64]`, `[f64]`, `[str]` and `[bytes]`,
+  is a sorted copy, ascending (str and bytes bytewise) and stable, so equal values keep their order (`0.0` and
   `-0.0` too); a NaN panics. To sort by anything else, write the sort with a function value.
 
 ### Parallel work
@@ -594,12 +594,15 @@ let shouted: [str] = words.parallel_map(fn(w: str) -> str { return w.to_upper();
   `parallel_map`. Native workers share what `f` captures and the elements of `xs`, copying
   nothing: while they run, those values cannot change (a worker that changes one changes its own
   copy, as value semantics says), so a large table captured once costs no more memory with 64
-  workers than with one. While shared, such a value's reference count is changed atomically by
-  every worker that passes it to a call, and all of them write that one count: round eighteen's
-  word search passed a captured `bytes` to a function per candidate and took 24 to 33 s of
-  processor time on 12 workers, against 4 s with the function's loop written where it was called.
-  In a worker's hot loop, index a captured array or text in place rather than passing it on.
-  `anvil hot` runs one worker, so it does not show this.
+  workers than with one. While shared, such a value's reference count would be changed
+  atomically, by every worker at once, so the workers leave it alone where they can: `f` borrows
+  what it captured and only reads, and a captured value or a field of one (`index.text`) passed to
+  a function that only reads that parameter goes with no count. Round eighteen's word search,
+  which passed a captured `bytes` to a function per candidate, took 24 to 33 s of processor time
+  on 12 workers before, against 4 s with the function's loop written in place; the same pattern
+  now takes as long on 12 workers as on one. A captured value handed to a function that keeps it
+  (returns it, stores it, changes its copy) still costs every worker that count. `anvil hot` runs
+  one worker, so it does not show this.
 - Native executables start at most one worker per processor (at most 64); the environment
   variable `ANVIL_THREADS` (1 to 64) sets the number instead. Anything else there is a runtime
   error. The workers are started by the first call and kept, so a call costs handing out the work
@@ -708,10 +711,13 @@ for name in ages.keys() {
 }
 ```
 
-- Keys are `i64`, `str` or `bytes` (E0408), and a map always visits them **in ascending order**
-  (`str` and `bytes` bytewise, so `"Z"` comes before `"a"`). Bytes keys number lines that need not
-  be text: `ids.set(key: line, value: ids.len())`. The order never depends on history, so two maps with
-  the same entries are the same value.
+- Keys are `i64`, `str`, `bytes` or tuples of them (E0408), and a map always visits them **in
+  ascending order** (`str` and `bytes` bytewise, so `"Z"` comes before `"a"`; tuples part by part,
+  as `<` orders them). Bytes keys number lines that need not be text: `ids.set(key: line, value:
+  ids.len())`. A tuple key groups by several columns at once: `var sums: Map[(i64, str), i64]`,
+  `sums.set(key: (day, city), value: n)`, `for (day, city) in sums.keys()`. A tuple key holds at
+  most 32 numbers and texts, nested tuples counted through. The order never depends on history,
+  so two maps with the same entries are the same value.
 - `m.get(k)` is an `Option` of the value; `m.has(k)` a `bool`; `m.keys()` and `m.values()`
   arrays in key order. There is no `for` over a map itself: loop over `keys()` or `values()`.
 - `set` and `remove` change the map in place, so they need a `var`; `set` names its arguments
@@ -784,7 +790,7 @@ let leaf: Tree[str] = Tree.Leaf("a");
 |---|---|---|
 | `ordered` | i64, f64, str, bytes, tuples and arrays of them | `<`, `<=`, `>`, `>=` |
 | `text` | i64, f64, bool, str | print, interpolation |
-| `key` | i64, str | map keys |
+| `key` | i64, str, bytes, tuples of them | map keys |
 
   An interface is a constraint too (see Methods and interfaces). `T: ordered + text` combines
   them. An operation the constraints do not allow is E0703 (its
@@ -1181,13 +1187,18 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   on every round, and a call on the way through the loop (`anvil hot` lists them): round sixteen's
   machine ran 1.23x to 1.27x as fast when its count stopped being one.
 - A call that passes an array, map, text or bytes touches its reference count going in and coming
-  out. In the hottest loop, pass the integers the callee needs, or write its few lines in place: a
-  word counter measured 1.07x for one such call.
+  out, unless the function only reads that parameter and the argument is a local or a field of
+  one, which then goes with no count. In the hottest loop, pass the integers the callee needs, or
+  write its few lines in place: a word counter measured 1.07x for one such call.
 - A `Map` keeps its elements in key order and, from 32 elements on, also a table finding a key by its
-  hash, so a lookup costs a hash and a compare or two, not a search. Each `str` or `bytes` key is a
-  value of its own: a map keyed by names cut from the input makes one per lookup. Where a table of
-  hundreds of thousands of names is the hot part, an open-addressing table of your own over the
-  input's bytes (a hash and the name's start and length per slot) makes nothing per lookup.
+  hash, so a lookup costs a hash and a compare or two, not a search. A key written as a slice of the
+  input, `ids.get_or_set(key: data[a..b], value: ids.len())`, is looked up in place: `get`, `has`
+  and `remove` make no key, and `set` makes one only for a key the map does not hold (2 million
+  lookups of 1000 names went from 1.44x to 1.11x Rust's time). Over hundreds of thousands of
+  names the lookup itself is the cost, three reads that miss the cache (the table, the element,
+  the key's text), where an open-addressing table of your own over the input's bytes (a hash and
+  the name's start and length per slot) needs two: 2 million lookups of 100000 names took 1.47x
+  Rust's time.
 - Measure with `anvil compare A.anv B.anv --release`, which charges CPU time on one core; a wall clock on a
   busy machine moves several times over. `anvil hot FILE --release` says where the time goes. Do not
   time a run by sending its output through a shell: PowerShell's `>` re-encodes what it writes, and
@@ -1418,7 +1429,11 @@ approval and what had changed before what is still open: for a change that was m
 command instead of verify, usage, usage approve and verify again. Approving, and every `usage` or `verify` that finds a file as approved, keeps in the
 record where each run's counts went, by function (callees apart) and a test's own body; a
 later change then says where it moved (`where: arity +63`), and when more than five runs moved,
-`anvil usage` also sums the moves by function over all of them (`work +33 in 6 run(s)`). A run that copies more
+`anvil usage` also sums the moves by function over all of them (`work +33 in 6 run(s)`). When runs of
+quite different sizes grew, `usage` says which kind of growth they show, comparing the smallest and
+the largest: by about as much in each (`a cost each run pays once`, as reading three new options
+is), by about the same share (`a cost that grows with the input`), or faster than that; `verify`'s
+finding says it too. A run that copies more
 is followed by the `anvil profile` command that runs it, which names the read keeping the value
 shared (`why:`). An approved run gone and a new
 one with the same counts are told as a rename. A file with property tests begins `inputs: N`, which inputs Anvil

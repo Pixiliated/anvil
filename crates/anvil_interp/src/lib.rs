@@ -27,7 +27,8 @@ pub enum Value {
     Array(Rc<Vec<Value>>),
     /// Variant index and that variant's fields.
     Enum(usize, Fields),
-    /// Entries in ascending key order (i64 keys by value, str keys bytewise).
+    /// Entries in ascending key order (i64 keys by value, str and bytes keys bytewise, tuple keys
+    /// part by part).
     Map(Rc<Vec<(Value, Value)>>),
     /// A function value (never compared: the checker refuses `==` on functions).
     Fn(Rc<Closure>),
@@ -81,6 +82,13 @@ fn key_order(a: &Value, b: &Value) -> std::cmp::Ordering {
         (Value::I64(x), Value::I64(y)) => x.cmp(y),
         (Value::Str(x), Value::Str(y)) => x.as_bytes().cmp(y.as_bytes()),
         (Value::Bytes(x), Value::Bytes(y)) => x.as_slice().cmp(y.as_slice()),
+        // A tuple key: part by part, the first that differs deciding.
+        (Value::Struct(x), Value::Struct(y)) => x
+            .iter()
+            .zip(y.iter())
+            .map(|(p, q)| key_order(p, q))
+            .find(|o| o.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal),
         _ => unreachable!("map key {a:?}"),
     }
 }
@@ -2668,6 +2676,7 @@ impl<'p, 'h> Interp<'p, 'h> {
                     (Value::I64(x), Value::I64(y)) => x.cmp(y),
                     (Value::F64(x), Value::F64(y)) => x.partial_cmp(y).expect("no nan"),
                     (Value::Str(x), Value::Str(y)) => x.as_bytes().cmp(y.as_bytes()),
+                    (Value::Bytes(x), Value::Bytes(y)) => x.as_slice().cmp(y.as_slice()),
                     _ => unreachable!("sorted {a:?}"),
                 });
                 Value::Array(Rc::new(out))

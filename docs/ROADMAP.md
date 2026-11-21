@@ -431,6 +431,22 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M78: What round eighteen asked for (v0.79)
+- [x] Tuples as map keys and set members, ordered part by part, on all three backends (golden
+  tuple_keys: 4000 random changes checked against a map keyed by text); `sorted()` of `[bytes]`;
+  `Set[bytes]` was allowed already, the std.set note now says so
+- [x] A map key written as a slice is looked up without making it: 2 million lookups over 1000
+  names 1.44x to 1.11x Rust's time, over 100000 names 1.60x to 1.47x (the rest is cache misses)
+- [x] `parallel_map` writes no shared count for what it only reads: borrowed captures, fields of
+  locals passed to borrowed parameters, a lock-free per-element check; calls per candidate 4.3 s
+  to 0.45 s of processor time on 12 workers (0.36 s on one), 4 million trivial elements 3.8 s to
+  0.17 s
+- [x] `usage` tells a cost per run from one that grows with the input
+- [x] Found on the way: `anvil fmt` refused any function returning a function type (E0111)
+- [ ] Left for next: map lookups over many keys miss the cache three times (a table holding a
+  short key's bytes would make it one fewer); a captured value handed to a function that keeps it
+  still costs every worker a shared count
+
 ## M77: Proving ground, eighteenth round (v0.78)
 - [x] Fresh agents built rolling statistics (2 million readings, count, least, greatest and median
   of each key's last SPAN ticks) and nearest words (200000 words, 20000 queries within 2 edits),

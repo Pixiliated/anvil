@@ -1,0 +1,14 @@
+// A key written as a slice is checked where the slice would be made: before the value is worked
+// out, so `value` never prints, though the map finds the key without making the slice.
+fn value() -> i64 uses io {
+    print("the value");
+    return 1;
+}
+
+fn main() uses io {
+    let text: str = "olé";
+    var m: Map[str, i64] = [:];
+    m.set(key: text[0..2], value: value());
+    print(m.has(text[0..1]));
+    m.set(key: text[0..3], value: value());
+}

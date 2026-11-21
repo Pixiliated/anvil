@@ -33,7 +33,8 @@ use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::function::FunctionParameters;
 use cranelift_codegen::ir::{
     types, AbiParam, AliasRegionData, Block, BlockArg, ExternalName, FuncRef, Function, GlobalValueData, Inst,
-    InstBuilder, JumpTableData, MemFlagsData, Opcode, Signature, TrapCode, Type, UserExternalName, UserFuncName, Value,
+    InstBuilder, JumpTableData, MemFlagsData, Opcode, Signature, StackSlotData, StackSlotKind, TrapCode, Type,
+    UserExternalName, UserFuncName, Value,
 };
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
@@ -255,6 +256,9 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_str_eq", &[I, I], &[I]),
     ("anvil_map_find_i64", &[I, I], &[I]),
     ("anvil_map_find_str", &[I, I], &[I]),
+    ("anvil_map_find_key", &[I, I], &[I]),
+    ("anvil_map_find_slice", &[I, I, I, I], &[I]),
+    ("anvil_text_range", &[I, I, I, I, I], &[]),
     ("anvil_map_new", &[I, I, I], &[I]),
     ("anvil_map_insert_slot", &[I, I, I], &[I]),
     ("anvil_map_remove_slot", &[I, I], &[]),
@@ -578,6 +582,17 @@ impl Inline for SmallCallees<'_> {
             _ => InlineCommand::KeepCall,
         }
     }
+}
+
+/// A map key written as a slice, found without being made (`Gen::slice_key`): the text, which
+/// the key holds a reference to when `owned`, the checked range, and the slice's site.
+struct SliceKey {
+    text: Value,
+    owned: bool,
+    from: Value,
+    to: Value,
+    is_str: bool,
+    site: Value,
 }
 
 /// One flattened scalar; `heap` marks a pointer to a reference-counted object.
@@ -1077,19 +1092,23 @@ impl<'a, 'b> Gen<'a, 'b> {
     }
 
     /// A direct call's arguments, as `call_args` evaluates them, and those it must release after
-    /// the call: each the callee borrows (see `borrowed_params`) that was not a local passed as it
-    /// is. A local is passed without a reference of its own only when no argument can change a
-    /// local or empty one, so nothing else in the call can let go of what it holds.
+    /// the call: each the callee borrows (see `borrowed_params`) that was not a local, or a field
+    /// of one, passed as it is. A local is passed without a reference of its own only when no
+    /// argument can change a local or empty one, so nothing else in the call can let go of what it
+    /// holds. A field needs no count for the same reason: its struct holds it. Under
+    /// `parallel_map` the count is a shared value's, which every worker would write atomically
+    /// (round eighteen's `check(text: index.text, ...)`: 24 to 33 s of processor time against 4).
     fn direct_args(&mut self, fid: FuncId, args: &[Expr]) -> (Vec<Value>, Vec<Owned>) {
         let borrows = self.be.borrowed[fid].clone();
         if !borrows.iter().any(|b| *b) {
             return (self.call_args(args), Vec::new());
         }
         // A parameter this function borrows is its caller's to keep alive, whatever the call does,
-        // and a move of it hands nothing over.
+        // and a move of it, or a take of a place in it, hands nothing over.
         let here = self.borrowed_here.clone();
-        let mine = |a: &Expr| matches!(a.kind, ExprKind::Local(l) | ExprKind::Move(l) if here.contains(&l));
-        let quiet = !args.iter().any(|a| mutates(a) || (hands_over(a) && !mine(a)));
+        let mine = |a: &Expr| matches!(a.kind, ExprKind::Local(l) | ExprKind::Move(l) | ExprKind::Take { local: l, .. } if here.contains(&l));
+        let program = self.program;
+        let quiet = !args.iter().any(|a| mutates(a) || (hands_over(program, a) && !mine(a)));
         let mut vals = vec![Vec::new(); args.len()];
         let mut owned = Vec::new();
         for last in [false, true] {
@@ -1099,7 +1118,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 }
                 vals[k] = if !borrows[k] {
                     self.expr(a)
-                } else if mine(a) || quiet && matches!(a.kind, ExprKind::Local(_)) {
+                } else if mine(a) || quiet && local_place(a) {
                     self.borrow(a).0
                 } else {
                     let v = self.expr(a);
@@ -1264,14 +1283,19 @@ impl<'a, 'b> Gen<'a, 'b> {
         let n = f.captures.unwrap_or(0);
         if f.captures.is_some() {
             // The closure is borrowed: each captured value is copied out with a reference of
-            // its own, which the function releases at its end like any parameter's.
+            // its own, which the function releases at its end like any parameter's; or, when the
+            // function only reads it (see `borrowed_params`), with none, since the closure holds
+            // it for the call. Under `parallel_map` that is a shared value's count every worker
+            // would write for every element.
             let env = self.b.ins().iadd_imm_s(params[0], FN_ENV);
             let mut slot = 0;
             for p in &f.params[..n] {
                 let lay = self.layouts[*p].clone();
                 let base = self.b.ins().iadd_imm_s(env, slot * SLOT);
                 let vals = self.load(base, &lay);
-                self.retain(&lay, &vals);
+                if !self.borrowed_here.contains(p) {
+                    self.retain(&lay, &vals);
+                }
                 for (v, x) in self.vars[*p].clone().into_iter().zip(vals) {
                     self.b.def_var(v, x);
                 }
@@ -2473,6 +2497,13 @@ impl<'a, 'b> Gen<'a, 'b> {
             ExprKind::Local(l) => (self.use_local(*l), false),
             // A borrowed parameter's last read takes nothing: the caller holds the reference.
             ExprKind::Move(l) if self.borrowed_here.contains(l) => (self.use_local(*l), false),
+            // The last read of a place in a borrowed value takes nothing from it: it is read as
+            // the same place is when it is not the last read, fields and elements, so no array on
+            // the way is made unique (a borrowed one cannot be).
+            ExprKind::Take { local, path } if self.borrowed_here.contains(local) => {
+                let read = self.place_read(*local, path);
+                self.borrow(&read)
+            }
             // The last read: the reference is taken from the local, which is left null.
             ExprKind::Move(l) => {
                 let vals = self.use_local(*l);
@@ -2640,7 +2671,14 @@ impl<'a, 'b> Gen<'a, 'b> {
                 vec![obj]
             }
             ExprKind::CallValue(callee, call_args, _) => {
-                let (c, owned) = self.borrow(callee);
+                // The function value lives through the call, for a closure borrows what it
+                // captured: an argument that hands a reference over may be its last one.
+                let program = self.program;
+                let (c, owned) = if call_args.iter().any(|a| mutates(a) || hands_over(program, a)) {
+                    (self.expr(callee), true)
+                } else {
+                    self.borrow(callee)
+                };
                 let mut vals = vec![c[0]];
                 vals.extend(self.call_args(call_args));
                 let Ty::Fn(ft) = &callee.ty else { unreachable!() };
@@ -2776,31 +2814,37 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let info = self.be.pair_info(self.program, kt, vt);
                 let ti = self.data_ptr(info);
                 let cap = self.b.ins().iconst(I, entries.len() as i64);
-                // Bytes are kept as text is, and compared and hashed byte by byte alike.
-                let is_str = self.b.ins().iconst(I, matches!(**kt, Ty::Str | Ty::Bytes) as i64);
-                let m = self.call_rt("anvil_map_new", &[ti, cap, is_str]).unwrap();
+                let shape = self.key_shape(kt);
+                let shape = self.b.ins().iconst(I, shape);
+                let m = self.call_rt("anvil_map_new", &[ti, cap, shape]).unwrap();
+                let koff = self.key_size(kt);
                 for (k, v) in entries {
-                    let key = self.expr(k)[0];
+                    let key = self.expr(k);
                     let vals = self.expr(v);
-                    let at = self.map_find(m, kt, key);
+                    let (at, karg) = self.map_find(m, kt, &key);
                     let found = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, at, 0);
                     self.panic_if(found, duplicate);
                     let pos = self.b.ins().bnot(at);
-                    let slot = self.call_rt("anvil_map_insert_slot", &[m, pos, key]).unwrap();
-                    self.store(slot, &[key]);
-                    let vslot = self.b.ins().iadd_imm_s(slot, SLOT);
+                    let slot = self.call_rt("anvil_map_insert_slot", &[m, pos, karg]).unwrap();
+                    self.store(slot, &key);
+                    let vslot = self.b.ins().iadd_imm_s(slot, koff);
                     self.store(vslot, &vals);
                 }
                 vec![m]
             }
             ExprKind::MapSet { local, path, key, value, at: site, get } => {
-                let k = self.expr(key)[0];
+                let sk = self.slice_key(key, Some(value));
+                let k = if sk.is_some() { Vec::new() } else { self.expr(key) };
                 let vals = self.expr(value);
                 let indices = self.indices(path);
                 let loc = self.locate(*local, path, &indices);
                 let m = self.unique_at(&loc, site);
-                let at = self.map_find(m, &key.ty, k);
-                let size = self.pair_size(&value.ty);
+                let (at, karg) = match &sk {
+                    Some(sk) => (self.find_slice(m, sk), m),
+                    None => self.map_find(m, &key.ty, &k),
+                };
+                let size = self.pair_size(&key.ty, &value.ty);
+                let koff = self.key_size(&key.ty);
                 let found = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, at, 0);
                 let replace = self.b.create_block();
                 let insert = self.b.create_block();
@@ -2816,7 +2860,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.b.switch_to_block(replace);
                 self.b.seal_block(replace);
                 let addr = self.elem_at(m, at, size);
-                let vaddr = self.b.ins().iadd_imm_s(addr, SLOT);
+                let vaddr = self.b.ins().iadd_imm_s(addr, koff);
                 let old = self.load(vaddr, &vlay);
                 if *get {
                     // What is there stays; the new value is dropped and the old one given.
@@ -2826,16 +2870,23 @@ impl<'a, 'b> Gen<'a, 'b> {
                     self.release(&vlay, &old);
                     self.store(vaddr, &vals);
                 }
-                // The map keeps its own key; the new one is dropped.
+                // The map keeps its own key; the new one is dropped (a slice key was never made).
                 let klay = self.layout(&key.ty);
-                self.release(&klay, &[k]);
+                self.release(&klay, &k);
                 self.b.ins().jump(merge, &args(if *get { &old } else { &[] }));
                 self.b.switch_to_block(insert);
                 self.b.seal_block(insert);
                 let pos = self.b.ins().bnot(at);
-                let slot = self.call_rt("anvil_map_insert_slot", &[m, pos, k]).unwrap();
-                self.store(slot, &[k]);
-                let vslot = self.b.ins().iadd_imm_s(slot, SLOT);
+                let (k, karg) = match &sk {
+                    Some(sk) => {
+                        let made = self.make_slice_key(sk);
+                        (vec![made], made)
+                    }
+                    None => (k, karg),
+                };
+                let slot = self.call_rt("anvil_map_insert_slot", &[m, pos, karg]).unwrap();
+                self.store(slot, &k);
+                let vslot = self.b.ins().iadd_imm_s(slot, koff);
                 self.store(vslot, &vals);
                 if *get {
                     self.retain(&vlay, &vals);
@@ -2843,10 +2894,14 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.b.ins().jump(merge, &args(if *get { &vals } else { &[] }));
                 self.b.switch_to_block(merge);
                 self.b.seal_block(merge);
+                if let Some(sk) = sk {
+                    self.end_slice_key(sk);
+                }
                 result
             }
             ExprKind::MapRemove { local, path, key, missing, at: site } => {
-                let k = self.expr(key)[0];
+                let sk = self.slice_key(key, None);
+                let k = if sk.is_some() { Vec::new() } else { self.expr(key) };
                 let indices = self.indices(path);
                 let loc = self.locate(*local, path, &indices);
                 let (Loc::Vars(_, _, Ty::Map(_, vt)) | Loc::Mem(_, Ty::Map(_, vt))) = &loc else {
@@ -2854,12 +2909,19 @@ impl<'a, 'b> Gen<'a, 'b> {
                 };
                 let vt = (**vt).clone();
                 let m = self.unique_at(&loc, site);
-                let at = self.map_find(m, &key.ty, k);
+                let at = match sk {
+                    Some(sk) => {
+                        let at = self.find_slice(m, &sk);
+                        self.end_slice_key(sk);
+                        at
+                    }
+                    None => self.map_find(m, &key.ty, &k).0,
+                };
                 let klay = self.layout(&key.ty);
-                self.release(&klay, &[k]);
+                self.release(&klay, &k);
                 let absent = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, at, 0);
                 self.panic_if(absent, missing);
-                let size = self.pair_size(&vt);
+                let size = self.pair_size(&key.ty, &vt);
                 let addr = self.elem_at(m, at, size);
                 let mut lay = klay;
                 lay.extend(self.layout(&vt));
@@ -3176,9 +3238,27 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.ins().symbol_value(I, gv)
     }
 
-    /// Bytes per element of a map whose values are `v`: the key slot, then the value's.
-    fn pair_size(&self, v: &Ty) -> i64 {
-        (1 + flat_len(self.program, v) as i64) * SLOT
+    /// Bytes per element of a map with keys `k` and values `v`: the key's slots, then the value's.
+    fn pair_size(&self, k: &Ty, v: &Ty) -> i64 {
+        (flat_len(self.program, k) + flat_len(self.program, v)) as i64 * SLOT
+    }
+
+    /// Bytes of a map element's key, which its value follows.
+    fn key_size(&self, k: &Ty) -> i64 {
+        flat_len(self.program, k) as i64 * SLOT
+    }
+
+    /// The runtime's shape of a map key (see AnvMap in the runtime): bit i set when slot i holds a
+    /// str or bytes pointer, and the number of slots less one from bit 32 on. The checker allows
+    /// only keys of numbers and texts, at most MAX_KEY_PARTS of them.
+    fn key_shape(&self, kt: &Ty) -> i64 {
+        let lay = self.layout(kt);
+        assert!(
+            !lay.is_empty() && lay.len() <= MAX_KEY_PARTS && lay.iter().all(|s| s.ty == I),
+            "map key {kt:?} has no runtime shape"
+        );
+        let text = lay.iter().enumerate().filter(|(_, s)| s.heap).fold(0i64, |m, (i, _)| m | 1 << i);
+        ((lay.len() as i64 - 1) << 32) | text
     }
 
     /// Address of element `i` (in bounds) of an array or map with `size`-byte elements.
@@ -3188,10 +3268,85 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.ins().iadd(data, offset)
     }
 
-    /// Index of `key` in map `m`, or -(where it would go) - 1.
-    fn map_find(&mut self, m: Value, kt: &Ty, key: Value) -> Value {
-        let name = if matches!(*kt, Ty::Str | Ty::Bytes) { "anvil_map_find_str" } else { "anvil_map_find_i64" };
-        self.call_rt(name, &[m, key]).unwrap()
+    /// Index of `key` in map `m`, or -(where it would go) - 1; and the key as
+    /// `anvil_map_insert_slot` takes it: its one slot, or the address of its slots (a tuple's).
+    fn map_find(&mut self, m: Value, kt: &Ty, key: &[Value]) -> (Value, Value) {
+        if let [one] = key {
+            // Bytes are kept as text is, and compared and hashed byte by byte alike.
+            let name = if matches!(*kt, Ty::Str | Ty::Bytes) { "anvil_map_find_str" } else { "anvil_map_find_i64" };
+            return (self.call_rt(name, &[m, *one]).unwrap(), *one);
+        }
+        let bytes = (key.len() as i64 * SLOT) as u32;
+        let slot = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, bytes, 3));
+        let addr = self.b.ins().stack_addr(I, slot, 0);
+        self.store(addr, key);
+        (self.call_rt("anvil_map_find_key", &[m, addr]).unwrap(), addr)
+    }
+
+    /// The read of place `path` in local `l` as an expression: its fields and elements, from the
+    /// local itself.
+    fn place_read(&self, l: LocalId, path: &[Step]) -> Expr {
+        let mut e = Expr { kind: ExprKind::Local(l), ty: self.local_types[l].clone() };
+        for step in path {
+            e = match step {
+                Step::Field(i) => {
+                    let Ty::Struct(sid) = e.ty else { unreachable!("field of {:?}", e.ty) };
+                    let ty = self.program.structs[sid].fields[*i].1.clone();
+                    Expr { kind: ExprKind::Field(Box::new(e), *i), ty }
+                }
+                Step::Index { index, site } => {
+                    let Ty::Array(elem) = &e.ty else { unreachable!("element of {:?}", e.ty) };
+                    let ty = (**elem).clone();
+                    let plain = !mutates(index);
+                    let kind = ExprKind::Index {
+                        base: Box::new(e),
+                        index: Box::new(index.clone()),
+                        site: site.clone(),
+                        plain,
+                    };
+                    Expr { kind, ty }
+                }
+            };
+        }
+        e
+    }
+
+    /// A map key written as a slice of a text, `data[a..b]`: the text and the range, checked
+    /// where the slice would be made, so the key is found without making it (round eighteen's
+    /// window program spent 14% of its time making keys to look up). `later` is what the
+    /// statement evaluates before the key is used: when it reads the text's local, which may move
+    /// it, the key holds a reference of its own.
+    fn slice_key(&mut self, key: &Expr, later: Option<&Expr>) -> Option<SliceKey> {
+        let ExprKind::Slice { base, from, to, site } = &key.kind else { return None };
+        if !matches!(base.ty, Ty::Str | Ty::Bytes) {
+            return None;
+        }
+        let read_later = matches!(base.kind, ExprKind::Local(l) if later.is_some_and(|v| uses_local(v, l)));
+        let (vals, owned) =
+            if read_later || mutates(from) || mutates(to) { (self.expr(base), true) } else { self.borrow(base) };
+        let from = self.expr(from)[0];
+        let to = self.expr(to)[0];
+        let site = self.str_obj(site);
+        let is_str = base.ty == Ty::Str;
+        let flag = self.b.ins().iconst(I, is_str as i64);
+        self.call_rt("anvil_text_range", &[vals[0], from, to, flag, site]);
+        Some(SliceKey { text: vals[0], owned, from, to, is_str, site })
+    }
+
+    fn find_slice(&mut self, m: Value, k: &SliceKey) -> Value {
+        self.call_rt("anvil_map_find_slice", &[m, k.text, k.from, k.to]).unwrap()
+    }
+
+    /// The key itself, for a set that inserts it.
+    fn make_slice_key(&mut self, k: &SliceKey) -> Value {
+        let name = if k.is_str { "anvil_str_slice" } else { "anvil_bytes_slice" };
+        self.call_rt(name, &[k.text, k.from, k.to, k.site]).unwrap()
+    }
+
+    fn end_slice_key(&mut self, k: SliceKey) {
+        if k.owned {
+            self.release_one(k.text);
+        }
     }
 
     /// `Some(some())` when `found`, otherwise `None`, as values of Option enum `eid`.
@@ -3731,21 +3886,32 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let (vals, owned) =
                     if mutates(&bargs[1]) { (self.expr(&bargs[0]), true) } else { self.borrow(&bargs[0]) };
                 let m = vals[0];
-                let key = self.expr(&bargs[1])[0];
                 let Ty::Map(kt, vt) = &bargs[0].ty else { unreachable!() };
                 let (kt, vt) = ((**kt).clone(), (**vt).clone());
-                let at = self.map_find(m, &kt, key);
-                let klay = self.layout(&kt);
-                self.release(&klay, &[key]);
+                let at = match self.slice_key(&bargs[1], None) {
+                    Some(sk) => {
+                        let at = self.find_slice(m, &sk);
+                        self.end_slice_key(sk);
+                        at
+                    }
+                    None => {
+                        let key = self.expr(&bargs[1]);
+                        let at = self.map_find(m, &kt, &key).0;
+                        let klay = self.layout(&kt);
+                        self.release(&klay, &key);
+                        at
+                    }
+                };
                 let found = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, at, 0);
                 let out = if let Builtin::MapHas = bi {
                     vec![found]
                 } else {
                     let Ty::Enum(eid) = ty else { unreachable!() };
-                    let size = self.pair_size(&vt);
+                    let size = self.pair_size(&kt, &vt);
+                    let koff = self.key_size(&kt);
                     self.option(*eid, found, |g| {
                         let addr = g.elem_at(m, at, size);
-                        let vaddr = g.b.ins().iadd_imm_s(addr, SLOT);
+                        let vaddr = g.b.ins().iadd_imm_s(addr, koff);
                         let vlay = g.layout(&vt);
                         let v = g.load(vaddr, &vlay);
                         g.retain(&vlay, &v);
@@ -3762,8 +3928,8 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let m = vals[0];
                 let Ty::Map(kt, vt) = &bargs[0].ty else { unreachable!() };
                 let (part, offset) =
-                    if let Builtin::MapKeys = bi { ((**kt).clone(), 0) } else { ((**vt).clone(), SLOT) };
-                let size = self.pair_size(vt);
+                    if let Builtin::MapKeys = bi { ((**kt).clone(), 0) } else { ((**vt).clone(), self.key_size(kt)) };
+                let size = self.pair_size(kt, vt);
                 self.call_rt("anvil_map_settle", &[m]);
                 let part_size = flat_len(self.program, &part) as i64 * SLOT;
                 let info = self.be.type_info(self.program, &part);
@@ -4350,9 +4516,22 @@ fn text_slice(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Slice { base, .. } if matches!(base.ty, Ty::Str | Ty::Bytes))
 }
 
-/// Whether evaluating `e` hands a local or a place over: a move or a take, anywhere in it.
-fn hands_over(e: &Expr) -> bool {
-    matches!(e.kind, ExprKind::Move(_) | ExprKind::Take { .. }) || children(e).into_iter().any(hands_over)
+/// Whether evaluating `e` hands a reference over: a move or a take, anywhere in it, of a value
+/// that holds one. A number's last read (`a` in `count(text: t, from: a, to: a + 8)`) is a move
+/// that lets go of nothing, so it leaves the other arguments free to be passed with no count.
+fn hands_over(program: &Program, e: &Expr) -> bool {
+    let heap = || layout(program, &e.ty).iter().any(|s| s.heap);
+    matches!(e.kind, ExprKind::Move(_) | ExprKind::Take { .. }) && heap()
+        || children(e).into_iter().any(|c| hands_over(program, c))
+}
+
+/// A local, or a field of one (`index.text`, `a.b.c`): what `Gen::borrow` reads with no count.
+fn local_place(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Local(_) => true,
+        ExprKind::Field(base, _) => local_place(base),
+        _ => false,
+    }
 }
 
 /// For each function, the parameters it can be handed borrowed: those holding references that it
@@ -4361,7 +4540,8 @@ fn hands_over(e: &Expr) -> bool {
 /// Its caller keeps the value alive for the call, and a small reader (`byte_at(b, i)`) loses a
 /// retain, a release and the branches around them; a parameter handed on stays owned, so what
 /// takes it can still write it in place. A function literal is called only as a value, and owns
-/// its parameters as every value does.
+/// its parameters as every value does; what it captured it can borrow the same way, since the
+/// closure holds those for the call (a call through a function value keeps it alive).
 fn borrowed_params(program: &Program) -> Vec<Vec<bool>> {
     // Every candidate first; then, until nothing changes, those that hand themselves over where
     // the receiving parameter is not borrowed. A parameter passed on to one that is borrowed
@@ -4372,9 +4552,10 @@ fn borrowed_params(program: &Program) -> Vec<Vec<bool>> {
         .map(|f| {
             f.params
                 .iter()
-                .map(|p| {
+                .enumerate()
+                .map(|(k, p)| {
                     f.external.is_none()
-                        && f.captures.is_none()
+                        && f.captures.is_none_or(|n| k < n)
                         && layout(program, &f.locals[*p].ty).iter().any(|s| s.heap)
                 })
                 .collect()
@@ -4411,6 +4592,15 @@ fn borrowed_params(program: &Program) -> Vec<Vec<bool>> {
 fn only_read(program: &Program, borrowed: &[Vec<bool>], e: &Expr, p: LocalId, kept: bool) -> bool {
     match &e.kind {
         ExprKind::Move(l) if *l == p => return !kept,
+        // The last read of a place in `p` (`index.starts[q]` as a closure's last use of
+        // `index`): read as the same place is when it is not the last read (see `Gen::borrow`).
+        ExprKind::Take { local, path } if *local == p => {
+            return !kept
+                && path.iter().all(|s| match s {
+                    Step::Field(_) => true,
+                    Step::Index { index, .. } => only_read(program, borrowed, index, p, false),
+                });
+        }
         ExprKind::Local(_) => return true,
         _ if named_local(e) == Some(p) => return false,
         _ => {}

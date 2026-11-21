@@ -1,0 +1,82 @@
+// A closure that only reads what it captured borrows it, as a function borrows a parameter it only
+// reads: `parallel_map`'s workers then write no shared count for each element. What a closure
+// keeps, returns or hands on it still owns; and a call through a function value keeps that value
+// alive, even when an argument hands over the last reference to it.
+import std.list.{range};
+
+struct Index {
+    text: bytes,
+    starts: [i64],
+    name: str,
+}
+
+struct Holder {
+    run: fn(Holder) -> i64,
+    data: [i64],
+}
+
+fn count(text: bytes, from: i64, to: i64) -> i64 {
+    var n: i64 = 0;
+    for i in from..to {
+        if text[i] == 97 {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+fn keep(xs: [i64]) -> [i64] {
+    return xs;
+}
+
+fn total(xs: [i64]) -> i64 {
+    var t: i64 = 0;
+    for x in xs {
+        t = t + x;
+    }
+    return t;
+}
+
+fn make(prefix: str) -> (fn(str) -> str) {
+    return fn(s: str) -> str {
+        return prefix + s;
+    };
+}
+
+fn main() uses io {
+    let index: Index = Index { text: b"abacabadabacaba", starts: [0, 4, 8, 12], name: "idx" };
+    // Workers read captured fields, call a reader with one, and read one last through a field.
+    let out: [i64] = range(from: 0, to: 4).parallel_map(fn(q: i64) -> i64 {
+        let from: i64 = index.starts[q];
+        return count(text: index.text, from: from, to: from + 3) * 10 + index.name.len();
+    });
+    print(total(out));
+    // A closure that hands a captured array on still owns it: the copy it returns is its own.
+    let xs: [i64] = [1, 2, 3];
+    let give: fn(i64) -> [i64] = fn(n: i64) -> [i64] {
+        var ys: [i64] = keep(xs);
+        ys.push(n);
+        return ys;
+    };
+    print("{total(give(4))} {total(give(5))} {total(xs)}");
+    // Nested: the inner closure captures what the outer one captured.
+    let shout: fn(str) -> str = make("> ");
+    let twice: fn(str) -> str = fn(s: str) -> str {
+        return shout(shout(s));
+    };
+    print(twice("hi"));
+    // A closure kept in a struct, called with that struct as its argument: the struct, and the
+    // closure with it, is handed over by the call, and the closure still runs to its end.
+    let base: [i64] = range(from: 0, to: 100);
+    let h: Holder = Holder { run: fn(me: Holder) -> i64 {
+        let mine: i64 = total(me.data);
+        return mine + total(base);
+    }, data: [7, 8] };
+    let f: fn(Holder) -> i64 = h.run;
+    print(f(h));
+    // Many elements, each reading two captured values.
+    let big: [i64] = range(from: 0, to: 20000).parallel_map(fn(q: i64) -> i64 {
+        return index.starts[q % 4] + index.text[q % 15];
+    });
+    print(total(big));
+}

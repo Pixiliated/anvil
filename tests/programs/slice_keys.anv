@@ -1,0 +1,84 @@
+// A key written as a slice of a text, `data[a..b]`, is looked up without the slice being made: a
+// lookup makes no key at all, a set makes one only for a key the map does not hold. What a program
+// sees is the same as with the slice made: words counted by slices of one line, text slices that
+// must not split a character, and a set whose value takes the text the key is a slice of.
+fn words(data: bytes) -> Map[bytes, i64] {
+    var counts: Map[bytes, i64] = [:];
+    var start: i64 = 0;
+    for i in 0..data.len() + 1 {
+        if i == data.len() || data[i] == 32 {
+            if i > start {
+                let n: i64 = counts.get_or_set(key: data[start..i], value: 0);
+                counts.set(key: data[start..i], value: n + 1);
+            }
+            start = i + 1;
+        }
+    }
+    return counts;
+}
+
+// The value held, or -1.
+fn held(v: Option[i64]) -> i64 {
+    match v {
+        Some(n) => { return n; }
+        None => { return -1; }
+    }
+}
+
+fn length(s: str) -> i64 {
+    return s.len();
+}
+
+// Its argument, kept: the caller hands the text over.
+fn kept(s: str) -> str {
+    return s;
+}
+
+fn main() uses io {
+    let line: bytes = b"to be or not to be that is the question to be";
+    var counts: Map[bytes, i64] = words(line);
+    print(counts.len());
+    print("{held(counts.get(line[0..2]))} {held(counts.get(line[3..5]))} {counts.has(line[0..1])}");
+    counts.remove(line[3..5]);
+    print("{counts.len()} {counts.has(b"be")}");
+
+    // Past the size where a map keeps a table: keys of three letters, each looked up by slice.
+    var letters: bytes = b"";
+    var x: i64 = 88172645463325252;
+    for _ in 0..600 {
+        x = x.xor(x << 13);
+        x = x.xor(x.unsigned_shr(7));
+        x = x.xor(x << 17);
+        letters = letters + (97 + x.unsigned_shr(11) % 8).to_byte();
+    }
+    var triples: Map[bytes, i64] = [:];
+    for i in 0..299 {
+        triples.set(key: letters[2 * i..2 * i + 3], value: i);
+    }
+    var hits: i64 = 0;
+    for i in 0..598 {
+        if triples.has(letters[i..i + 3]) {
+            hits = hits + 1;
+        }
+    }
+    print("{triples.len()} keys, {hits} hits");
+
+    // Text: a slice may not split a character, and é takes two bytes.
+    let text: str = "café olé café";
+    var seen: Map[str, i64] = [:];
+    seen.set(key: text[0..5], value: 1);
+    seen.set(key: text[7..11], value: 2);
+    let again: i64 = seen.get_or_set(key: text[11..16], value: 3);
+    print("{seen.len()} {again} {held(seen.get(text[6..11]))}");
+
+    // The value reads the text the key is a slice of, or takes it for good (made as the program
+    // runs, so it is freed when let go): the key is still that slice.
+    var sizes: Map[str, i64] = [:];
+    let name: str = "anvil";
+    sizes.set(key: name[0..3], value: length(name));
+    let made: str = "{name}-{sizes.len()}";
+    sizes.set(key: made[2..6], value: kept(made).len());
+    for k in sizes.keys() {
+        print("{k} {held(sizes.get(k))}");
+    }
+}

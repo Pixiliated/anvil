@@ -11,6 +11,7 @@ use crate::diag::{Diagnostic, FixKind};
 use crate::lexer::{self, Tok};
 use crate::span::{SourceFile, Span};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 const INDENT: &str = "    ";
 /// Lines longer than this split a statement's list value, one element per line, and keep a
@@ -93,6 +94,7 @@ pub fn format_file(src: &SourceFile, file: &File) -> Result<String, Diagnostic> 
         text: &src.text,
         comments: lexer::comments(&src.text),
         used: RefCell::new(Vec::new()),
+        wrapped: RefCell::new(BTreeSet::new()),
         out: String::new(),
         depth: 0,
     };
@@ -117,6 +119,13 @@ pub fn format_file(src: &SourceFile, file: &File) -> Result<String, Diagnostic> 
     let mut left: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for (w, _) in &now {
         *left.entry(w.as_str()).or_default() += 1;
+    }
+    // The parentheses the layout puts around a function type returned are its own.
+    let wrapped = p.wrapped.borrow().len();
+    for paren in [format!("{:?}", Tok::LParen), format!("{:?}", Tok::RParen)] {
+        if let Some(n) = left.get_mut(paren.as_str()) {
+            *n = n.saturating_sub(wrapped);
+        }
     }
     let lost = was.iter().find(|(w, _)| match left.get_mut(w.as_str()) {
         Some(n) if *n > 0 => {
@@ -199,6 +208,10 @@ struct Printer<'a> {
     comments: Vec<Span>,
     /// Which comments are printed; shared with the printers of function literals' bodies.
     used: RefCell<Vec<bool>>,
+    /// Where a returned function type written without parentheses starts: the layout adds them
+    /// (`-> (fn(i64) -> i64)`), so they are not source text it would have lost or made up. Shared
+    /// like `used`.
+    wrapped: RefCell<BTreeSet<usize>>,
     out: String,
     depth: usize,
 }
@@ -925,11 +938,13 @@ impl Printer<'_> {
             text: self.text,
             comments: self.comments.clone(),
             used: RefCell::new(self.used.take()),
+            wrapped: RefCell::new(self.wrapped.take()),
             out: String::new(),
             depth: self.depth + 1,
         };
         inner.entries(&f.body.stmts, open, close, |_, _| false, |p, s| p.stmt(s));
         self.used.replace(inner.used.into_inner());
+        self.wrapped.replace(inner.wrapped.into_inner());
         format!("{head} {{\n{}{}}}", inner.out, INDENT.repeat(self.depth))
     }
 
@@ -954,7 +969,15 @@ impl Printer<'_> {
     /// function's.
     fn ret_ty(&self, t: &TypeExpr) -> String {
         match &t.kind {
-            TypeKind::Fn { .. } => format!("({})", self.ty(t)),
+            TypeKind::Fn { .. } => {
+                // Written in parentheses already, whether the type's span takes them in or not.
+                let wrapped =
+                    self.text[..t.span.start].trim_end().ends_with('(') || self.text[t.span.start..].starts_with('(');
+                if !wrapped {
+                    self.wrapped.borrow_mut().insert(t.span.start);
+                }
+                format!("({})", self.ty(t))
+            }
             _ => self.ty(t),
         }
     }

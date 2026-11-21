@@ -28,7 +28,7 @@ pub(super) enum Constraint {
 pub(super) const CONSTRAINTS: &[(&str, Constraint, &str)] = &[
     ("ordered", Constraint::Ordered, "i64, f64, str, bytes, and tuples and arrays of them, so <, <=, > and >= work"),
     ("text", Constraint::Text, "i64, f64, bool and str, so print and interpolation work"),
-    ("key", Constraint::Key, "i64, str and bytes, so it can be a map key"),
+    ("key", Constraint::Key, "i64, str, bytes and tuples of them, so it can be a map key"),
 ];
 
 /// The name of a built-in constraint (interfaces are named by their declaration).
@@ -591,8 +591,9 @@ impl<'a> Checker<'a> {
             (Ty::Bool, Constraint::Text) => true,
             (Ty::Bytes, Constraint::Key | Constraint::Ordered) => true,
             (Ty::Error, _) => true,
-            // A tuple is ordered part by part, the first that differs deciding.
-            (Ty::Struct(id), Constraint::Ordered) => {
+            // A tuple is ordered part by part, the first that differs deciding, so a tuple of keys
+            // is a key.
+            (Ty::Struct(id), Constraint::Ordered | Constraint::Key) => {
                 self.tuple_args.get(id).is_some_and(|parts| parts.iter().all(|p| self.satisfies(p, c)))
             }
             // An array is ordered element by element, as text is byte by byte.

@@ -158,6 +158,8 @@ pub(crate) struct Change {
     /// takes 7 grew most by share, but round seventeen's 5504 more steps reading roads were the
     /// change that mattered.
     pub added: u64,
+    /// For `more` and `less`, the approved count; 0 otherwise.
+    pub old: u64,
     /// For `more` and `less`, which count (an index into UNITS).
     pub unit: Option<usize>,
     /// Where it changed, by part, when the approved run's parts were kept (`usage approve` keeps
@@ -223,6 +225,7 @@ fn changes(approved: &[Usage], now: &Measured, inputs: u64) -> Vec<Change> {
                 run: u.run.clone(),
                 grew: 0,
                 added: 0,
+                old: 0,
                 unit: None,
                 moved: Vec::new(),
             });
@@ -245,6 +248,7 @@ fn changes(approved: &[Usage], now: &Measured, inputs: u64) -> Vec<Change> {
                 run: u.run.clone(),
                 grew,
                 added: if kind == "more" { d } else { 0 },
+                old: *old,
                 unit: Some(k),
                 moved: Vec::new(),
             });
@@ -271,6 +275,7 @@ fn changes(approved: &[Usage], now: &Measured, inputs: u64) -> Vec<Change> {
                 run: to,
                 grew: 0,
                 added: 0,
+                old: 0,
                 unit: None,
                 moved: Vec::new(),
             };
@@ -283,12 +288,42 @@ fn changes(approved: &[Usage], now: &Measured, inputs: u64) -> Vec<Change> {
                 run: a.run.clone(),
                 grew: 0,
                 added: 0,
+                old: 0,
                 unit: None,
                 moved: Vec::new(),
             });
         }
     }
     out
+}
+
+/// Whether a count grew by about as much in runs of every size, a cost each run pays once (round
+/// eighteen's three new tally options: +3 steps in a run of 11, +56 in one of 1426, all of it
+/// reading the arguments), or by about the same share, a cost that grows with the input: the
+/// smallest and the largest run that grew, side by side, and what kind of growth they show. None
+/// when fewer than two runs grew, or they are too alike in size to tell.
+pub(crate) fn scaling(changes: &[Change], unit: usize) -> Option<(&'static str, String)> {
+    let grew: Vec<&Change> = changes.iter().filter(|c| c.kind == "more" && c.unit == Some(unit) && c.old > 0).collect();
+    let small = grew.iter().min_by_key(|c| c.old)?;
+    let large = grew.iter().rev().max_by_key(|c| c.old)?;
+    if large.old < small.old.saturating_mul(4) {
+        return None;
+    }
+    let u = UNITS[unit];
+    let share = |c: &Change| c.added as f64 / c.old as f64;
+    let (s, l) = (share(small), share(large));
+    let one = |c: &Change| format!("+{} ({:.1}%) in {}, a run of {} {u}", c.added, share(c) * 100.0, c.run, c.old);
+    let both = format!("{}; {}", one(small), one(large));
+    let (kind, text) = if l * 4.0 <= s {
+        ("fixed", format!("{u} grew by about as much in small runs as in large ones ({both}): a cost each run pays once, not one that grows with the input"))
+    } else if l >= s * 2.0 {
+        ("faster", format!("{u} grew by a larger share in large runs than in small ones ({both}): a cost that grows faster than the input"))
+    } else if l * 2.0 >= s {
+        ("grows", format!("{u} grew by about the same share in small runs and large ones ({both}): a cost that grows with the input"))
+    } else {
+        ("mixed", format!("{u} grew in part by as much in every run and in part with its size ({both})"))
+    };
+    Some((kind, text))
 }
 
 pub(crate) fn path(project: &Project, file: &str) -> PathBuf {
@@ -397,7 +432,15 @@ impl Checked {
                 json!({ "kind": c.kind, "text": c.text, "where": moved })
             })
             .collect();
-        json!({ "file": self.file, "status": self.status, "runs": runs, "skipped": skipped, "changes": changes })
+        let scaling: Vec<Value> = (0..UNITS.len())
+            .filter_map(|k| {
+                scaling(&self.changes, k).map(|(kind, text)| json!({ "unit": UNITS[k], "kind": kind, "text": text }))
+            })
+            .collect();
+        json!({
+            "file": self.file, "status": self.status, "runs": runs, "skipped": skipped, "changes": changes,
+            "scaling": scaling
+        })
     }
 
     /// The findings `verify` reports for it.
@@ -437,9 +480,22 @@ impl Checked {
                             r.dedup();
                             r.len()
                         };
+                        // Whether the growth is a cost per run or per input, which the numbers of
+                        // tiny runs (+27% of 11 steps) make hard to see.
+                        let kind = match scaling(&self.changes, 0) {
+                            Some(("fixed", _)) => {
+                                "; the steps grew by about as much in every run, whatever its size: a \
+                                                   cost per run, not per input"
+                                    .to_string()
+                            }
+                            Some(("grows" | "faster", _)) => {
+                                "; the steps grew with the runs' size: a cost that grows with the input".to_string()
+                            }
+                            _ => String::new(),
+                        };
                         vec![format!(
-                            "usage of {runs} run(s) differs from the approved ({} change(s)), the most {}; each is \
-                             in `anvil usage {f}`; if that is meant, `anvil usage approve {f}` (or `anvil \
+                            "usage of {runs} run(s) differs from the approved ({} change(s)), the most {}{kind}; each \
+                             is in `anvil usage {f}`; if that is meant, `anvil usage approve {f}` (or `anvil \
                              verify --approve-usage`)",
                             many.len(),
                             most_text
@@ -516,6 +572,11 @@ fn show(c: &Checked, text: &mut String, all: bool) {
                      read that kept each\n"
                 ));
             }
+        }
+    }
+    for k in 0..UNITS.len() {
+        if let Some((_, line)) = scaling(&c.changes, k) {
+            text.push_str(&format!("  {line}\n"));
         }
     }
     // One edit often moves many runs a little: summed by function, it reads in a few lines.

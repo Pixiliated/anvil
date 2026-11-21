@@ -1,0 +1,24 @@
+exit: 0
+---
+1 rome
+2 oslo
+3 lima
+3 oslo
+4
+true true false
+round 1000: 54 keys, agree true, found 41194
+round 2000: 63 keys, agree true, found 199078
+round 3000: 67 keys, agree true, found 564543
+round 4000: 65 keys, agree true, found 1023275
+ascending true, first (-10, ant)
+first
+second
+third
+a9
+b1
+b2
+3
+3 90
+2 97
+5 97
+4 112

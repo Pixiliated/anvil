@@ -3,6 +3,21 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.79.0
+- Tuples are map keys and set members, ordered part by part: `Map[(i64, str), i64]`. A part that
+  is no key is named in E0408.
+- `sorted()` takes `[bytes]`; the std.set note says bytes and tuples are members too.
+- A map key written as a slice, `m.get_or_set(key: data[a..b], ...)`, is looked up without
+  making it, natively; `set` makes the key only when it inserts one.
+- `parallel_map` workers write no shared count where they can: a closure borrows the values it
+  captured and only reads, a field of a local goes to a parameter the callee only reads with no
+  count, and a number's last read no longer stops that. The per-element check of the runtime takes
+  no lock. Round eighteen's pattern: 4.3 s of processor time on 12 workers to 0.45 s.
+- `usage` says whether growth is a cost per run or grows with the input, from the smallest and
+  largest runs that grew; `verify`'s finding says it too, and the JSON has `scaling`.
+- `anvil fmt` lays out a function that returns a function type (`-> (fn(i64) -> i64)`) instead of
+  calling it a formatter bug (E0111), so such a program can run.
+
 ## 0.78.0
 - Proving ground, eighteenth round: rolling statistics, nearest words, and `--min`, `--max` and
   `--where` for round seventeen's tally, built by fresh agents from the specification (137/137,

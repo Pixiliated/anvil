@@ -877,6 +877,21 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M78 (v0.79)
+
+- **Tuple keys are kept by shape, not encoded.** The runtime map's one-bit key kind became a shape
+  (how many slots, which hold text); keys of several slots are found through their address. An
+  encoding into bytes would have needed decoding for `keys()` and a second order to keep agreeing.
+- **Slice keys are a compiler change, not an API.** The agent asked for a lookup by slice; the
+  compiler finds `data[a..b]` in place where it is written as the key, so programs already
+  written that way get it. The range is checked where the slice would be made, so a panic comes
+  where it did, before the value is worked out.
+- **Borrowed captures need the function value to outlive its call.** A call through a function
+  value now takes a reference of its own to it when an argument hands one over; otherwise the
+  closure could free what it borrowed mid-call.
+- **Usage scaling compares two runs, not a fit.** Runs with different arguments run different code,
+  so a fit over all of them would mislead; the smallest and the largest grown run show the kind.
+
 ## M77 (v0.78)
 
 - **Tuple parts in `for` take no types.** A loop variable states none, so its parts state none

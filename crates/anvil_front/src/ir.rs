@@ -25,7 +25,8 @@ pub enum Ty {
     Struct(StructId),
     /// `[T]`: a growable array with value semantics (copied on write).
     Array(Box<Ty>),
-    /// `Map[K, V]`: keys (i64, str or bytes) in ascending order, each with one value; a value like arrays.
+    /// `Map[K, V]`: keys (i64, str, bytes or tuples of them) in ascending order, each with one value;
+    /// a value like arrays.
     Map(Box<Ty>, Box<Ty>),
     Enum(EnumId),
     /// A function value: a named function or a function literal with what it captured.
@@ -160,6 +161,9 @@ pub struct VariantDef {
 }
 
 /// Variant order of the built-in enums: the success variant is always 0, the failure 1.
+/// The most numbers and texts a map key holds (a tuple key's parts, nested ones counted through):
+/// the runtime keeps a key's shape, which parts are text, in one word.
+pub const MAX_KEY_PARTS: usize = 32;
 pub const OPTION_SOME: usize = 0;
 pub const OPTION_NONE: usize = 1;
 pub const RESULT_OK: usize = 0;
