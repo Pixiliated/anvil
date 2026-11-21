@@ -877,6 +877,25 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M76 (v0.77)
+
+- **Arrays order as text does.** Element by element, the first pair that differs deciding, and a
+  prefix first: the order of `str` over bytes, so nothing new to learn. Natively each operator and
+  array type gets a generated helper, as `==` does, rather than a runtime function that would need
+  the element type described to it.
+- **A step bound between goldens lives in the case's input, and counts steps.** The input is where
+  a case says how it is run, so it is where it says what it may cost; steps are the same on every
+  machine, which a time is not, so the check cannot flake.
+- **Agreeing arguments come from a sample fn of their tuple, with no new syntax.** A function's
+  arguments are a tuple of its parameters' types; a sample fn already makes every value of the type
+  it returns, so one returning that tuple makes them together.
+- **A long call of one argument stays on one line.** Splitting it would put every project that has
+  one out of layout for a few columns, and the rule says what it does (lists of two or more split).
+- **The scheduler's last design was not slower for want of anything in the compiler.** Its two
+  forms of a tuple compare run within 2% of each other; on one quiet core its second design was
+  1.06x as fast, not 1.3x, and the last bought a 3x win when every job ties. Steps do not count
+  memory, so a design with fewer steps may still wait on it.
+
 ## M75 (v0.76)
 
 - **Names under an unknown name are not called unused.** The code under a call that did not resolve

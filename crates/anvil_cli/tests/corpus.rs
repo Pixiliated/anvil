@@ -133,6 +133,7 @@ fn release_builds_are_deterministic_and_do_what_native_builds_do() {
         "tests/programs/enum_slots.anv",
         "tests/programs/bytes_build.anv",
         "tests/programs/tuples.anv",
+        "tests/programs/ordered_arrays.anv",
     ] {
         for name in ["a", "b"] {
             let out = anvil(&["build", program, "--release", "-o", exe(name).to_str().unwrap()]);
@@ -5586,4 +5587,84 @@ fn what_round_seventeen_found() {
         found[0].contains("the most test \"big\": ") && found[0].contains("; by share, test \"small\": "),
         "{found:?}"
     );
+}
+
+#[test]
+fn what_round_seventeen_asked_for() {
+    let p = hello_project("round_seventeen_asked_for");
+    // Arrays of ordered values are ordered, as text is: element by element, a prefix first.
+    p.write(
+        "src/rows.anv",
+        "import std.list.{sort_by_key};\n\nfn main() uses io {\n    let rows: [[str]] = [[\"b\"], [\"a\", \"z\"], [\"a\"], []];\n    let sorted: [[str]] = sort_by_key(xs: rows, key: fn(r: [str]) -> [str] {\n        return r;\n    });\n    for r in sorted {\n        print(\"{r.len()}\");\n    }\n    print(\"{[1, 2] < [1, 2, 0]} {[[3]] > [[2, 9]]}\");\n}\n",
+    );
+    assert!(p.anvil(&["fmt", "--check", "src/rows.anv"]).status.success());
+    assert_eq!(String::from_utf8_lossy(&p.anvil(&["run", "src/rows.anv"]).stdout), "0\n1\n2\n1\ntrue true\n");
+    assert!(p.anvil(&["golden", "approve", "src/rows.anv"]).status.success());
+    assert!(p.anvil(&["golden", "check", "src/rows.anv", "--native"]).status.success());
+    // The ordered arrays program on all three backends.
+    let g = anvil(&["golden", "check", "tests/programs/ordered_arrays.anv", "--release"]);
+    assert!(g.status.success(), "{}", String::from_utf8_lossy(&g.stdout));
+    // An array of what is not ordered is not ordered.
+    p.write("src/flags.anv", "fn main() uses io {\n    let a: [bool] = [true];\n    print(\"{a < a}\");\n}\n");
+    let v = p.json(&["check", "src/flags.anv"]);
+    assert_eq!(v["diagnostics"][0]["code"], "E0302", "{v}");
+    std::fs::remove_file(p.0.join("src/flags.anv")).unwrap();
+    // A golden case can bound its steps by another run's.
+    p.write(
+        "src/work.anv",
+        "fn main() uses io {\n    let args: [str] = args();\n    var t: i64 = 0;\n    for i in 0..args.len() * 100 {\n        t = t + i;\n    }\n    print(\"{t}\");\n}\n",
+    );
+    for (case, n) in [("one", 1), ("two", 2), ("five", 5)] {
+        let args: Vec<String> = (0..n).map(|k| k.to_string()).collect();
+        let mut cmd = vec!["golden", "add", "src/work.anv", case, "--"];
+        cmd.extend(args.iter().map(String::as_str));
+        assert!(p.anvil(&cmd).status.success());
+    }
+    assert!(p.anvil(&["golden", "approve", "src/work.anv"]).status.success());
+    let bound = |case: &str, line: &str| {
+        let at = p.0.join(format!("golden/src/work.anv.{case}.in"));
+        let text = std::fs::read_to_string(&at).unwrap();
+        let kept: String =
+            text.lines().filter(|l| !l.starts_with("steps-at-most:")).map(|l| format!("{l}\n")).collect();
+        std::fs::write(&at, format!("{line}{kept}")).unwrap();
+    };
+    bound("two", "steps-at-most: 2.5 x one\n");
+    assert!(p.anvil(&["golden", "check", "src/work.anv"]).status.success());
+    bound("five", "steps-at-most: 2 x two\n");
+    let v = p.json(&["golden", "check", "src/work.anv"]);
+    let detail = v["results"][0]["detail"].as_str().unwrap_or_default().to_string();
+    assert!(
+        detail.starts_with("case `five` took ")
+            && detail.contains("steps, more than 2 x the ")
+            && detail.contains("of case `two`"),
+        "{v}"
+    );
+    bound("five", "steps-at-most: 2 x three\n");
+    let v = p.json(&["golden", "check", "src/work.anv"]);
+    let detail = v["results"][0]["detail"].as_str().unwrap_or_default().to_string();
+    assert!(detail.contains("bounds its steps by `three`, which is not a run of src/work.anv"), "{v}");
+    // Arguments that must agree are made together by a sample fn returning the tuple of their types.
+    let words = "/// The length of the last word of `text`, whose words end at `ends`.\npub fn last_word(text: str, ends: [i64]) -> i64\n    requires ends_fit(text: text, ends: ends)\n{\n    let n: i64 = ends.len();\n    return ends[n - 1] - ends[n - 2];\n}\n\n/// Whether `ends` rise from above 0 to the end of `text`, two of them at least.\npub fn ends_fit(text: str, ends: [i64]) -> bool {\n    if ends.len() < 2 || ends[ends.len() - 1] != text.len() {\n        return false;\n    }\n    var last: i64 = 0;\n    for e in ends {\n        if e <= last {\n            return false;\n        }\n        last = e;\n    }\n    return true;\n}\n\ntest \"the last word\" {\n    assert(last_word(text: \"abcde\", ends: [2, 5]) == 3);\n    assert(!ends_fit(text: \"ab\", ends: [2]));\n    assert(!ends_fit(text: \"ab\", ends: [1, 3]));\n    assert(!ends_fit(text: \"ab\", ends: [1, 1, 2]));\n}\n";
+    let contract = |text: &str| -> Vec<String> {
+        p.write("src/words.anv", text);
+        let v = p.json(&["verify"]);
+        v["open"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["check"] == "contract" && f["file"] == "src/words.anv")
+            .map(|f| f["message"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let found = contract(words);
+    assert!(found.len() == 1 && found[0].contains("last_word"), "{found:?}");
+    let made = format!(
+        "{words}\n/// Words and where each ends.\nsample fn split(parts: [str]) -> (str, [i64]) {{\n    var text: str = \"a\";\n    var ends: [i64] = [1];\n    for w in parts {{\n        text = text + w + \"x\";\n        ends.push(text.len());\n    }}\n    if ends.len() == 1 {{\n        text = text + \"b\";\n        ends.push(2);\n    }}\n    return (text, ends);\n}}\n"
+    );
+    assert_eq!(contract(&made), Vec::<String>::new());
+    std::fs::remove_file(p.0.join("src/words.anv")).unwrap();
+    bound("five", "steps-at-most: twice x two\n");
+    let out = p.anvil(&["golden", "check", "src/work.anv"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("is not `steps-at-most: K x RUN`"), "{text}");
 }

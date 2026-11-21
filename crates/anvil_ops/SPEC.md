@@ -741,8 +741,8 @@ let todo: Heap[(i64, i64, i64)] = heap_of([(0, 0, start)]); // ordered: distance
   `let ... else`, the value is an Option or a Result of that tuple. `(a, b) = value;`
   assigns the parts to places, left to right, after the value is worked out, so `(a, b) = (b, a)`
   swaps them. Taking a tuple apart is a step for the value and one for each name.
-- Tuples compare with `==` and `!=`. When every part is ordered (i64, f64, str, bytes, or a tuple of
-  them) so is the tuple: the first pair of parts that differs decides, by `<` on them (a NaN
+- Tuples compare with `==` and `!=`. When every part is ordered (i64, f64, str, bytes, or a tuple or
+  an array of them) so is the tuple: the first pair of parts that differs decides, by `<` on them (a NaN
   differs from itself, so it decides `false`), and equal tuples are `<=` and `>=`. A tuple can be
   an `ordered` type argument, a key of `sort_by_key` or what a `Heap` holds: round sixteen's routes
   packed (distance, roads, place) into two numbers by hand for want of one.
@@ -772,7 +772,7 @@ let leaf: Tree[str] = Tree.Leaf("a");
 
 | Constraint | Types | Allows |
 |---|---|---|
-| `ordered` | i64, f64, str, bytes, tuples of them | `<`, `<=`, `>`, `>=` |
+| `ordered` | i64, f64, str, bytes, tuples and arrays of them | `<`, `<=`, `>`, `>=` |
 | `text` | i64, f64, bool, str | print, interpolation |
 | `key` | i64, str | map keys |
 
@@ -837,8 +837,12 @@ let a: f64[m^2] = Circle { r: 1.0[m] }.area();
 them (E0411). Arrays, structs, enums and maps are equal
 when every part is: the same length, fields, variant and payload, keys and values. Floats
 compare as IEEE values everywhere, so `[nan] != [nan]` and `[0.0] == [-0.0]`. Only `i64`, `f64`,
-`str`, `bytes` and tuples of them are ordered (see Tuples); `str` and `bytes` byte by byte, each byte a number from 0 to 255, a
-prefix before what it begins (`b"ab" < b"b"`, `b"a" < b"ab"`, `b"\x7f" < b"\x80"`).
+`str`, `bytes`, and tuples and arrays of them are ordered (see Tuples); `str` and `bytes` byte by byte, each byte a number from 0 to 255, a
+prefix before what it begins (`b"ab" < b"b"`, `b"a" < b"ab"`, `b"\x7f" < b"\x80"`). An array is
+ordered element by element as text is byte by byte: the first pair of elements that differs decides
+(a NaN differs from itself, so it decides `false`), and an array that is the start of a longer one
+comes first (`[1, 2] < [1, 2, 0]`, `["Zed"] < ["ann"]`), so a `[str]` of column values can be a
+`sort_by_key` key or what a `Heap` holds (round seventeen's tally compared its keys by hand).
 
 ## Enums and match
 
@@ -1107,8 +1111,13 @@ sample fn reached(moves: [i64]) -> Board {
 Wherever a value of that type is generated (property tests, the `contract` lint, `anvil cost`),
 its sample fn is called on generated arguments instead of its fields being made up, one of its
 sample fns at random when it has several, so every value is one the program can make. A
-failing case shrinks the arguments, so the smallest counterexample is still a valid value. A
-sample fn returns a struct or enum of the program; it is pure, not generic and not a method,
+failing case shrinks the arguments, so the smallest counterexample is still a valid value.
+Parameters that must agree with each other (a list of words and where each ends in a text) are
+made together: the `contract` lint makes a function's arguments as the tuple of its parameters'
+types, so a sample fn returning that tuple (`sample fn split(parts: [str]) -> (str, [i64])`) makes
+them all at once, agreeing (round seventeen's scheduler could not check a contract whose jobs index
+into a text: none of 500 made apart agreed). A
+sample fn returns a struct or enum of the program, or a tuple; it is pure, not generic and not a method,
 and its parameters hold no functions and none holds the type it makes (E0417). It has no
 `requires`: it must make a value from any arguments, so it brings them into range itself
 (`(m % 64 + 64) % 64`), and the `contract` lint checks that it does, overflow included. A sample
@@ -1340,6 +1349,12 @@ it runs with none of them. A program can
 have more goldens, one per **case**: `golden/<file>.<case>.in` (the case named with letters,
 digits, `_` and `-`, as in `golden/src/main.anv.no-args.in`) gives a run its input, and
 `golden/<file>.<case>.out` holds what it did, so an error path is approved beside the main one.
+An input may also say how many steps its run may take at most, as a multiple of another run of the
+same file's: `steps-at-most: 2 x plain` (a case by name, or `main` for the file's own golden run;
+the multiple any number above 0, `1.5` too). Once every golden matches, `golden check` (and so
+`verify`) fails when a run takes more than that, saying how many steps each took: round
+seventeen's routes were asked that a `via` question cost at most twice a plain one, and only a
+timing said so once. Steps are the interpreter's, the same on every machine.
 `golden approve` approves every case of the file (showing in full only what is new or changed, then a
 count of each), `golden check` and `verify` check every approved one and name each that differs,
 writing what it printed and its diff to out/golden, then name those not approved yet, whose

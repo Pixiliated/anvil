@@ -73,7 +73,7 @@ fn measure_file(
     }
     let input = if input.given() {
         let stdin = input.file_bytes(&project.root).map_err(|r| r.json["error"].as_str().unwrap_or("").to_string())?;
-        Input { args: input.args.clone(), stdin: stdin.unwrap_or_default(), env: Vec::new() }
+        Input { args: input.args.clone(), stdin: stdin.unwrap_or_default(), env: Vec::new(), at_most: None }
     } else {
         golden::read_input(project, file)?
     };

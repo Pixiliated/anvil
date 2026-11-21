@@ -492,7 +492,7 @@ pub fn compare(
             Ok(b) => b,
             Err(r) => return r,
         };
-        Input { args: input.args.clone(), stdin: stdin.unwrap_or_default(), env: Vec::new() }
+        Input { args: input.args.clone(), stdin: stdin.unwrap_or_default(), env: Vec::new(), at_most: None }
     } else {
         // The golden input of the first Anvil program named, if any.
         let first = [a, b].into_iter().map(|f| verified_of(f).map_or(f, |(f, _)| f)).find(|f| f.ends_with(".anv"));

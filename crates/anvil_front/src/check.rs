@@ -4415,15 +4415,17 @@ impl<'a> Checker<'a> {
                 if compound(&lt) && lt == rt && matches!(op, BinOp::Eq | BinOp::Ne) {
                     return Expr { kind: ExprKind::Cmp(cmp_op(op), bx(x), bx(y)), ty: Ty::Bool };
                 }
-                // Tuples: part by part, the first pair that differs deciding.
-                if lt == rt && op.is_comparison() && self.tuple_parts(&lt).is_some() {
+                // Tuples part by part and arrays element by element, the first pair that differs
+                // deciding (and a shorter array that is the start of a longer one first).
+                if lt == rt && op.is_comparison() && (self.tuple_parts(&lt).is_some() || matches!(lt, Ty::Array(_))) {
                     if self.satisfies(&lt, Constraint::Ordered) {
                         return Expr { kind: ExprKind::Cmp(cmp_op(op), bx(x), bx(y)), ty: Ty::Bool };
                     }
                     let shown = self.show(&lt);
                     self.err(
                         Diagnostic::new("E0302", e.span, format!("`{}` is not defined for {shown}", op.text())).note(
-                            "a tuple is ordered when every part is: i64, f64, str, bytes, or a tuple of them",
+                            "a tuple or an array is ordered when every part or element is: i64, f64, str, bytes, \
+                             or a tuple or an array of them",
                             None,
                         ),
                     );
@@ -4471,8 +4473,12 @@ impl<'a> Checker<'a> {
             d = d.note("% is only defined for i64", None);
         } else if lt == Ty::Str || rt == Ty::Str {
             d = d.note("build text with interpolation: \"{a} and {b}\"", None);
-        } else if lt == rt && matches!(lt, Ty::Array(_) | Ty::Struct(_) | Ty::Enum(_) | Ty::Map(..)) {
-            d = d.note("only i64, f64, str and bytes are ordered; == and != compare any two values of one type", None);
+        } else if lt == rt && matches!(lt, Ty::Struct(_) | Ty::Enum(_) | Ty::Map(..)) {
+            d = d.note(
+                "only i64, f64, str, bytes, and tuples and arrays of them are ordered; == and != compare any two \
+                 values of one type",
+                None,
+            );
         }
         self.err(d);
         Self::err_expr()

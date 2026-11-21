@@ -3,6 +3,17 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.77.0
+- What round seventeen asked for and did not get in v0.76.
+- Arrays of ordered values are ordered, element by element as text is byte by byte, a shorter
+  array that starts a longer one first: a `[str]` of column values is a `sort_by_key` key or what a
+  `Heap` holds, and `[T]` meets `ordered` when `T` does.
+- A golden case's input may bound its steps by another run's: `steps-at-most: 2 x plain`.
+  `golden check` and `verify` fail when a run takes more, with both counts.
+- The `contract` lint makes a function's arguments together when a sample fn returns the tuple of
+  its parameters' types, so parameters that must agree (jobs that index into a text) are made
+  agreeing and the contract is checked.
+
 ## 0.76.0
 - Proving ground, seventeenth round: a job scheduler, totals by group, and `via` questions and
   `--avoid` for round sixteen's routes, built by fresh agents from the specification (143/143,

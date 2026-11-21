@@ -293,6 +293,9 @@ struct Backend {
     /// `==` helpers for arrays and maps by type name, and those declared but not yet generated.
     eq_helpers: HashMap<String, ClFuncId>,
     pending_eq: Vec<(ClFuncId, Ty)>,
+    /// `<`, `<=`, `>` and `>=` helpers for arrays, by operator and type; those not yet generated.
+    ord_helpers: HashMap<String, ClFuncId>,
+    pending_ord: Vec<(ClFuncId, CmpOp, Ty)>,
     /// A declared function's value code: a thunk taking (closure, args) that calls it; those
     /// declared but not yet generated. Static function objects by their code.
     thunks: HashMap<FuncId, ClFuncId>,
@@ -348,6 +351,8 @@ fn compile(
         type_infos: HashMap::new(),
         eq_helpers: HashMap::new(),
         pending_eq: Vec::new(),
+        ord_helpers: HashMap::new(),
+        pending_ord: Vec::new(),
         thunks: HashMap::new(),
         pending_thunks: Vec::new(),
         fn_objects: HashMap::new(),
@@ -458,16 +463,31 @@ fn compile(
         be.define(id, &mut ctx)
             .map_err(|e| format!("codegen of the value of `{}` failed: {e:?}", program.funcs[fid].name))?;
     }
-    // Helpers can ask for more (an array of arrays), so generate until none is pending.
-    while let Some((id, ty)) = be.pending_eq.pop() {
-        let mut ctx = Context::new();
-        ctx.func.signature = be.eq_signature();
-        ctx.func.name = UserFuncName::user(2, id.as_u32());
-        {
-            let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-            Gen::new(&mut be, program, b, &[]).eq_function(&ty);
+    // Helpers can ask for more (an array of arrays, an order that tests equality), so generate
+    // until none is pending.
+    loop {
+        if let Some((id, ty)) = be.pending_eq.pop() {
+            let mut ctx = Context::new();
+            ctx.func.signature = be.eq_signature();
+            ctx.func.name = UserFuncName::user(2, id.as_u32());
+            {
+                let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+                Gen::new(&mut be, program, b, &[]).eq_function(&ty);
+            }
+            be.define(id, &mut ctx).map_err(|e| format!("codegen of == for {} failed: {e:?}", show(program, &ty)))?;
+        } else if let Some((id, op, ty)) = be.pending_ord.pop() {
+            let mut ctx = Context::new();
+            ctx.func.signature = be.eq_signature();
+            ctx.func.name = UserFuncName::user(2, id.as_u32());
+            {
+                let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+                Gen::new(&mut be, program, b, &[]).ord_function(op, &ty);
+            }
+            be.define(id, &mut ctx)
+                .map_err(|e| format!("codegen of {op:?} for {} failed: {e:?}", show(program, &ty)))?;
+        } else {
+            break;
         }
-        be.define(id, &mut ctx).map_err(|e| format!("codegen of == for {} failed: {e:?}", show(program, &ty)))?;
     }
     match entry {
         Entry::Main => {
@@ -3062,11 +3082,13 @@ impl<'a, 'b> Gen<'a, 'b> {
                     FOp::Div => self.b.ins().fdiv(a, c),
                 }]
             }
-            // A tuple's order: the first pair of parts that differs decides.
-            ExprKind::Cmp(op, l, r) if matches!(l.ty, Ty::Struct(_)) && !matches!(op, CmpOp::Eq | CmpOp::Ne) => {
+            // A tuple's or an array's order: the first pair of parts that differs decides.
+            ExprKind::Cmp(op, l, r)
+                if matches!(l.ty, Ty::Struct(_) | Ty::Array(_)) && !matches!(op, CmpOp::Eq | CmpOp::Ne) =>
+            {
                 let a = self.expr(l);
                 let c = self.expr(r);
-                let v = self.tuple_order(*op, &l.ty, &a, &c);
+                let v = self.order_value(*op, &l.ty, &a, &c);
                 let lay = self.layout(&l.ty);
                 self.release(&lay, &a);
                 self.release(&lay, &c);
@@ -3267,6 +3289,10 @@ impl<'a, 'b> Gen<'a, 'b> {
                     (self.b.ins().icmp_imm_s(IntCC::NotEqual, order, 0), Some(order))
                 }
                 Ty::F64(_) => (self.b.ins().fcmp(FloatCC::NotEqual, x, y), None),
+                Ty::Array(_) => {
+                    let same = self.eq(t, &[x], &[y]);
+                    (self.b.ins().icmp_imm_s(IntCC::Equal, same, 0), None)
+                }
                 _ => (self.b.ins().icmp(IntCC::NotEqual, x, y), None),
             };
             self.b.ins().brif(differ, decide, &[], next, &[]);
@@ -3278,7 +3304,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                     let zero = self.b.ins().iconst(I, 0);
                     self.scalar_cmp(op, &Ty::I64, order, zero)
                 }
-                None => self.scalar_cmp(op, t, x, y),
+                None => self.order_value(op, t, &[x], &[y]),
             };
             self.b.ins().jump(done, &args(&[v]));
             self.b.switch_to_block(next);
@@ -3289,6 +3315,99 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.switch_to_block(done);
         self.b.seal_block(done);
         out
+    }
+
+    /// `a op c` on two values of an ordered type, flattened.
+    fn order_value(&mut self, op: CmpOp, ty: &Ty, a: &[Value], c: &[Value]) -> Value {
+        match ty {
+            Ty::Struct(_) => self.tuple_order(op, ty, a, c),
+            Ty::Array(_) => {
+                let f = self.ord_helper(op, ty);
+                let call = self.b.ins().call(f, &[a[0], c[0]]);
+                self.b.inst_results(call)[0]
+            }
+            Ty::Str | Ty::Bytes => {
+                let order = self.call_rt("anvil_str_cmp", &[a[0], c[0]]).unwrap();
+                let zero = self.b.ins().iconst(I, 0);
+                self.scalar_cmp(op, &Ty::I64, order, zero)
+            }
+            _ => self.scalar_cmp(op, ty, a[0], c[0]),
+        }
+    }
+
+    /// The generated helper for `op` on an array type, declared on first use.
+    fn ord_helper(&mut self, op: CmpOp, ty: &Ty) -> FuncRef {
+        let key = format!("{op:?} {ty:?}");
+        let id = match self.be.ord_helpers.get(&key) {
+            Some(id) => *id,
+            None => {
+                let sig = self.be.eq_signature();
+                let name = format!("anvil_ord_{}", self.be.ord_helpers.len());
+                let id = self.be.module.declare_function(&name, Linkage::Local, &sig).expect("declare order helper");
+                self.be.ord_helpers.insert(key, id);
+                self.be.pending_ord.push((id, op, ty.clone()));
+                id
+            }
+        };
+        self.be.module.declare_func_in_func(id, self.b.func)
+    }
+
+    /// `a op c` on two arrays: the first pair of elements that differs (`!=`, so a NaN differs from
+    /// itself) decides; when one is the start of the other, the shorter comes first.
+    fn ord_function(mut self, op: CmpOp, ty: &Ty) {
+        let Ty::Array(elem) = ty else { unreachable!("order helper for {ty:?}") };
+        let elem = (**elem).clone();
+        let size = flat_len(self.program, &elem) as i64 * SLOT;
+        let lay = self.layout(&elem);
+        let entry = self.b.create_block();
+        self.b.append_block_params_for_function_params(entry);
+        self.b.switch_to_block(entry);
+        self.b.seal_block(entry);
+        let (a, c) = (self.b.block_params(entry)[0], self.b.block_params(entry)[1]);
+        let la = self.b.ins().load(I, self.header, a, OBJ_LEN);
+        let lc = self.b.ins().load(I, self.header, c, OBJ_LEN);
+        let shorter = self.b.ins().icmp(IntCC::SignedLessThan, la, lc);
+        let n = self.b.ins().select(shorter, la, lc);
+        let header = self.b.create_block();
+        let body = self.b.create_block();
+        let decide = self.b.create_block();
+        let step = self.b.create_block();
+        let lengths = self.b.create_block();
+        let counter = self.b.declare_var(I);
+        let zero = self.b.ins().iconst(I, 0);
+        self.b.def_var(counter, zero);
+        self.b.ins().jump(header, &[]);
+        self.b.switch_to_block(header);
+        let i = self.b.use_var(counter);
+        let more = self.b.ins().icmp(IntCC::SignedLessThan, i, n);
+        self.b.ins().brif(more, body, &[], lengths, &[]);
+        self.b.switch_to_block(body);
+        self.b.seal_block(body);
+        let i = self.b.use_var(counter);
+        let pa = self.elem_at(a, i, size);
+        let pc = self.elem_at(c, i, size);
+        let va = self.load(pa, &lay);
+        let vc = self.load(pc, &lay);
+        let same = self.eq(&elem, &va, &vc);
+        self.b.ins().brif(same, step, &[], decide, &[]);
+        self.b.switch_to_block(decide);
+        self.b.seal_block(decide);
+        let v = self.order_value(op, &elem, &va, &vc);
+        self.b.ins().return_(&[v]);
+        self.b.switch_to_block(step);
+        self.b.seal_block(step);
+        let i = self.b.use_var(counter);
+        let next = self.b.ins().iadd_imm_s(i, 1);
+        self.b.def_var(counter, next);
+        self.b.ins().jump(header, &[]);
+        self.b.seal_block(header);
+        self.b.switch_to_block(lengths);
+        self.b.seal_block(lengths);
+        let v = self.scalar_cmp(op, &Ty::I64, la, lc);
+        self.b.ins().return_(&[v]);
+        self.b.seal_all_blocks();
+        let config = self.be.module.isa().frontend_config();
+        self.b.finalize(config);
     }
 
     /// ANDs into `acc` the equality of consecutive `parts` of two flattened values, from `start`.

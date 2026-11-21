@@ -431,6 +431,19 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M76: What round seventeen asked for (v0.77)
+- [x] Arrays of ordered values ordered, element by element, a prefix first: a tally's keys
+  (`[str]`) sort and go in a heap as they are
+- [x] `steps-at-most: 2 x plain` in a golden case's input bounds its steps by another run's:
+  round seventeen's "a via question costs at most twice a plain one" is now a check
+- [x] A sample fn returning the tuple of a function's parameter types makes its arguments for the
+  `contract` lint together, so parameters that must agree are checked
+- [x] Looked into: a long call of one argument stays on one line, as the layout says; the
+  scheduler's last design ran 1.06x as long as its second on a quiet core, its tuple compares
+  alike, the rest memory that steps do not count
+- [ ] Left for next: tuples as map keys; a property test's inputs made together as the contract
+  lint's are
+
 ## M75: Proving ground, seventeenth round (v0.76)
 - [x] Fresh agents built a job scheduler (2 million jobs, 100000 workers) and totals by group (3
   million rows in a million groups), and gave round sixteen's routes `via` questions and `--avoid`,

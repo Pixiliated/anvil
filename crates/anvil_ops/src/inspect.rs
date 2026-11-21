@@ -79,7 +79,7 @@ fn given(root: &Path, which: Option<usize>, input: &ProgramInput) -> Result<Inpu
         return Err(Report::usage("arguments and --input are for main; tests run without them"));
     }
     let stdin = input.file_bytes(root)?.unwrap_or_default();
-    Ok(Input { args: input.args.clone(), stdin, env: Vec::new() })
+    Ok(Input { args: input.args.clone(), stdin, env: Vec::new(), at_most: None })
 }
 
 /// The input golden case `case` of `file` runs main with (`main`: the file's own golden run), as

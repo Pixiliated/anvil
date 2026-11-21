@@ -50,35 +50,56 @@ pub struct Input {
     pub stdin: Vec<u8>,
     /// The environment the run sees: nothing else.
     pub env: Vec<(String, String)>,
+    /// `steps-at-most: 2 x plain`: the most steps this run may take, as a multiple of another
+    /// run's (a case by name, or `main` for the file's own golden run). Round seventeen's routes
+    /// were asked that a `via` question cost at most twice a plain one, and nothing kept it.
+    pub at_most: Option<(f64, String)>,
 }
 
 impl Input {
     pub fn parse(bytes: &[u8]) -> Result<Input, String> {
         let mut args = Vec::new();
         let mut env = Vec::new();
+        let mut at_most = None;
         let mut rest = bytes;
         loop {
             // Without a `---` line, the arguments and environment are all there is: no stdin.
             if rest.is_empty() {
-                return Ok(Input { args, stdin: Vec::new(), env });
+                return Ok(Input { args, stdin: Vec::new(), env, at_most });
             }
             let end = rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
             let line = std::str::from_utf8(&rest[..end]).map_err(|_| "a line before `---` is not UTF-8")?;
             rest = &rest[(end + 1).min(rest.len())..];
             if line == "---" {
-                return Ok(Input { args, stdin: rest.to_vec(), env });
+                return Ok(Input { args, stdin: rest.to_vec(), env, at_most });
             }
             if let Some(a) = line.strip_prefix("arg: ") {
                 args.push(a.to_string());
             } else if let Some(q) = line.strip_prefix("arg-quoted: ") {
                 args.push(unquote(q).map_err(|e| format!("`{line}`: {e}"))?);
+            } else if let Some(bound) = line.strip_prefix("steps-at-most: ") {
+                let parsed = bound.split_once(" x ").and_then(|(k, run)| {
+                    let k: f64 = k.trim().parse().ok().filter(|k: &f64| k.is_finite() && *k > 0.0)?;
+                    let run = run.trim();
+                    (!run.is_empty() && !run.contains(' ')).then(|| (k, run.to_string()))
+                });
+                let Some(parsed) = parsed else {
+                    return Err(format!(
+                        "`{line}` is not `steps-at-most: K x RUN` (K a number above 0, RUN a case or `main`)"
+                    ));
+                };
+                if at_most.replace(parsed).is_some() {
+                    return Err("`steps-at-most:` is given twice".to_string());
+                }
             } else if let Some(kv) = line.strip_prefix("env: ") {
                 let Some((k, v)) = kv.split_once('=').filter(|(k, _)| !k.is_empty()) else {
                     return Err(format!("`{line}` is not `env: NAME=value`"));
                 };
                 env.push((k.to_string(), v.to_string()));
             } else {
-                return Err(format!("unknown line `{line}`; expected `arg: `, `arg-quoted: `, `env: ` or `---`"));
+                return Err(format!(
+                    "unknown line `{line}`; expected `arg: `, `arg-quoted: `, `env: `, `steps-at-most: ` or `---`"
+                ));
             }
         }
     }
@@ -901,6 +922,47 @@ impl Checked {
     }
 }
 
+/// The first `steps-at-most:` bound of a file's goldens that its runs break (true), or that names
+/// no run there is (false), with what to say. Steps are the interpreter's, so they are the same on
+/// every machine.
+fn bounds_broken(project: &Project, file: &str, all: &[String], done: &Checked) -> Option<(bool, String)> {
+    let steps_of = |run: &str| -> Option<u64> {
+        if run == "main" {
+            done.counts.as_ref().map(|c| c.steps)
+        } else {
+            done.cases.iter().find(|(c, _)| c == run).map(|(_, c)| c.steps)
+        }
+    };
+    for name in all {
+        let Ok(Input { at_most: Some((k, other)), .. }) = read_input(project, name) else { continue };
+        let me = case_of(name, file).map_or("main".to_string(), |c| format!("case `{c}`"));
+        let at = rel(project, &input_path(project, name));
+        let Some(theirs) = steps_of(&other) else {
+            let cases: Vec<&str> = done.cases.iter().map(|(c, _)| c.as_str()).collect();
+            return Some((
+                false,
+                format!(
+                    "{me} ({at}) bounds its steps by `{other}`, which is not a run of {file} that matched its golden \
+                     (`main`, or a case: {})",
+                    if cases.is_empty() { "none".to_string() } else { cases.join(", ") }
+                ),
+            ));
+        };
+        let mine = steps_of(case_of(name, file).unwrap_or("main")).unwrap_or(0);
+        if mine as f64 > k * theirs as f64 {
+            let them = if other == "main" { "main".to_string() } else { format!("case `{other}`") };
+            return Some((
+                true,
+                format!(
+                    "{me} took {mine} steps, more than {k} x the {theirs} of {them} that {at} allows ({:.2}x)",
+                    mine as f64 / theirs.max(1) as f64
+                ),
+            ));
+        }
+    }
+    None
+}
+
 /// Checks one compiled project file against its goldens: the first, then each case, all of them,
 /// so every one that changed is named and has its output written.
 pub fn check_file(
@@ -992,6 +1054,13 @@ pub fn check_file(
     if let Some((_, status, detail)) = changed.first() {
         done.status = status;
         done.detail = Some(format!("{detail}{}{new_ones}", others(1)));
+        done.cases.clear();
+        return done;
+    }
+    // Every run matched: each bound one sets on its steps by another's is checked.
+    if let Some(broken) = bounds_broken(project, &file, &all, &done) {
+        done.status = if broken.0 { "differs" } else { "error" };
+        done.detail = Some(broken.1);
         done.cases.clear();
         return done;
     }

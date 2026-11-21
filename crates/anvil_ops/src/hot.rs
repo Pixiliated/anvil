@@ -270,7 +270,7 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
             Ok(b) => b,
             Err(r) => return r,
         };
-        Input { args: input.args.clone(), stdin: stdin.unwrap_or_default(), env: Vec::new() }
+        Input { args: input.args.clone(), stdin: stdin.unwrap_or_default(), env: Vec::new(), at_most: None }
     } else {
         match Project::discover(root).map(|p| golden::read_input(&p, file)) {
             Ok(Ok(i)) => i,

@@ -1,0 +1,85 @@
+// Arrays of ordered values are ordered: element by element, the first pair that differs deciding,
+// and an array that is the start of a longer one first. A tally's keys, a heap of lists.
+import std.heap.{Heap, heap_of};
+import std.list.{sort_by_key};
+
+fn least[T: ordered](xs: [T]) -> T {
+    var best: T = xs[0];
+    for x in xs {
+        if x < best {
+            best = x;
+        }
+    }
+    return best;
+}
+
+fn show(xs: [str]) -> str {
+    var out: str = "";
+    for x in xs {
+        out = out + "<" + x + ">";
+    }
+    return out;
+}
+
+fn main() uses io {
+    let a: [i64] = [1, 2, 3];
+    let b: [i64] = [1, 2, 4];
+    let p: [i64] = [1, 2];
+    let e: [i64] = [];
+    print("{a < b} {b < a} {a <= a} {a >= a} {a > a} {p < a} {a < p} {e < p} {e <= e} {p > e}");
+    // Text elements by their bytes, made as the program runs so none is a shared literal.
+    let words: str = "pear fig apple fig";
+    var row: [str] = [];
+    var at: i64 = 0;
+    for i in 0..words.len() {
+        if words[i..i + 1] == " " {
+            row.push(words[at..i]);
+            at = i + 1;
+        }
+    }
+    row.push(words[at..words.len()]);
+    let other: [str] = [row[0], row[1], "apples"];
+    let longer: bool = [row[1]] < [row[3], ""];
+    let bytes_first: bool = ["Zed"] < ["ann"];
+    print("{row < other} {other < row} {longer} {bytes_first}");
+    // A NaN differs from itself, so it decides `false` either way.
+    let nan: f64 = 0.0 / 0.0;
+    print("{[1.0, nan] < [1.0, nan]} {[1.0, nan] >= [1.0, nan]} {[nan, 1.0] < [nan, 2.0]} {[-0.0] < [0.0]}");
+    // Arrays of arrays and tuples, and tuples holding arrays.
+    let grid: [[i64]] = [[2, 1], [1, 9, 9], [1, 9], [2]];
+    let first: [i64] = least(grid);
+    let pairs: bool = [(1, "b")] < [(1, "c")];
+    print("{first[0]} {first.len()} {[[1], [2]] < [[1], [1, 5]]} {pairs}");
+    let same: bool = (["a"], 0) <= (["a"], 0);
+    print("{(3, [1, 2]) < (3, [1, 3])} {(3, [1, 2]) > (3, [1])} {same}");
+    // Equal arrays in two places are equal: the next part decides.
+    var one: [i64] = [];
+    var other_one: [i64] = [];
+    for k in 0..3 {
+        one.push(k);
+        other_one.push(k);
+    }
+    print("{(one, 5) < (other_one, 6)} {(other_one, 6) > (one, 5)} {[one] < [other_one, []]}");
+    // As a key: rows sorted column by column, and a heap of them, least first.
+    let rows: [[str]] = [
+        ["north", "tea"],
+        ["south", "cake"],
+        ["north", "coffee"],
+        ["north", "tea", "x"],
+        [],
+    ];
+    let sorted: [[str]] = sort_by_key(xs: rows, key: fn(r: [str]) -> [str] {
+        return r;
+    });
+    for r in sorted {
+        print(show(r));
+    }
+    var todo: Heap[[i64]] = heap_of([[5], [3, 1], [3], [4, 0, 0]]);
+    while todo.len() > 0 {
+        let top: [i64] = todo.least() else {
+            break;
+        };
+        todo = todo.remove_least();
+        print("{top.len()} {top[0]}");
+    }
+}

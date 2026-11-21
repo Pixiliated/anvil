@@ -1277,7 +1277,25 @@ pub fn check_contract(
     mut host: Host,
 ) -> Contract {
     let f = &program.funcs[fid];
-    let types: Vec<Ty> = f.params.iter().map(|p| f.locals[*p].ty.clone()).collect();
+    let params: Vec<Ty> = f.params.iter().map(|p| f.locals[*p].ty.clone()).collect();
+    // Parameters that must agree (jobs that index into this text) are made together: a sample fn
+    // returning the tuple of their types makes every argument at once, from one recipe.
+    let together = (params.len() >= 2)
+        .then(|| program.structs.iter().position(|s| s.is_tuple() && s.fields.iter().map(|(_, t)| t).eq(params.iter())))
+        .flatten()
+        .map(Ty::Struct)
+        .filter(|t| !gen::samplers(t, program).is_empty());
+    let types: Vec<Ty> = match &together {
+        Some(t) => vec![t.clone()],
+        None => params.clone(),
+    };
+    // The arguments a recipe makes: a tuple made together is taken apart.
+    let arguments = |made: Vec<Value>| -> Vec<Value> {
+        match (&together, made.as_slice()) {
+            (Some(_), [Value::Struct(parts)]) => parts.iter().cloned().collect(),
+            _ => made,
+        }
+    };
     let mut rng = gen::Rng::new(gen::test_seed(&f.name, seed));
     // A steps or allocs bound is a claim about growth, which short arrays cannot show: up to 40 items.
     let wide = f.steps.is_some() || f.allocs.is_some();
@@ -1300,7 +1318,7 @@ pub fn check_contract(
             gen::fit_numbers(&mut recipe);
         }
         let inputs = match realize_all(program, &recipe, max_steps, None, host.reborrow()) {
-            Ok(inputs) => inputs,
+            Ok(inputs) => arguments(inputs),
             Err(message) => return Contract::Unmade { message },
         };
         match call_checked(program, fid, &inputs, max_steps, host.reborrow()) {
@@ -1325,6 +1343,7 @@ pub fn check_contract(
                             else {
                                 continue;
                             };
+                            let trial = arguments(trial);
                             if let Called::Panicked(m) = call_checked(program, fid, &trial, max_steps, host.reborrow())
                             {
                                 (recipe, inputs, message) = (trial_recipe, trial, m);
@@ -2384,8 +2403,10 @@ impl<'p, 'h> Interp<'p, 'h> {
                 Value::Bool(match (&a, &b) {
                     (Value::Bool(x), Value::Bool(y)) => cmp(*op, x, y),
                     (Value::Bytes(x), Value::Bytes(y)) => cmp(*op, x.as_slice(), y.as_slice()),
-                    // Tuples are ordered: the first pair of parts that differs decides.
-                    (Value::Struct(_), Value::Struct(_)) if !matches!(op, CmpOp::Eq | CmpOp::Ne) => {
+                    // Tuples and arrays are ordered: the first pair of parts that differs decides.
+                    (Value::Struct(_), Value::Struct(_)) | (Value::Array(_), Value::Array(_))
+                        if !matches!(op, CmpOp::Eq | CmpOp::Ne) =>
+                    {
                         tuple_cmp(*op, &a, &b).unwrap_or(matches!(op, CmpOp::Le | CmpOp::Ge))
                     }
                     // Arrays, structs, enums and maps have == and != only.
@@ -2986,6 +3007,12 @@ fn option(v: Option<Value>) -> Value {
 fn tuple_cmp(op: CmpOp, a: &Value, b: &Value) -> Option<bool> {
     match (a, b) {
         (Value::Struct(x), Value::Struct(y)) => x.iter().zip(y.iter()).find_map(|(p, q)| tuple_cmp(op, p, q)),
+        // Element by element; when one array is the start of the other, the shorter comes first.
+        (Value::Array(x), Value::Array(y)) => x
+            .iter()
+            .zip(y.iter())
+            .find_map(|(p, q)| tuple_cmp(op, p, q))
+            .or_else(|| (x.len() != y.len()).then(|| cmp(op, &x.len(), &y.len()))),
         _ if a == b => None,
         (Value::I64(x), Value::I64(y)) => Some(cmp(op, x, y)),
         (Value::F64(x), Value::F64(y)) => Some(cmp(op, x, y)),
