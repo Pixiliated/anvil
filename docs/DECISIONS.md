@@ -877,6 +877,25 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M80 (v0.81)
+
+- **The common case inline, the runtime for the rest.** An append onto text only its local holds
+  with room, the room before a loop that pushes once a round, and `&&` as jumps are written into
+  the compiled code (both backends, through the IR), so the C compiler sees them; everything else
+  still calls the runtime, which keeps every rule. Compiling the runtime with the program
+  (link-time code generation) was tried first and won only 4% on word counts.
+- **A borrowed piece costs no count.** The piece appended is read where it lives (an element of a
+  held array, a local, a literal); counting it up and down again made word counts' text building
+  take a fifth longer.
+- **Room only for rounds that surely run.** A loop that can `break`, `continue` or `return` gets
+  none: room made for rounds that never come could be any size.
+- **Top byte first, then each bucket in cache.** Eight passes over all the numbers were bound by
+  memory; one pass to 256 buckets and seven over each (in cache) ran 5 million numbers 20% faster.
+  Write-combining buffers and an in-place first pass (American flag) were tried and were slower.
+- **Map tables three quarters full.** Eight slots share a cache line, so a search seldom reads a
+  second; the smaller table stays in cache (70,000 words: lookups 15-20% faster). A key's pointer
+  in a 16-byte slot, so the key and the element load at once, was measured and gained nothing.
+
 ## M79 (v0.80)
 
 - **Speed is measured against the other languages, not guessed.** `anvil bench` builds each

@@ -563,6 +563,16 @@ fn instruction(w: &mut Writer, inst: cranelift_codegen::ir::Inst) -> Result<(), 
             };
             w.line(format!("{} = {e};", res(0)));
         }
+        // A bitcast carries memory flags (for vectors' lane order), so it is not Unary here.
+        InstructionData::LoadNoOffset { opcode: Opcode::Bitcast, arg, .. } => {
+            let (x, t, to) = (w.v(arg), w.ty(arg), rty(0));
+            let e = match (t, to) {
+                (types::I64, types::F64) => format!("anv_f64({x})"),
+                (types::F64, types::I64) => format!("anv_bits({x})"),
+                _ => return Err(format!("the release backend cannot write a bitcast from {t} to {to}")),
+            };
+            w.line(format!("{} = {e};", res(0)));
+        }
         InstructionData::Load { opcode, arg, flags, offset } => {
             let a = w.addr(arg, offset.into());
             let to = rty(0);
@@ -628,7 +638,15 @@ fn instruction(w: &mut Writer, inst: cranelift_codegen::ir::Inst) -> Result<(), 
         InstructionData::Call { func_ref, .. } => {
             let name = w.callee(func_ref)?;
             let args: Vec<String> = f.dfg.inst_args(inst).iter().map(|a| w.v(*a)).collect();
-            let call = format!("{name}({})", args.join(", "));
+            // The runtime's byte copy is memcpy, which the C compiler knows.
+            let call = if name == "anvil_copy_bytes" {
+                format!(
+                    "memcpy((void *)(uintptr_t){}, (const void *)(uintptr_t){}, (size_t){})",
+                    args[0], args[1], args[2]
+                )
+            } else {
+                format!("{name}({})", args.join(", "))
+            };
             assign_results(w, &results, call)?;
         }
         InstructionData::CallIndirect { sig_ref, .. } => {

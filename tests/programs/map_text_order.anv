@@ -1,0 +1,67 @@
+// A map with many text keys, iterated in key order: keys sharing their first eight bytes (ordered
+// by what follows) set out of order, shorter than eight, empty, with zero bytes (`ab` and `ab\0`
+// alike in their first eight), and a table that grows and loses keys along the way.
+
+fn main() uses io {
+    var m: Map[str, i64] = [:];
+    let stems: [str] = [
+        "prefix00b",
+        "prefix0",
+        "pre",
+        "",
+        "zz",
+        "prefix00a",
+        "prefix00",
+        "prefix01",
+        "a\0b",
+        "a",
+        "ab\0",
+        "ab",
+    ];
+    // Enough keys, out of order, to need a table that grows several times, then the stems: all of
+    // them are put in key order when the keys are first read, by first eight bytes, then the rest.
+    for k in 0..3000 {
+        m.set(key: "key{(k * 7919) % 3000}", value: k);
+    }
+    for i in 0..stems.len() {
+        m.set(key: stems[i], value: i);
+    }
+    for k in 0..3000 {
+        if k % 4 == 0 {
+            m.remove("key{k}");
+        }
+    }
+    // The stems' values in their keys' order (one holds a zero byte, so they are not printed).
+    var stem_order: str = "";
+    var keys_seen: str = "";
+    var n: i64 = 0;
+    var last: str = "";
+    var ordered: bool = true;
+    for key in m.keys() {
+        if n > 0 && key < last {
+            ordered = false;
+        }
+        if key.starts_with("key") {
+            if n < 14 {
+                keys_seen = keys_seen + "[{key}]";
+            }
+        } else {
+            let at: i64 = m.get(key) else {
+                panic("a key with no value");
+            };
+            stem_order = stem_order + "{at} ";
+        }
+        last = key;
+        n = n + 1;
+    }
+    print("{m.len()} {n} {ordered} {last}");
+    print(stem_order);
+    print(keys_seen);
+    let v: i64 = m.get("prefix00b") else {
+        panic("missing");
+    };
+    let w: i64 = m.get("key2999") else {
+        panic("missing");
+    };
+    print("{v} {w} {m.has("key4")} {m.has("key5")}");
+}

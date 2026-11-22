@@ -46,7 +46,8 @@ fn group_of(name: &str) -> (&'static str, &'static str) {
         "anvil_arr_unique" | "retain_elements" | "map_clone" | "deep_copy" | "slice_copy" | "anvil_arr_slice"
     ) {
         COPYING
-    } else if starts(&["anvil_map_", "hash_", "table_", "key_before", "sort_positions"]) {
+    } else if starts(&["anvil_map_", "hash_", "table_", "key_before", "sort_positions", "sort_prefixed", "text_prefix"])
+    {
         MAPS
     } else if starts(&[
         "pool_",
@@ -58,6 +59,7 @@ fn group_of(name: &str) -> (&'static str, &'static str) {
         "anvil_arr_new",
         "anvil_fn_new",
         "anvil_arr_push_slot",
+        "anvil_arr_reserve",
         "xmalloc",
         "malloc",
         "free",
@@ -70,7 +72,7 @@ fn group_of(name: &str) -> (&'static str, &'static str) {
         "_heap",
     ]) {
         OBJECTS
-    } else if starts(&["anvil_arr_sorted", "merge_sort"]) {
+    } else if starts(&["anvil_arr_sorted", "merge_sort", "radix_sort", "sort_keys"]) {
         SORTING
     } else if starts(&[
         "anvil_print",

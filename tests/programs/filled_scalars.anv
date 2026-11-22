@@ -1,0 +1,48 @@
+// `filled` of numbers and flags, natively made at once: zeros, other values, -0.0 (not zero bits),
+// no elements for a count of 0 or less, and arrays big enough to come from zeroed memory, written,
+// grown by pushes and copied.
+import std.list.{filled};
+
+// Copies of text that is not a literal: each holds a reference, given back when they go.
+fn copies(t: str, n: i64) -> i64 {
+    let cs: [str] = filled(x: t, n: n);
+    return cs.len() + cs[n - 1].len();
+}
+
+fn main() uses io {
+    let small: [i64] = filled(x: 3, n: 5);
+    let none: [i64] = filled(x: 7, n: 0);
+    let fewer: [bool] = filled(x: true, n: -3);
+    print("{small[0]} {small[4]} {small.len()} {none.len()} {fewer.len()}");
+    let zeros: [f64] = filled(x: 0.0, n: 300);
+    let negative: [f64] = filled(x: -0.0, n: 300);
+    print("{zeros[299]} {negative[299]} {1.0 / negative[0]} {1.0 / zeros[0]}");
+    var flags: [bool] = filled(x: false, n: 5000);
+    flags[4999] = true;
+    flags[0] = true;
+    var count: i64 = 0;
+    for f in flags {
+        if f {
+            count = count + 1;
+        }
+    }
+    print("{count} {flags[1]} {flags[4999]}");
+    var big: [i64] = filled(x: 0, n: 2000);
+    big[1999] = 42;
+    let copy: [i64] = big;
+    for i in 0..3000 {
+        big.push(i);
+    }
+    print("{big.len()} {big[1999]} {big[4999]} {copy.len()} {copy[1999]} {copy[0]}");
+    let ones: [i64] = filled(x: -1, n: 1500);
+    var total: i64 = 0;
+    for v in ones {
+        total = total + v;
+    }
+    print(total);
+    var made: str = "made";
+    made = made + "{total}";
+    let a: i64 = copies(t: made, n: 4);
+    let b: i64 = copies(t: made, n: 3);
+    print("{a} {b} {made}");
+}

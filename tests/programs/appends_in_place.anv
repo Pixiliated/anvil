@@ -1,0 +1,60 @@
+// `s = s + piece` grows text in place, natively without a call when it has room: pieces that are
+// elements of a held array, locals and literals (borrowed), text another local still holds
+// (copied, the other untouched), bytes, and lengths that cross each power of two of room.
+
+fn main() uses io {
+    let parts: [str] = ["ka", "lo", "", "jun", "mar"];
+    var s: str = "";
+    for i in 0..40 {
+        s = s + parts[i % 5];
+        if i % 7 == 0 {
+            s = s + " ";
+        }
+    }
+    print("{s.len()} {s}");
+    // Lengths 15, 16, 17 and 31, 32, 33: the room each append sees is 16, 32 or 64.
+    var t: str = "";
+    var lens: str = "";
+    for _ in 0..70 {
+        t = t + "x";
+        if t.len() == 15 || t.len() == 16 || t.len() == 17 || t.len() == 31 || t.len() == 32 || t.len() == 33 {
+            lens = lens + "{t.len()} ";
+        }
+    }
+    print("{lens} {t.len()}");
+    // Another local holds the text: appending gives the appender its own, the other keeps its own.
+    var a: str = "abc";
+    a = a + "def";
+    let kept: str = a;
+    a = a + "ghi";
+    print("{kept} {a}");
+    // A local appended onto another, then onto itself through a copy.
+    var b: str = "12";
+    let c: str = "345";
+    b = b + c;
+    let d: str = b;
+    b = b + d;
+    print("{b} {c} {d}");
+    // A literal of more than the room, and an empty one.
+    var e: str = "start";
+    e = e + "";
+    e = e + "a piece longer than sixteen bytes, and longer than thirty-two too";
+    print("{e.len()} {e}");
+    // Bytes, from an array and a slice.
+    let words: [bytes] = [b"one", b"two", b"three"];
+    var out: bytes = b"";
+    for w in 0..6 {
+        out = out + words[w % 3];
+        out = out + b",";
+    }
+    let shown: str = out.to_str() else {
+        panic("not text");
+    };
+    print("{out.len()} {shown}");
+    // Interpolated pieces go on as they are made.
+    var f: str = "";
+    for k in 0..5 {
+        f = f + "{k}:{parts[k]};";
+    }
+    print(f);
+}

@@ -487,6 +487,19 @@ AnvStr *anvil_str_append(AnvStr *a, AnvStr *b) {
     return s;
 }
 
+/* The same for a borrowed `b` (a literal, a local, an element of a held array): its reference
+ * stays the caller's. Compiled code appends in place itself when `a` has room, so this is the
+ * rest: `a` shared, static, or out of room. */
+AnvStr *anvil_str_append_borrowed(AnvStr *a, const AnvStr *b) {
+    return append_bytes(a, b->bytes, b->len);
+}
+
+/* n bytes from `from` to `to`, which do not overlap: compiled code's own appends (the release
+ * build writes memcpy itself). */
+void anvil_copy_bytes(char *to, const char *from, int64_t n) {
+    memcpy(to, from, (size_t)n);
+}
+
 static char *i64_digits(int64_t v, char *end);
 
 /* `s = s + "{n}"`: the digits written onto the end, with no text of their own in between. */
@@ -1160,6 +1173,53 @@ static void arr_reserve(AnvArr *a, int64_t need) {
     a->cap = cap;
 }
 
+/* `filled(x: v, n: n)` for elements of one scalar (an i64, f64 or bool, `bits` its bits), as
+ * compiled code calls it: n copies of v at once. A large array of zeros comes from calloc, whose
+ * memory the system hands out already zero as it is first touched (a sieve's 30 million flags
+ * were 14% of its run pushed one at a time). */
+AnvArr *anvil_arr_filled(const AnvTypeInfo *ti, int64_t n, uint64_t bits) {
+    int64_t size = ti->elem_size;
+    if (n <= 0) return anvil_arr_new(ti, 0);
+    if (n > INT64_MAX / size) runtime_error("array too large");
+    int64_t bytes = n * size;
+    AnvArr *a;
+    if (bits == 0 && bytes > POOL_LARGEST) {
+        a = pool_alloc(sizeof(AnvArr));
+        arr_init(a, ti, 0, KIND_ARR, (int64_t)sizeof(AnvArr));
+        a->data = calloc((size_t)bytes, 1);
+        if (!a->data) runtime_error("out of memory");
+        a->cap = n;
+        mem_note(bytes, bytes);
+    } else {
+        a = anvil_arr_new(ti, n);
+        if (size == 1) {
+            memset(a->data, (int)(bits & 255), (size_t)n);
+        } else {
+            for (int64_t i = 0; i < n; i++) memcpy(a->data + i * 8, &bits, 8);
+        }
+    }
+    a->len = n;
+    return a;
+}
+
+/* Room for `more` elements past the end, exactly, before a loop that pushes them one a round
+ * (compiled code's reserve_pushes): an array only this holds, as a push would need, and nothing
+ * for anything else (null, shared, text, a map), which the pushes then handle as ever. */
+void anvil_arr_reserve(AnvArr *a, int64_t more) {
+    if (!a || more <= 0 || a->rc != 1 || KIND_OF(a) != KIND_ARR || more > INT64_MAX - a->len) return;
+    int64_t need = a->len + more, size = a->ti->elem_size;
+    if (need <= a->cap || size == 0 || need > INT64_MAX / size) return;
+    mem_note(need * size, (need - a->cap) * size);
+    if (a->data == (char *)(a + 1)) {
+        char *data = pool_alloc((size_t)(need * size));
+        memcpy(data, a->data, (size_t)(a->len * size));
+        a->data = data;
+    } else {
+        a->data = pool_resize(a->data, (size_t)(a->cap * size), (size_t)(need * size));
+    }
+    a->cap = need;
+}
+
 /* Appends an uninitialised slot to a uniquely owned array and returns its address. */
 char *anvil_arr_push_slot(AnvArr *a) {
     if (a->rc != 1) runtime_error("push to a shared array");
@@ -1615,7 +1675,10 @@ char *anvil_map_insert_slot(AnvArr *a, int64_t pos, int64_t key) {
         hash = m->last_hash;
     }
     if (a->len >= 0xFFFFFFFELL) runtime_error("map too large");
-    if ((a->len + 1) * 2 > m->mask + 1) table_grow(m);
+    /* Three quarters full at most: eight slots share a cache line, so a search seldom reads a
+     * second, and a smaller table stays in cache longer (70,000 words: lookups 15-20% faster in
+     * 131,072 slots than in 262,144, which half full at most made them). */
+    if ((a->len + 1) * 4 > (m->mask + 1) * 3) table_grow(m);
     int64_t at = a->len;
     if (m->sorted == at) {
         const char *last = at ? a->data + (at - 1) * a->ti->elem_size : NULL;
@@ -1676,6 +1739,37 @@ static void sort_positions(const AnvMap *m, int64_t *order, int64_t *room, int64
     memcpy(order, room, (size_t)n * sizeof(int64_t));
 }
 
+/* A text key's first eight bytes as a number that orders as they do (memcmp's order), missing
+ * bytes 0: two keys whose numbers differ are in that order; equal numbers need the whole keys. */
+static uint64_t text_prefix(const AnvStr *k) {
+    uint64_t w = 0;
+    int64_t n = k->len < 8 ? k->len : 8;
+    for (int64_t i = 0; i < n; i++) w = w << 8 | (unsigned char)k->bytes[i];
+    return n ? w << (8 * (8 - n)) : 0;
+}
+
+typedef struct {
+    uint64_t prefix;
+    int64_t pos;
+} Prefixed;
+
+/* sort_positions for text keys: by prefix, reading the keys themselves only on a tie (sorting
+ * 70,000 words' positions read two keys a comparison before). */
+static void sort_prefixed(const AnvMap *m, Prefixed *order, Prefixed *room, int64_t n) {
+    if (n < 2) return;
+    int64_t half = n / 2, i = 0, j = half, k = 0;
+    sort_prefixed(m, order, room, half);
+    sort_prefixed(m, order + half, room, n - half);
+    while (i < half && j < n) {
+        const Prefixed *x = &order[i], *y = &order[j];
+        int y_first = y->prefix != x->prefix ? y->prefix < x->prefix : key_before(m, y->pos, x->pos);
+        room[k++] = y_first ? order[j++] : order[i++];
+    }
+    while (i < half) room[k++] = order[i++];
+    while (j < n) room[k++] = order[j++];
+    memcpy(order, room, (size_t)n * sizeof(Prefixed));
+}
+
 /* Puts the elements in key order. Changes nothing a program can see, so a shared map may be
  * settled; reference counts stay as they are. */
 void anvil_map_settle(AnvArr *a) {
@@ -1690,8 +1784,19 @@ void anvil_map_settle(AnvArr *a) {
     /* The new elements in order, then merged with the old ones. */
     int64_t t = n - s, size = a->ti->elem_size;
     int64_t *tail = xmalloc((size_t)(t * 2) * sizeof(int64_t));
-    for (int64_t i = 0; i < t; i++) tail[i] = s + i;
-    sort_positions(m, tail, tail + t, t);
+    if (m->key_shape == SHAPE_STR) {
+        Prefixed *pre = xmalloc((size_t)(t * 2) * sizeof(Prefixed));
+        for (int64_t i = 0; i < t; i++) {
+            pre[i].prefix = text_prefix(*(const AnvStr *const *)(a->data + (s + i) * size));
+            pre[i].pos = s + i;
+        }
+        sort_prefixed(m, pre, pre + t, t);
+        for (int64_t i = 0; i < t; i++) tail[i] = pre[i].pos;
+        free(pre);
+    } else {
+        for (int64_t i = 0; i < t; i++) tail[i] = s + i;
+        sort_positions(m, tail, tail + t, t);
+    }
     int64_t *order = xmalloc((size_t)n * sizeof(int64_t));
     for (int64_t i = 0, j = 0, k = 0; k < n; k++) {
         if (i < s && (j == t || key_before(m, i, tail[j]))) order[k] = i++;
@@ -2347,56 +2452,73 @@ static void merge_sort(char *data, char *tmp, int64_t n, int64_t kind) {
 
 #define SIGN_BIT 0x8000000000000000ull
 
-/* Sorts n unsigned keys: least significant byte first, a pass a byte, skipping a byte every key
- * has alike; b is room for n. Stable, though equal keys are equal numbers here. */
-static void sort_keys(uint64_t *a, uint64_t *b, int64_t n) {
+/* Sorts n keys as unsigned numbers whose top byte is taken xor `flip` (0x80 orders i64s, so they
+ * need no pass of their own to flip the sign bit); b is room for n. First by the top byte into b,
+ * then each bucket, which fits in cache, by the other seven bytes back into a: a byte a pass,
+ * least significant first, skipping a byte the whole bucket shares. Passes over a bucket in cache
+ * cost much less than passes over all n (5 million keys: 71 ms, against 88 for eight passes over
+ * all). Stable, though equal keys are equal numbers here. */
+static void sort_keys(uint64_t *a, uint64_t *b, int64_t n, uint64_t flip) {
     /* On the heap: parallel_map's workers sort at once. */
-    int64_t (*counts)[256] = xmalloc(sizeof(int64_t) * 8 * 256);
-    memset(counts, 0, sizeof(int64_t) * 8 * 256);
+    int64_t *top = xmalloc(sizeof(int64_t) * (2 * 257 + 7 * 256));
+    int64_t *at = top + 257, (*counts)[256] = (int64_t (*)[256])(top + 2 * 257);
+    memset(top, 0, sizeof(int64_t) * 257);
+    for (int64_t i = 0; i < n; i++) top[((a[i] >> 56) ^ flip) + 1]++;
+    for (int v = 0; v < 256; v++) {
+        top[v + 1] += top[v];
+        at[v] = top[v];
+    }
     for (int64_t i = 0; i < n; i++) {
         uint64_t k = a[i];
-        counts[0][k & 255]++;
-        counts[1][(k >> 8) & 255]++;
-        counts[2][(k >> 16) & 255]++;
-        counts[3][(k >> 24) & 255]++;
-        counts[4][(k >> 32) & 255]++;
-        counts[5][(k >> 40) & 255]++;
-        counts[6][(k >> 48) & 255]++;
-        counts[7][k >> 56]++;
+        b[at[(k >> 56) ^ flip]++] = k;
     }
-    uint64_t *src = a, *dst = b;
-    for (int d = 0; d < 8; d++) {
-        int shift = 8 * d;
-        int64_t *c = counts[d];
-        if (c[(src[0] >> shift) & 255] == n) continue;
-        int64_t at = 0;
-        for (int v = 0; v < 256; v++) {
-            int64_t k = c[v];
-            c[v] = at;
-            at += k;
-        }
-        for (int64_t i = 0; i < n; i++) {
+    for (int v = 0; v < 256; v++) {
+        int64_t lo = top[v], m = top[v + 1] - lo;
+        if (m == 0) continue;
+        uint64_t *src = b + lo, *dst = a + lo;
+        memset(counts, 0, sizeof(int64_t) * 7 * 256);
+        for (int64_t i = 0; i < m; i++) {
             uint64_t k = src[i];
-            dst[c[(k >> shift) & 255]++] = k;
+            counts[0][k & 255]++;
+            counts[1][(k >> 8) & 255]++;
+            counts[2][(k >> 16) & 255]++;
+            counts[3][(k >> 24) & 255]++;
+            counts[4][(k >> 32) & 255]++;
+            counts[5][(k >> 40) & 255]++;
+            counts[6][(k >> 48) & 255]++;
         }
-        uint64_t *t = src;
-        src = dst;
-        dst = t;
+        for (int d = 0; d < 7; d++) {
+            int shift = 8 * d;
+            int64_t *c = counts[d];
+            if (c[(src[0] >> shift) & 255] == m) continue;
+            int64_t place = 0;
+            for (int x = 0; x < 256; x++) {
+                int64_t k = c[x];
+                c[x] = place;
+                place += k;
+            }
+            for (int64_t i = 0; i < m; i++) {
+                uint64_t k = src[i];
+                dst[c[(k >> shift) & 255]++] = k;
+            }
+            uint64_t *t = src;
+            src = dst;
+            dst = t;
+        }
+        if (src != a + lo) memcpy(a + lo, src, (size_t)m * 8);
     }
-    if (src != a) memcpy(a, src, (size_t)n * 8);
-    free(counts);
+    free(top);
 }
 
 /* Numbers sorted by their bits, stable as merge_sort is: each is made a key that orders as the
- * number does, the keys sorted, and the numbers made back. i64: the sign bit flipped. f64:
- * negatives' bits all flipped, others' sign bit; -0.0 and 0.0, which are equal and must keep their
- * order, share 0.0's key, so the signs of the zeros are kept in order and put back over them. */
+ * number does, the keys sorted, and the numbers made back. i64: as they are, sort_keys flipping
+ * the sign bit's byte as it sorts by it. f64: negatives' bits all flipped, others' sign bit; -0.0
+ * and 0.0, which are equal and must keep their order, share 0.0's key, so the signs of the zeros
+ * are kept in order and put back over them. */
 static void radix_sort(char *data, char *tmp, int64_t n, int64_t kind) {
     uint64_t *v = (uint64_t *)data;
     if (kind == SORT_I64) {
-        for (int64_t i = 0; i < n; i++) v[i] ^= SIGN_BIT;
-        sort_keys(v, (uint64_t *)tmp, n);
-        for (int64_t i = 0; i < n; i++) v[i] ^= SIGN_BIT;
+        sort_keys(v, (uint64_t *)tmp, n, 0x80);
         return;
     }
     int64_t zeros = 0;
@@ -2410,7 +2532,7 @@ static void radix_sort(char *data, char *tmp, int64_t n, int64_t kind) {
         }
         v[i] = (x >> 63) ? ~x : x ^ SIGN_BIT;
     }
-    sort_keys(v, (uint64_t *)tmp, n);
+    sort_keys(v, (uint64_t *)tmp, n, 0);
     int64_t first = -1;
     for (int64_t i = 0; i < n; i++) {
         uint64_t k = v[i];

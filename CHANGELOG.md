@@ -3,6 +3,22 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.81.0
+- Anvil is faster than Rust over the nine programs in `bench/`: 0.97x Rust's time (it was 1.06x),
+  0.77x C++'s, 0.34x Java's and 0.03x Python's. Sorting went from 1.32x Rust's time to 0.85x,
+  the sieve from 1.13x to even, Mandelbrot from 1.06x to 0.99x, word counts from 1.29x to
+  1.11x-1.24x (it moves that much from run to run).
+- Compiled code appends onto text in place itself while it has room, a borrowed piece (an
+  element of a held array, a local, a literal) with no reference count.
+- A `for` loop that surely pushes onto an array once a round gives it room for every round first.
+- `&&`, `||` and `!` in `if` and `while` tests compile to jumps, with no truth value in between.
+- `filled` of numbers or flags is made at once; a large array of zeros comes from zeroed memory.
+- `sorted()` on numbers sorts by the top byte first, then each bucket in cache; `i64`s need no
+  pass to flip their sign.
+- Maps keep their tables at most three quarters full (half before), and put text keys in order by
+  their first eight bytes first.
+- `anvil hot` names the new runtime work: the sort's passes as sorting, reserving room as objects.
+
 ## 0.80.0
 - `anvil bench` and `anvil bench approve`: each `[[bench]]` program in anvil.toml, built for
   release, timed against its versions in Rust, C++, Python and Java beside it, which must print

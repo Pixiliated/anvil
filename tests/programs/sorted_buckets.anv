@@ -1,0 +1,65 @@
+// `sorted()` on many numbers sorts natively by the top byte, then each bucket by the rest: numbers
+// all in one bucket, negative and positive ones across the sign, buckets of one, the extremes.
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn in_order(xs: [i64]) -> bool {
+    for i in 1..xs.len() {
+        if xs[i - 1] > xs[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn total(xs: [i64]) -> i64 {
+    var t: i64 = 0;
+    for v in xs {
+        t = t.wrapping_add(v);
+    }
+    return t;
+}
+
+fn main() uses io {
+    // Small numbers either side of 0: two buckets, 0x7f.. and 0x80.. once the sign is flipped.
+    var a: [i64] = [];
+    var x: i64 = 3;
+    for _ in 0..5000 {
+        x = next(x);
+        a.push(x % 1000);
+    }
+    let sa: [i64] = a.sorted();
+    print("{in_order(sa)} {sa[0]} {sa[2500]} {sa[4999]} {total(sa) == total(a)}");
+    // Every top byte: full-width numbers, and the extremes.
+    var b: [i64] = [];
+    for _ in 0..20000 {
+        x = next(x);
+        b.push(x);
+    }
+    b.push(-9223372036854775807 - 1);
+    b.push(9223372036854775807);
+    b.push(-1);
+    b.push(0);
+    let sb: [i64] = b.sorted();
+    print("{in_order(sb)} {sb[0]} {sb[20003]} {total(sb) == total(b)}");
+    // One number per top byte, the rest in one bucket.
+    var c: [i64] = [];
+    for k in 0..256 {
+        c.push((k - 128) << 56);
+    }
+    for k in 0..3000 {
+        c.push(k * 7919 % 5003);
+    }
+    let sc: [i64] = c.sorted();
+    print("{in_order(sc)} {sc[0]} {sc[1]} {sc[127]} {sc[128]} {sc[3255]} {total(sc) == total(c)}");
+    // Sorted already, and backwards.
+    var d: [i64] = [];
+    for k in 0..4000 {
+        d.push(4000 - k);
+    }
+    let sd: [i64] = d.sorted();
+    let again: [i64] = sd.sorted();
+    print("{sd[0]} {sd[3999]} {in_order(again)} {again[1234]}");
+}

@@ -186,6 +186,10 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_str_alloc", &[I], &[I]),
     ("anvil_str_fill", &[I, I, I], &[I]),
     ("anvil_str_append", &[I, I], &[I]),
+    ("anvil_str_append_borrowed", &[I, I], &[I]),
+    ("anvil_arr_reserve", &[I, I], &[]),
+    ("anvil_arr_filled", &[I, I, I], &[I]),
+    ("anvil_copy_bytes", &[I, I, I], &[]),
     ("anvil_str_cmp", &[I, I], &[I]),
     ("anvil_str_from_i64", &[I], &[I]),
     ("anvil_str_from_f64", &[types::F64], &[I]),
@@ -275,7 +279,10 @@ const ENTRY: &str = "anvil_program";
 
 /// Object layout shared with anvil_rt.c.
 const OBJ_RC: i32 = 0;
+const OBJ_KIND: i32 = 8;
 const OBJ_LEN: i32 = 16;
+/// The kind of growable text (the runtime's KIND_TEXT): only it is appended to in place.
+const KIND_TEXT: i64 = 3;
 const STR_BYTES: i32 = 24;
 const ARR_CAP: i32 = 24;
 const ARR_DATA: i32 = 40;
@@ -796,6 +803,19 @@ fn same_value(a: &Expr, b: &Expr) -> bool {
         (ExprKind::Field(x, i), ExprKind::Field(y, j)) => i == j && same_value(x, y),
         _ => false,
     }
+}
+
+/// Whether `stmts`, a loop's body (`nested`: a loop's inside it), can leave the loop before its
+/// last round or a round before its end: a `break` or `continue` of that loop, or a `return`.
+fn leaves_round(stmts: &[Stmt], nested: bool) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Break | Stmt::Continue => !nested,
+        Stmt::Return(_) => true,
+        Stmt::If(_, t, e) => leaves_round(t, nested) || leaves_round(e, nested),
+        Stmt::While(_, b) | Stmt::For(_, _, _, b) | Stmt::ForEach { body: b, .. } => leaves_round(b, true),
+        Stmt::Match { arms, .. } => arms.iter().any(|a| leaves_round(&a.body, nested)),
+        _ => false,
+    })
 }
 
 /// Whether `e` reads nothing but locals other than `l` and literals, with arithmetic: in a loop
@@ -1370,6 +1390,75 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.switch_to_block(done);
         self.b.seal_block(done);
         slot
+    }
+
+    /// `cur + t`, text or bytes `t`, the append taking `cur`: when `cur` is growable text only
+    /// this holds, with room past its end (the runtime's text_room: the smallest power of two
+    /// above its length, 16 at least), t's bytes are copied onto it here; otherwise the runtime
+    /// appends. `owned` says whether t's reference is the append's to give up: a borrowed piece
+    /// (an element of a held array, a local, a literal) costs no count either way.
+    fn append_text(&mut self, cur: Value, t: Value, owned: bool) -> Value {
+        let len = self.b.ins().load(I, self.header, cur, OBJ_LEN);
+        let n = self.b.ins().load(I, self.header, t, OBJ_LEN);
+        let end = self.b.ins().iadd(len, n);
+        let rc = self.b.ins().load(I, self.counts, cur, OBJ_RC);
+        let kind = self.b.ins().load(I, self.header, cur, OBJ_KIND);
+        let only = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
+        let growable = self.b.ins().icmp_imm_s(IntCC::Equal, kind, KIND_TEXT);
+        let lz = self.b.ins().clz(len);
+        let width = self.b.ins().iconst(I, 64);
+        let bits = self.b.ins().isub(width, lz);
+        let one = self.b.ins().iconst(I, 1);
+        let pow = self.b.ins().ishl(one, bits);
+        let least = self.b.ins().iconst(I, 16);
+        let small = self.b.ins().icmp_imm_u(IntCC::UnsignedLessThan, len, 16);
+        let room = self.b.ins().select(small, least, pow);
+        let fits = self.b.ins().icmp(IntCC::UnsignedLessThan, end, room);
+        let ok = self.b.ins().band(only, growable);
+        let ok = self.b.ins().band(ok, fits);
+        let (here, call, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        let out = self.b.append_block_param(done, I);
+        self.b.set_cold_block(call);
+        self.b.ins().brif(ok, here, &[], call, &[]);
+        self.b.switch_to_block(here);
+        self.b.seal_block(here);
+        let at = self.b.ins().iadd(cur, len);
+        let to = self.b.ins().iadd_imm_s(at, STR_BYTES as i64);
+        let from = self.b.ins().iadd_imm_s(t, STR_BYTES as i64);
+        self.call_rt("anvil_copy_bytes", &[to, from, n]);
+        self.b.ins().store(self.header, end, cur, OBJ_LEN);
+        let last = self.b.ins().iadd(cur, end);
+        let zero = self.b.ins().iconst(types::I8, 0);
+        self.b.ins().store(self.trusted, zero, last, STR_BYTES);
+        if owned {
+            self.release_one(t);
+        }
+        self.b.ins().jump(done, &args(&[cur]));
+        self.b.switch_to_block(call);
+        self.b.seal_block(call);
+        let name = if owned { "anvil_str_append" } else { "anvil_str_append_borrowed" };
+        let r = self.call_rt(name, &[cur, t]).unwrap();
+        self.b.ins().jump(done, &args(&[r]));
+        self.b.switch_to_block(done);
+        self.b.seal_block(done);
+        out
+    }
+
+    /// Whether a call of `fid` returning `ty` is std.list's `filled` of elements that are one plain
+    /// scalar each (a number or a flag), which the runtime makes at once.
+    fn fills_scalars(&self, fid: FuncId, ty: &Ty) -> bool {
+        let Ty::Array(elem) = ty else { return false };
+        let lay = self.layout(elem);
+        self.program.funcs[fid].name.starts_with("std.list.filled[") && lay.len() == 1 && !lay[0].heap
+    }
+
+    /// A text or bytes piece to append, borrowed when it can be: a literal is static.
+    fn text_piece(&mut self, e: &Expr) -> (Value, bool) {
+        if let ExprKind::Str(s) = &e.kind {
+            return (self.str_obj(s), false);
+        }
+        let (vals, owned) = self.borrow(e);
+        (vals[0], owned)
     }
 
     fn zero(&mut self, s: Scalar) -> Value {
@@ -1966,11 +2055,10 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.release(&lay, &vals);
             }
             Stmt::If(c, t, e) => {
-                let cond = self.expr(c)[0];
                 let then_b = self.b.create_block();
                 let else_b = self.b.create_block();
                 let merge = self.b.create_block();
-                self.b.ins().brif(cond, then_b, &[], else_b, &[]);
+                self.branch_on(c, then_b, else_b);
                 let known = self.known.clone();
                 self.b.switch_to_block(then_b);
                 self.b.seal_block(then_b);
@@ -2044,6 +2132,8 @@ impl<'a, 'b> Gen<'a, 'b> {
                         self.own_before_loop(keys, runs);
                     }
                 }
+                let rounds = self.b.ins().isub(e0, s0);
+                self.reserve_pushes(*l, body, rounds);
                 self.counter_facts(s);
                 let plan = if self.be.c.is_some() {
                     unique::clearable(self.program, &self.local_types, *l, body)
@@ -2067,6 +2157,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let len = self.b.ins().load(I, self.header, arr, OBJ_LEN);
                 let limit = self.b.declare_var(I);
                 self.b.def_var(limit, len);
+                self.reserve_pushes(*var, body, len);
                 let zero = self.b.ins().iconst(I, 0);
                 let Ty::Array(elem) = &iter.ty else { unreachable!("for over {:?}", iter.ty) };
                 let elem = (**elem).clone();
@@ -2362,8 +2453,7 @@ impl<'a, 'b> Gen<'a, 'b> {
         let exit = self.b.create_block();
         self.b.ins().jump(header, &[]);
         self.b.switch_to_block(header);
-        let cond = self.expr(c)[0];
-        self.b.ins().brif(cond, body_b, &[], exit, &[]);
+        self.branch_on(c, body_b, exit);
         self.b.switch_to_block(body_b);
         self.b.seal_block(body_b);
         self.learn(c);
@@ -2376,6 +2466,58 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.seal_block(header);
         self.b.switch_to_block(exit);
         self.b.seal_block(exit);
+    }
+
+    /// Room for `rounds` more elements in an array the loop's body pushes onto once a round, made
+    /// before the loop: it grows once instead of doubling its way there, copying as it goes (5
+    /// million pushes of numbers: 40 MB copied and as much fresh memory touched). Only when every
+    /// round surely runs and pushes, so the room made is room the loop fills; the runtime makes
+    /// none for an array others hold. `counter` is the loop's own variable, never the array.
+    fn reserve_pushes(&mut self, counter: LocalId, body: &[Stmt], rounds: Value) {
+        if leaves_round(body, false) {
+            return;
+        }
+        let mut pushed: Vec<LocalId> = Vec::new();
+        for st in body {
+            if let Stmt::Expr(Expr { kind: ExprKind::Push { local, path, .. }, .. }) = st {
+                if path.is_empty() && *local != counter {
+                    pushed.push(*local);
+                }
+            }
+        }
+        pushed.sort();
+        pushed.dedup();
+        for l in pushed {
+            let arr = self.use_local(l)[0];
+            self.call_rt("anvil_arr_reserve", &[arr, rounds]);
+        }
+    }
+
+    /// Branches to `yes` or `no` on `c`, with `&&`, `||` and `!` as jumps and no truth value made
+    /// between them: a C compiler does not always see through one (a Mandelbrot loop's
+    /// `while i < 100 && zr * zr + zi * zi <= 4.0` ran 6% slower testing the value it made).
+    fn branch_on(&mut self, c: &Expr, yes: Block, no: Block) {
+        match &c.kind {
+            ExprKind::And(l, r) | ExprKind::Or(l, r) => {
+                let rhs = self.b.create_block();
+                if matches!(c.kind, ExprKind::And(..)) {
+                    self.branch_on(l, rhs, no);
+                } else {
+                    self.branch_on(l, yes, rhs);
+                }
+                self.b.switch_to_block(rhs);
+                self.b.seal_block(rhs);
+                // As when it makes a value: the right side runs only some of the time.
+                self.branching += 1;
+                self.branch_on(r, yes, no);
+                self.branching -= 1;
+            }
+            ExprKind::Not(x) => self.branch_on(x, no, yes),
+            _ => {
+                let v = self.expr(c)[0];
+                self.b.ins().brif(v, yes, &[], no, &[]);
+            }
+        }
     }
 
     /// `while_loop`, cleared if a test now shows nothing could fail (see `cleared_or_checked`).
@@ -2917,6 +3059,22 @@ impl<'a, 'b> Gen<'a, 'b> {
                 }
                 vals
             }
+            // `filled(x: v, n: n)` of plain numbers or flags: made at once by the runtime, a large
+            // array of zeros from memory the system zeroes (see anvil_arr_filled), not pushed.
+            ExprKind::Call(fid, call_args, _) if self.fills_scalars(*fid, &e.ty) => {
+                let Ty::Array(elem) = &e.ty else { unreachable!("filled makes an array") };
+                let x = self.expr(&call_args[0])[0];
+                let n = self.expr(&call_args[1])[0];
+                let bits = match self.b.func.dfg.value_type(x) {
+                    types::F64 => self.b.ins().bitcast(I, MemFlagsData::new(), x),
+                    t if t == I => x,
+                    _ => self.b.ins().uextend(I, x),
+                };
+                let ti = self.be.type_info(self.program, elem);
+                let gv = self.be.module.declare_data_in_func(ti, self.b.func);
+                let ti = self.b.ins().symbol_value(I, gv);
+                vec![self.call_rt("anvil_arr_filled", &[ti, n, bits]).unwrap()]
+            }
             ExprKind::Call(fid, call_args, _) => {
                 let (vals, owned) = self.direct_args(*fid, call_args);
                 let f = self.func_ref(*fid);
@@ -3243,8 +3401,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             // only reference with room; the append takes both references.
             ExprKind::StrConcat(l, r, _) if concat_appends(e) => {
                 let a = self.expr(l)[0];
-                let c = self.expr(r)[0];
-                vec![self.call_rt("anvil_str_append", &[a, c]).unwrap()]
+                let (c, owned) = self.text_piece(r);
+                vec![self.append_text(a, c, owned)]
             }
             ExprKind::StrConcat(l, r, _) => {
                 let a = self.expr(l)[0];
@@ -4142,8 +4300,9 @@ impl<'a, 'b> Gen<'a, 'b> {
             let s = self.str_obj(site);
             return self.call_rt("anvil_bytes_append_byte", &[cur, v, s]).unwrap();
         }
-        let t = if matches!(piece.ty, Ty::Str | Ty::Bytes) { self.expr(piece)[0] } else { self.text(piece) };
-        self.call_rt("anvil_str_append", &[cur, t]).unwrap()
+        let (t, owned) =
+            if matches!(piece.ty, Ty::Str | Ty::Bytes) { self.text_piece(piece) } else { (self.text(piece), true) };
+        self.append_text(cur, t, owned)
     }
 
     fn text(&mut self, e: &Expr) -> Value {

@@ -1,0 +1,63 @@
+// A loop that pushes once a round gets room for every round first, natively; loops that may leave
+// early do not, and an array another local holds is copied on its first push as ever.
+import std.list.{filled};
+
+fn main() uses io {
+    var xs: [i64] = [1, 2];
+    for i in 0..1000 {
+        xs.push(i * i);
+    }
+    print("{xs.len()} {xs[0]} {xs[2]} {xs[1001]}");
+    // No rounds, and a backwards range: nothing pushed.
+    var none: [i64] = [];
+    for i in 5..5 {
+        none.push(i);
+    }
+    for i in 9..3 {
+        none.push(i);
+    }
+    print(none.len());
+    // Another local holds the array: it keeps its two elements.
+    var ys: [i64] = [7, 8];
+    let held: [i64] = ys;
+    for i in 0..50 {
+        ys.push(i);
+    }
+    print("{held.len()} {held[0]} {held[1]} {ys.len()} {ys[51]}");
+    // A loop that can break or skip a push.
+    var zs: [i64] = [];
+    for i in 0..1000000000 {
+        if i == 30 {
+            break;
+        }
+        if i % 3 == 0 {
+            continue;
+        }
+        zs.push(i);
+    }
+    print("{zs.len()} {zs[19]}");
+    // Over an array's elements, two arrays pushed in one round, text elements.
+    var evens: [i64] = [];
+    var names: [str] = [];
+    for v in xs {
+        evens.push(v * 2);
+        names.push("n{v % 10}");
+    }
+    print("{evens.len()} {evens[1001]} {names.len()} {names[1001]}");
+    // filled pushes n copies.
+    let flags: [bool] = filled(x: true, n: 100000);
+    let texts: [str] = filled(x: "ab", n: 3);
+    print("{flags.len()} {flags[99999]} {texts.len()} {texts[2]}");
+    // A push inside a nested loop's round is not one a round of the outer loop.
+    var grid: [i64] = [];
+    for r in 0..4 {
+        for c in 0..r {
+            grid.push(r * 10 + c);
+        }
+    }
+    var shown: str = "";
+    for g in grid {
+        shown = shown + "{g} ";
+    }
+    print("{grid.len()} {shown}");
+}

@@ -5988,3 +5988,35 @@ fn release_builds_version_functions_and_pair_float_loops() {
         "{v}"
     );
 }
+
+/// Compiled code appends a borrowed piece onto text in place itself, with no reference count and
+/// no call while there is room; gives an array the room for every round before a loop that surely
+/// pushes once a round (and none before one that can break); and branches on `&&` with no truth
+/// value made. What the program prints is what the interpreter gives.
+#[test]
+fn compiled_code_appends_reserves_and_branches_itself() {
+    let p = hello_project("compiled_itself");
+    p.write(
+        "src/own.anv",
+        "fn main() uses io {\n    let parts: [str] = [\"ab\", \"cde\"];\n    var s: str = \"\";\n    for i in 0..20 {\n        s = s + parts[i % 2];\n    }\n    print(s);\n    var xs: [i64] = [];\n    for i in 0..1000 {\n        xs.push(i);\n    }\n    var ys: [i64] = [];\n    for i in 0..1000 {\n        if i == 10 {\n            break;\n        }\n        ys.push(i);\n    }\n    var k: i64 = 0;\n    while k < 50 && xs[k] != 40 {\n        k = k + 1;\n    }\n    print(\"{xs.len()} {ys.len()} {k}\");\n}\n",
+    );
+    let run = p.anvil(&["run", "src/own.anv"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), format!("{}\n1000 10 40\n", "abcde".repeat(10)));
+    let exe = p.0.join(format!("own{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/own.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    let at = c.find("_main(void) {").expect("main");
+    let main = &c[at..at + c[at..].find("\n}\n").unwrap()];
+    // The append: bytes copied here, the runtime's borrowed append only when out of room.
+    assert!(main.contains("memcpy((void *)(uintptr_t)") && main.contains("anvil_str_append_borrowed("), "{main}");
+    assert!(!main.contains("anvil_str_append(") && !main.contains("anvil_retain("), "{main}");
+    // Room made once, for the loop that cannot break.
+    assert_eq!(main.matches("anvil_arr_reserve(").count(), 1, "{main}");
+    // `k < 50 && xs[k] != 40` is two jumps: no byte holding the `&&`'s value.
+    assert!(!main.contains("{ uint8_t t0 = "), "{main}");
+    let built = Command::new(&exe).output().unwrap();
+    assert_eq!(built.stdout, run.stdout);
+    let native = p.0.join(format!("own_native{}", std::env::consts::EXE_SUFFIX));
+    p.anvil(&["build", "src/own.anv", "-o", native.to_str().unwrap()]);
+    assert_eq!(Command::new(&native).output().unwrap().stdout, run.stdout);
+}

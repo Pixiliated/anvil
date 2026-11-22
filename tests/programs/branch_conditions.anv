@@ -1,0 +1,63 @@
+// `&&`, `||` and `!` in an `if` or `while` test, natively jumps with no truth value made: the right
+// side runs only when the left does not decide, nested and negated alike.
+
+fn seen(log: [i64], x: i64) -> bool {
+    for v in log {
+        if v == x {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn main() uses io {
+    let xs: [i64] = [3, 0, 7, 0, 12];
+    var hits: i64 = 0;
+    for i in 0..8 {
+        // The index is checked first: xs[i] is read only when it is in bounds.
+        if i < xs.len() && xs[i] > 2 {
+            hits = hits + 1;
+        }
+        if i >= xs.len() || xs[i] == 0 {
+            hits = hits + 10;
+        }
+        if !(i < xs.len() && xs[i] != 0) {
+            hits = hits + 100;
+        }
+        if (i == 1 || i == 3) && !(i == 3 && xs[i] == 0) {
+            hits = hits + 1000;
+        }
+    }
+    print(hits);
+    // A loop on a compound test, with a division the left side guards.
+    var k: i64 = 5;
+    var steps: i64 = 0;
+    while k > 0 && 100 / k > 10 || k == 9 {
+        steps = steps + 1;
+        k = k - 1;
+    }
+    print("{k} {steps}");
+    var j: i64 = 0;
+    while !(j >= 6 || seen(log: [4, 5], x: j)) {
+        j = j + 1;
+    }
+    print(j);
+    // A test that is false on its left side never runs the right one, which would panic.
+    let empty: [i64] = [];
+    if empty.len() > 0 && empty[0] == 1 {
+        print("not reached");
+    } else {
+        print("left side decided");
+    }
+    var flags: [bool] = [true, false, true];
+    var n: i64 = 0;
+    for f in 0..3 {
+        if flags[f] || n > 5 {
+            n = n + 2;
+        } else {
+            n = n + 3;
+        }
+    }
+    flags[1] = !flags[1] && flags[0];
+    print("{n} {flags[0]} {flags[1]} {flags[2]}");
+}

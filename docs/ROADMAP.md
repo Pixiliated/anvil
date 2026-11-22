@@ -431,6 +431,16 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M80: Faster than Rust (v0.81)
+- [x] Anvil from 1.06x to 0.97x Rust's time over the nine (geometric mean): faster than Rust
+  overall, and on n-body and sorting; 0.77x C++'s, 0.34x Java's, 0.03x Python's
+- [x] Appends in place in compiled code, borrowed pieces with no count; room before loops that
+  surely push once a round; `&&`, `||`, `!` as jumps; `filled` of scalars at once
+- [x] Sorting numbers by top byte, then each bucket in cache; map tables three quarters full; text
+  keys put in order by their first eight bytes
+- [ ] Left for next: word counts take 1.11x-1.24x Rust's time and the map of numbers 1.05x-1.10x,
+  where each lookup misses the cache twice (the table, then the element) where Rust's misses once
+
 ## M79: Faster than the other languages (v0.80)
 - [x] `anvil bench`: programs timed against their Rust, C++, Python and Java versions, which must
   print the same, with approved ratios that fail a run losing ground; nine programs in `bench/`
@@ -440,8 +450,7 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] `[bool]` a byte an element; `sorted()` by radix and in place; `sorted()` on tuples and arrays
 - [x] Release builds: small-argument versions of integer functions, float loops two at a time
 - [x] Found on the way: `parallel_map` workers could sort a shared map at once and corrupt the heap
-- [ ] Left for next: word counts take 1.29x Rust's time (lookups by slice and appends), sorting
-  1.32x (a radix sort bound by memory, where Rust's sorts in place), the sieve 1.13x
+- [x] Left for next: word counts, sorting and the sieve (all in v0.81)
 
 ## M78: What round eighteen asked for (v0.79)
 - [x] Tuples as map keys and set members, ordered part by part, on all three backends (golden
