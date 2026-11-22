@@ -1201,7 +1201,10 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   names the lookup itself is the cost, three reads that miss the cache (the table, the element,
   the key's text), where an open-addressing table of your own over the input's bytes (a hash and
   the name's start and length per slot) needs two: 2 million lookups of 100000 names took 1.47x
-  Rust's time. The table is kept at most three quarters full, so it stays small enough to keep in
+  Rust's time. Looking up each key while walking `m.keys()` finds each one place after the last,
+  with no search (maps of 300,000 numbers and of 300,000 texts, each walked five times and every
+  key looked up: 1.6x as fast). The table is kept
+  at most three quarters full, so it stays small enough to keep in
   cache longer (lookups among 70,000 words 15-20% faster than half full at most).
 - A release build does some of this for you. A `[bool]` holds a byte an element, as a byte array
   does (a sieve of 30 million flags ran 2.8x as fast), and `filled` of numbers or flags is made at
@@ -1211,7 +1214,11 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   million numbers in 0.85x Rust's time). A small function of `i64`s gets a second version for
   arguments within a bound it picks, where its arithmetic cannot overflow and so is not checked;
   each call takes that one when its arguments are in bounds, and the choice is inlined into the
-  caller (a spectral norm's `1 / ((i + j) * (i + j + 1) / 2 + i + 1)`: 2.5x as fast). A loop whose
+  caller (a spectral norm's `1 / ((i + j) * (i + j + 1) / 2 + i + 1)`: 2.5x as fast). A `for`
+  loop whose calls of such a function take arguments that are straight lines in its counter
+  (`a(i: i, j: j)`, `a(i: 2 * j - 7, j: i)`) tests once, before it starts, that they are within
+  the bound at the first and last round, and then calls the small version itself, with no choice
+  made each round (the spectral norm from 1.33x C++'s time to as fast). A loop whose
   rounds set `[f64]` elements at `[base + i]` from elements at such places, with `+ - * /` and
   values the loop does not change, runs two rounds at once, each lane the same IEEE operation (a
   matrix multiplication 1.4x as fast, as fast as Rust's).
@@ -1223,7 +1230,7 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   in an `if` or `while` test are jumps, with no truth value made between them (a Mandelbrot loop
   ran 6% faster, as fast as Rust's).
 - `anvil bench` times programs against their Rust, C++, Python and Java versions (see Tooling): the
-  Anvil repository's nine run in 0.97x Rust's time over all, 0.77x C++'s, 0.34x Java's and 0.03x
+  Anvil repository's nine run in 0.93x Rust's time over all, 0.75x C++'s, 0.36x Java's and 0.03x
   Python's (geometric means, on one fast core of one Windows machine).
 - Measure with `anvil compare A.anv B.anv --release`, which charges CPU time on one core; a wall clock on a
   busy machine moves several times over. `anvil hot FILE --release` says where the time goes. Do not

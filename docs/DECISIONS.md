@@ -877,6 +877,20 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M81 (v0.82)
+
+- **A loop's calls choose their version once.** The dispatcher's test of every argument, each
+  round, kept the C compiler from unrolling the spectral norm's loop as it does C++'s; testing the
+  arguments' lines at the first and last round, as array indices already are, removes it. Only
+  numbers and locals under `+ - *` count: an array's length may grow in the loop.
+- **Two-ended loops were tried and taken out.** Clearing `while lo < hi { ...; lo = lo + 1;
+  hi = hi - 1; }` made pancake flips 11% slower: their loops run two or three rounds, and the
+  test before each costs more than the checks it saves.
+- **The key after the last one found.** One comparison with the next element finds a walk's keys
+  in turn; the hash is still worked out and kept, since a remove that follows needs it.
+- **A fuller table was measured and kept as it was.** At 865,000 number keys, a table 82% full
+  ran the map of numbers 1.5x as slowly as one 41% full: the probes clustered.
+
 ## M80 (v0.81)
 
 - **The common case inline, the runtime for the rest.** An append onto text only its local holds

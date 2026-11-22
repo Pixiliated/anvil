@@ -723,6 +723,97 @@ pub(crate) fn clearable<'e>(program: &Program, types: &[Ty], counter: LocalId, b
     find.out
 }
 
+/// A call in a loop's body of a function with a small-argument version, each of whose `i64`
+/// arguments is a straight line in the counter: if they are all small at the first and last
+/// round, they are at every round, and the loop can call the small version itself.
+pub(crate) struct SmallCall<'e> {
+    pub call: &'e Expr,
+    pub fid: FuncId,
+    /// The `i64` arguments' lines, as `Access::line`.
+    pub lines: Vec<Expr>,
+}
+
+/// The calls of `versioned` functions in the body of a `for` loop with no loop inside whose
+/// `i64` arguments are straight lines in the counter (see `SmallCall`).
+pub(crate) fn small_calls<'e>(
+    program: &Program,
+    counter: LocalId,
+    body: &'e [Stmt],
+    versioned: &dyn Fn(FuncId) -> bool,
+) -> Vec<SmallCall<'e>> {
+    fn expr<'e>(e: &'e Expr, found: &mut Vec<(&'e Expr, FuncId)>, versioned: &dyn Fn(FuncId) -> bool) {
+        if let ExprKind::Call(fid, _, _) = &e.kind {
+            if versioned(*fid) {
+                found.push((e, *fid));
+            }
+        }
+        for c in children(e) {
+            expr(c, found, versioned);
+        }
+    }
+    fn block<'e>(b: &'e [Stmt], found: &mut Vec<(&'e Expr, FuncId)>, versioned: &dyn Fn(FuncId) -> bool) {
+        for s in b {
+            match s {
+                Stmt::Let(_, e) | Stmt::Expr(e) | Stmt::Return(Some(e)) => expr(e, found, versioned),
+                Stmt::Assign(_, path, e, _) => {
+                    for step in path {
+                        if let Step::Index { index, .. } = step {
+                            expr(index, found, versioned);
+                        }
+                    }
+                    expr(e, found, versioned);
+                }
+                Stmt::If(c, t, f) => {
+                    expr(c, found, versioned);
+                    block(t, found, versioned);
+                    block(f, found, versioned);
+                }
+                Stmt::Match { scrutinee, arms, .. } => {
+                    expr(scrutinee, found, versioned);
+                    for arm in arms {
+                        block(&arm.body, found, versioned);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if !is_innermost(body) {
+        return Vec::new();
+    }
+    let mut changed = Changes::default();
+    for s in body {
+        changed.merge(changes(program, s));
+    }
+    if changed.touched.contains(&counter) {
+        return Vec::new();
+    }
+    let fixed = |l: LocalId| !changed.touched.contains(&l);
+    let lets = straight_lets(body, counter, &fixed);
+    let mut found = Vec::new();
+    block(body, &mut found, versioned);
+    let mut out = Vec::new();
+    for (call, fid) in found {
+        let ExprKind::Call(_, args, _) = &call.kind else { unreachable!("found as a call") };
+        let lines: Vec<Expr> = args.iter().filter(|a| a.ty == Ty::I64).map(|a| expand(a, &lets)).collect();
+        if lines.iter().all(|line| plain(line) && straight(line, counter, &fixed).is_some()) {
+            out.push(SmallCall { call, fid, lines });
+        }
+    }
+    out
+}
+
+/// Whether `e` is numbers and locals under `+ - *` alone: an array's length or a field may change
+/// in a loop that does not assign its local (a push grows it), so a value is only tested before
+/// the loop when it is made of locals the loop does not touch.
+fn plain(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Local(_) => true,
+        ExprKind::IArith { l, r, .. } => plain(l) && plain(r),
+        _ => false,
+    }
+}
+
 /// `while counter < limit [&& ...] { ...; counter = counter + step; }` with no loop inside, what
 /// the counter's values allow to be tested before it starts.
 pub(crate) struct CountedWhile<'e> {

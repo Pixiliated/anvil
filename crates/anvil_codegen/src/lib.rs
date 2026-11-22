@@ -1105,6 +1105,9 @@ struct Gen<'a, 'b> {
     /// In a loop that was cleared before it started: the index expressions known to be in bounds
     /// and free of overflow, and each array's storage, which the loop cannot move.
     cleared: HashSet<*const Expr>,
+    /// Calls a test before their loop showed get small arguments every round: they call the
+    /// small-argument version itself, with no choice made each round (see `SmallCall`).
+    direct_small: HashSet<*const Expr>,
     /// How many loops the statement being written is in, for the release build's notes.
     loops_in: usize,
     storage: HashMap<unique::Key, Variable>,
@@ -1177,6 +1180,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             line_flags,
             function: String::new(),
             cleared: HashSet::new(),
+            direct_small: HashSet::new(),
             loops_in: 0,
             storage: HashMap::new(),
             ranges: HashMap::new(),
@@ -2140,12 +2144,18 @@ impl<'a, 'b> Gen<'a, 'b> {
                 } else {
                     Vec::new()
                 };
-                if plan.is_empty() {
+                let small = &self.be.small;
+                let calls = if self.be.c.is_some() {
+                    unique::small_calls(self.program, *l, body, &|f| small.contains_key(&f))
+                } else {
+                    Vec::new()
+                };
+                if plan.is_empty() && calls.is_empty() {
                     self.counted_loop(s0, limit, body, |g, i| {
                         g.b.def_var(g.vars[*l][0], i);
                     });
                 } else {
-                    self.cleared_or_checked(*l, s0, e0, limit, body, &plan);
+                    self.cleared_or_checked(*l, s0, limit, body, &plan, &calls);
                 }
                 self.done_when(&when);
                 self.known = known;
@@ -2567,17 +2577,21 @@ impl<'a, 'b> Gen<'a, 'b> {
         &mut self,
         l: LocalId,
         s0: Value,
-        e0: Value,
         limit: Variable,
         body: &[Stmt],
         plan: &[unique::Access],
+        calls: &[unique::SmallCall],
     ) {
         let (checked, done) = (self.b.create_block(), self.b.create_block());
+        let e0 = self.b.use_var(limit);
         let runs = self.b.ins().icmp(IntCC::SignedLessThan, s0, e0);
         self.require(runs, checked);
         let last = self.b.ins().iadd_imm_s(e0, -1);
         self.clear_tests(l, s0, last, plan, checked);
+        self.small_tests(l, s0, last, calls, checked);
         let facts = self.known.clone();
+        let direct = self.direct_small.clone();
+        self.direct_small.extend(calls.iter().map(|c| c.call as *const Expr));
         self.hold_cleared(plan);
         if self.vectorizable(l, body) {
             self.vector_loop(l, s0, last, limit, body);
@@ -2588,6 +2602,7 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
         self.cleared.clear();
         self.storage.clear();
+        self.direct_small = direct;
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(checked);
         self.b.seal_block(checked);
@@ -2743,6 +2758,27 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let rc = self.b.ins().load(I, self.counts, arr, OBJ_RC);
                 let alone = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
                 self.require(alone, checked);
+            }
+        }
+    }
+
+    /// Goes to `checked` unless every `i64` argument of each call is within its function's small
+    /// bound at the first and the last round, which, each being a straight line in the counter,
+    /// puts it within at every round: `-bound <= v <= bound` as the dispatcher tests it.
+    fn small_tests(&mut self, l: LocalId, s0: Value, last: Value, calls: &[unique::SmallCall], checked: Block) {
+        for c in calls {
+            let bound = self.be.small[&c.fid].2 as i64;
+            for line in &c.lines {
+                let mut bad = self.b.ins().iconst(types::I8, 0);
+                let first = self.at_round(line, l, s0, &mut bad);
+                let end = self.at_round(line, l, last, &mut bad);
+                let fine = self.b.ins().icmp_imm_s(IntCC::Equal, bad, 0);
+                self.require(fine, checked);
+                for v in [first, end] {
+                    let shifted = self.b.ins().iadd_imm_s(v, bound);
+                    let within = self.b.ins().icmp_imm_u(IntCC::UnsignedLessThanOrEqual, shifted, 2 * bound);
+                    self.require(within, checked);
+                }
             }
         }
     }
@@ -3077,7 +3113,12 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             ExprKind::Call(fid, call_args, _) => {
                 let (vals, owned) = self.direct_args(*fid, call_args);
-                let f = self.func_ref(*fid);
+                let f = if self.direct_small.contains(&(e as *const Expr)) {
+                    let small = self.be.small[fid].0;
+                    self.be.module.declare_func_in_func(small, self.b.func)
+                } else {
+                    self.func_ref(*fid)
+                };
                 let call = self.b.ins().call(f, &vals);
                 let results = self.b.inst_results(call).to_vec();
                 for (lay, vals) in owned {

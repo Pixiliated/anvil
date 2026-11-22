@@ -1,0 +1,38 @@
+// A loop calling a function with a small-argument version, natively deciding once before the loop
+// that every round's arguments are small and then calling that version itself: arguments that are
+// the counter, values the loop does not change, and lines in the counter; and loops whose
+// arguments grow past the bound, which run as written, overflow and all, at the same round.
+
+fn tri(i: i64, j: i64) -> i64 {
+    return (i + j) * (i + j + 1) / 2 + i + 1;
+}
+
+fn weight(i: i64, j: i64) -> f64 {
+    return 1.0 / to_f64(tri(i: i, j: j));
+}
+
+fn main() uses io {
+    var sum: f64 = 0.0;
+    var whole: i64 = 0;
+    for i in 0..60 {
+        for j in 0..60 {
+            sum = sum + weight(i: i, j: j) + weight(i: j, j: i);
+            whole = whole + tri(i: 2 * j - 7, j: i);
+        }
+    }
+    print("{sum} {whole}");
+    // Arguments well past every bound the version could pick: the whole function, every round.
+    var big: i64 = 0;
+    let far: i64 = 3000000000;
+    for k in 0..5 {
+        big = big + tri(i: far + k, j: 1) % 1000;
+    }
+    print(big);
+    // Arguments that cross the bound part way: the rounds before it run as the ones after, and the
+    // last, past what `*` holds, overflows (tested at the first round alone, it would not).
+    var crossing: i64 = 0;
+    for k in 0..5 {
+        crossing = crossing + tri(i: k * 1000000000, j: 0) % 1000;
+        print(crossing);
+    }
+}

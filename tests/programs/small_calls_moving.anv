@@ -1,0 +1,17 @@
+// An argument a loop changes is not a straight line in its counter, so a call taking it chooses its
+// version every round (natively): the round where it grows past what `*` holds still runs the
+// whole function, which overflows there, as the interpreter does.
+
+fn tri(i: i64, j: i64) -> i64 {
+    return (i + j) * (i + j + 1) / 2 + i + 1;
+}
+
+fn main() uses io {
+    var w: i64 = 0;
+    var moved: i64 = 0;
+    for k in 0..4 {
+        w = w + 1000000000 + k;
+        moved = moved + tri(i: w, j: 0) % 1000;
+        print(moved);
+    }
+}

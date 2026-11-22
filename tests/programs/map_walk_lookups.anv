@@ -1,0 +1,62 @@
+// Looking up each key of a map while walking its keys (natively found one place on, with no
+// search), removing some on the way; and a new key found again, and removed, right after it is set.
+
+fn main() uses io {
+    var m: Map[i64, i64] = [:];
+    var t: Map[str, i64] = [:];
+    for k in 0..500 {
+        m.set(key: (k * 37) % 500, value: k);
+        t.set(key: "k{(k * 37) % 500}", value: k);
+    }
+    var total: i64 = 0;
+    for key in m.keys() {
+        let v: i64 = m.get(key) else {
+            panic("missing");
+        };
+        total = total + v;
+        if v % 3 == 0 {
+            m.remove(key);
+        }
+    }
+    for word in t.keys() {
+        let v: i64 = t.get(word) else {
+            panic("missing");
+        };
+        total = total + v;
+        if v % 4 == 0 {
+            t.remove(word);
+        }
+        if v % 5 == 0 {
+            t.set(key: word, value: v + 1000);
+        }
+    }
+    print("{total} {m.len()} {t.len()}");
+    var again: i64 = 0;
+    for key in m.keys() {
+        let v: i64 = m.get(key) else {
+            panic("missing after removals");
+        };
+        again = again + v;
+    }
+    let shown: i64 = t.get("k5") else {
+        panic("k5 missing");
+    };
+    print("{again} {shown} {m.has(3)} {t.has("k4")}");
+    // A new key: set, found again at once, removed at once, then the next lookups.
+    var n: Map[i64, i64] = [:];
+    for k in 0..100 {
+        let c: i64 = n.get_or_set(key: k * 7, value: 0);
+        n.set(key: k * 7, value: c + k);
+        if k % 10 == 0 {
+            n.remove(k * 7);
+        }
+    }
+    var left: i64 = 0;
+    for key in n.keys() {
+        let v: i64 = n.get(key) else {
+            panic("missing in n");
+        };
+        left = left + v;
+    }
+    print("{n.len()} {left} {n.has(70)} {n.has(77)}");
+}

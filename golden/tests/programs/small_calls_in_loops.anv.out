@@ -1,0 +1,9 @@
+exit: 101
+panic: integer overflow in `*` at tests/programs/small_calls_in_loops.anv:7:12
+---
+17.37326909171748 14992800
+50
+1
+2
+3
+4

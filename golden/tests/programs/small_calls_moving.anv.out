@@ -1,0 +1,6 @@
+exit: 101
+panic: integer overflow in `*` at tests/programs/small_calls_moving.anv:6:12
+---
+1
+4
+14

@@ -1529,6 +1529,13 @@ int64_t anvil_map_find_i64(const AnvArr *a, int64_t key) {
         /* Keys are unique, so whatever else has happened, a key found at that place is the one. */
         if (key == m->last_key && m->last_at < a->len && *(const int64_t *)(a->data + m->last_at * size) == key)
             return m->last_at;
+        /* The key after the last one found: walking a map's keys in order and looking each up
+         * finds them one place apart, with no search. The hash is kept, as a remove needs it. */
+        if (m->last_at < a->len - 1 && *(const int64_t *)(a->data + (m->last_at + 1) * size) == key) {
+            m->last_hash = hash_i64(key);
+            m->last_key = key;
+            return ++m->last_at;
+        }
         uint32_t h = m->last_hash = hash_i64(key);
         m->last_key = key;
         m->last_at = INT64_MAX; /* a key not found has no place: last_hash is only theirs */
@@ -1556,6 +1563,13 @@ int64_t anvil_map_find_str(const AnvArr *a, const AnvStr *key) {
         /* The same object as last time, which may since be another text: the comparison decides. */
         if ((int64_t)(intptr_t)key == m->last_key && m->last_at < a->len && anvil_str_eq(*(const AnvStr *const *)(a->data + m->last_at * size), key))
             return m->last_at;
+        /* The key after the last one found, as the same object (see anvil_map_find_i64): the
+         * keys of `m.keys()` are the map's own, so looking each up in turn needs no search. */
+        if (m->last_at < a->len - 1 && *(const AnvStr *const *)(a->data + (m->last_at + 1) * size) == key) {
+            m->last_hash = hash_str(key);
+            m->last_key = (int64_t)(intptr_t)key;
+            return ++m->last_at;
+        }
         uint32_t h = m->last_hash = hash_str(key);
         m->last_key = (int64_t)(intptr_t)key;
         m->last_at = INT64_MAX;

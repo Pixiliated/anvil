@@ -5965,6 +5965,10 @@ fn release_builds_version_functions_and_pair_float_loops() {
     let defined = |tail: &str| c.lines().find(|l| l.ends_with(tail)).unwrap_or_default().to_string();
     assert!(defined("_a(uint64_t a0, uint64_t a1) {").starts_with("ANV_INLINE double"), "{}", &c[..3000]);
     assert!(defined("_a_whole(uint64_t a0, uint64_t a1) {").starts_with("ANV_NOINLINE double"));
+    // The loop over j tests once that i and every j are small, then calls the small version itself.
+    let at = c.find("_main(void) {").expect("main");
+    let main = &c[at..at + c[at..].find("\n}\n").unwrap()];
+    assert!(main.contains("_a_small(v"), "{main}");
     // The float loop, two elements at a time.
     assert!(c.contains("= anv_load2(") && c.contains("anv_store2("));
     let built = Command::new(&exe).output().unwrap();
@@ -5987,6 +5991,29 @@ fn release_builds_version_functions_and_pair_float_loops() {
         ),
         "{v}"
     );
+}
+
+/// The programs written for what only a release build does (a loop calling small-argument
+/// versions, sorting by buckets, text appended in place) match their goldens built for release,
+/// panics and the rounds they come at included: `cargo test` checks goldens natively elsewhere.
+#[test]
+fn release_builds_match_the_goldens_of_what_only_they_do() {
+    for program in [
+        "tests/programs/small_calls_in_loops.anv",
+        "tests/programs/small_calls_moving.anv",
+        "tests/programs/map_walk_lookups.anv",
+        "tests/programs/sorted_buckets.anv",
+        "tests/programs/appends_in_place.anv",
+        "tests/programs/filled_scalars.anv",
+    ] {
+        let out = anvil(&["golden", "check", program, "--release"]);
+        assert!(
+            out.status.success(),
+            "{program}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 /// Compiled code appends a borrowed piece onto text in place itself, with no reference count and

@@ -431,6 +431,15 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M81: Closer to C++ (v0.82)
+- [x] Anvil from 0.97x to 0.93x Rust's time and from 0.77x to 0.75x C++'s over the nine
+- [x] Loops call small-argument versions themselves when a test before them shows every round's
+  arguments are small: the spectral norm from 1.33x C++'s time to 0.99x
+- [x] Map lookups of the key after the last one found need no search
+- [ ] Left for next: word counts take 1.10x Rust's time and the map of numbers 1.12x: a found key
+  costs two reads that miss the cache (the table, then the element) where Rust's costs one; a
+  table holding the elements themselves, with key order kept apart, would cost one
+
 ## M80: Faster than Rust (v0.81)
 - [x] Anvil from 1.06x to 0.97x Rust's time over the nine (geometric mean): faster than Rust
   overall, and on n-body and sorting; 0.77x C++'s, 0.34x Java's, 0.03x Python's
@@ -438,8 +447,7 @@ What the fastest programs in other languages do with bytes, written so an agent 
   surely push once a round; `&&`, `||`, `!` as jumps; `filled` of scalars at once
 - [x] Sorting numbers by top byte, then each bucket in cache; map tables three quarters full; text
   keys put in order by their first eight bytes
-- [ ] Left for next: word counts take 1.11x-1.24x Rust's time and the map of numbers 1.05x-1.10x,
-  where each lookup misses the cache twice (the table, then the element) where Rust's misses once
+- [x] Left for next: word counts and the map of numbers (carried to M81)
 
 ## M79: Faster than the other languages (v0.80)
 - [x] `anvil bench`: programs timed against their Rust, C++, Python and Java versions, which must

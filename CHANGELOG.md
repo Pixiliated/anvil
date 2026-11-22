@@ -3,6 +3,15 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.82.0
+- Over the nine programs in `bench/`, Anvil takes 0.93x Rust's time (it was 0.97x), 0.75x C++'s
+  (0.77x), 0.36x Java's and 0.03x Python's. The spectral norm went from 1.33x C++'s time to 0.99x.
+- A `for` loop calling a function with a small-argument version, its `i64` arguments straight
+  lines in the counter, tests before it starts that every round's are small and then calls that
+  version itself.
+- A map lookup of the key after the one last found takes no search: walking `m.keys()` and looking
+  each up is 1.6x as fast.
+
 ## 0.81.0
 - Anvil is faster than Rust over the nine programs in `bench/`: 0.97x Rust's time (it was 1.06x),
   0.77x C++'s, 0.34x Java's and 0.03x Python's. Sorting went from 1.32x Rust's time to 0.85x,
