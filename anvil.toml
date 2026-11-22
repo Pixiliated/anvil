@@ -3,6 +3,51 @@
 # tests/errors (programs that must not compile) and tests/test_blocks.anv (a deliberately
 # failing test) are left out on purpose. tests/programs/lib holds modules the programs import;
 # crates/anvil_front/std is the standard library, built into the compiler, with its own tests.
+# bench/ holds the programs `anvil bench` times against their Rust, C++, Python and Java versions.
 [project]
 name = "anvil"
-files = ["examples/*.anv", "tests/programs/*.anv", "tests/programs/lib/*.anv", "crates/anvil_front/std/*.anv"]
+files = [
+    "examples/*.anv",
+    "tests/programs/*.anv",
+    "tests/programs/lib/*.anv",
+    "crates/anvil_front/std/*.anv",
+    "bench/*.anv",
+]
+
+# `anvil bench`: each program's release build against its versions beside it, at these arguments
+# (a quick run takes the golden input's instead).
+[[bench]]
+file = "bench/nbody.anv"
+args = ["1000000"]
+
+[[bench]]
+file = "bench/spectral.anv"
+args = ["2000"]
+
+[[bench]]
+file = "bench/fannkuch.anv"
+args = ["10"]
+
+[[bench]]
+file = "bench/mandel.anv"
+args = ["1500"]
+
+[[bench]]
+file = "bench/sieve.anv"
+args = ["30000000"]
+
+[[bench]]
+file = "bench/sort.anv"
+args = ["5000000"]
+
+[[bench]]
+file = "bench/wordfreq.anv"
+args = ["2000000"]
+
+[[bench]]
+file = "bench/intmap.anv"
+args = ["2000000"]
+
+[[bench]]
+file = "bench/matmul.anv"
+args = ["600"]

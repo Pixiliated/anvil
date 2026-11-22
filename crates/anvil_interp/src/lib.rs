@@ -2677,7 +2677,10 @@ impl<'p, 'h> Interp<'p, 'h> {
                     (Value::F64(x), Value::F64(y)) => x.partial_cmp(y).expect("no nan"),
                     (Value::Str(x), Value::Str(y)) => x.as_bytes().cmp(y.as_bytes()),
                     (Value::Bytes(x), Value::Bytes(y)) => x.as_slice().cmp(y.as_slice()),
-                    _ => unreachable!("sorted {a:?}"),
+                    // Tuples and arrays, as `<` orders them (no float inside, so this is a total order).
+                    _ if tuple_cmp(CmpOp::Lt, a, b) == Some(true) => std::cmp::Ordering::Less,
+                    _ if tuple_cmp(CmpOp::Lt, b, a) == Some(true) => std::cmp::Ordering::Greater,
+                    _ => std::cmp::Ordering::Equal,
                 });
                 Value::Array(Rc::new(out))
             }

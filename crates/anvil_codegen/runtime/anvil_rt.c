@@ -1680,7 +1680,8 @@ static void sort_positions(const AnvMap *m, int64_t *order, int64_t *room, int64
  * settled; reference counts stay as they are. */
 void anvil_map_settle(AnvArr *a) {
     AnvMap *m = (AnvMap *)a;
-    if (!m->table) return;
+    /* Settled already: nothing is written, so parallel_map's workers may all call this. */
+    if (!m->table || m->sorted == a->len) return;
     int64_t n = a->len, s = m->sorted;
     while (s < n && (s == 0 || key_before(m, s - 1, s))) s++;
     m->sorted = n;
@@ -2294,6 +2295,16 @@ static AnvArr *arr_copy(const AnvArr *a) {
     return b;
 }
 
+/* An array whose reference the caller hands over, to change and return: the array itself when
+ * nothing else holds it (a last use, as `let s = xs.sorted()` is), else a copy, the reference
+ * given up. */
+static AnvArr *taken(AnvArr *a) {
+    if (a->rc == 1) return a;
+    AnvArr *b = arr_copy(a);
+    anvil_release((AnvObj *)a);
+    return b;
+}
+
 AnvArr *anvil_arr_reversed(const AnvArr *a) {
     AnvArr *b = arr_copy(a);
     int64_t size = a->ti->elem_size;
@@ -2334,13 +2345,131 @@ static void merge_sort(char *data, char *tmp, int64_t n, int64_t kind) {
     memcpy(data, tmp, (size_t)(n * 8));
 }
 
-AnvArr *anvil_arr_sorted(const AnvArr *a, int64_t kind, const AnvStr *message) {
+#define SIGN_BIT 0x8000000000000000ull
+
+/* Sorts n unsigned keys: least significant byte first, a pass a byte, skipping a byte every key
+ * has alike; b is room for n. Stable, though equal keys are equal numbers here. */
+static void sort_keys(uint64_t *a, uint64_t *b, int64_t n) {
+    /* On the heap: parallel_map's workers sort at once. */
+    int64_t (*counts)[256] = xmalloc(sizeof(int64_t) * 8 * 256);
+    memset(counts, 0, sizeof(int64_t) * 8 * 256);
+    for (int64_t i = 0; i < n; i++) {
+        uint64_t k = a[i];
+        counts[0][k & 255]++;
+        counts[1][(k >> 8) & 255]++;
+        counts[2][(k >> 16) & 255]++;
+        counts[3][(k >> 24) & 255]++;
+        counts[4][(k >> 32) & 255]++;
+        counts[5][(k >> 40) & 255]++;
+        counts[6][(k >> 48) & 255]++;
+        counts[7][k >> 56]++;
+    }
+    uint64_t *src = a, *dst = b;
+    for (int d = 0; d < 8; d++) {
+        int shift = 8 * d;
+        int64_t *c = counts[d];
+        if (c[(src[0] >> shift) & 255] == n) continue;
+        int64_t at = 0;
+        for (int v = 0; v < 256; v++) {
+            int64_t k = c[v];
+            c[v] = at;
+            at += k;
+        }
+        for (int64_t i = 0; i < n; i++) {
+            uint64_t k = src[i];
+            dst[c[(k >> shift) & 255]++] = k;
+        }
+        uint64_t *t = src;
+        src = dst;
+        dst = t;
+    }
+    if (src != a) memcpy(a, src, (size_t)n * 8);
+    free(counts);
+}
+
+/* Numbers sorted by their bits, stable as merge_sort is: each is made a key that orders as the
+ * number does, the keys sorted, and the numbers made back. i64: the sign bit flipped. f64:
+ * negatives' bits all flipped, others' sign bit; -0.0 and 0.0, which are equal and must keep their
+ * order, share 0.0's key, so the signs of the zeros are kept in order and put back over them. */
+static void radix_sort(char *data, char *tmp, int64_t n, int64_t kind) {
+    uint64_t *v = (uint64_t *)data;
+    if (kind == SORT_I64) {
+        for (int64_t i = 0; i < n; i++) v[i] ^= SIGN_BIT;
+        sort_keys(v, (uint64_t *)tmp, n);
+        for (int64_t i = 0; i < n; i++) v[i] ^= SIGN_BIT;
+        return;
+    }
+    int64_t zeros = 0;
+    for (int64_t i = 0; i < n; i++) zeros += (v[i] & ~SIGN_BIT) == 0;
+    unsigned char *signs = xmalloc((size_t)zeros + 1);
+    for (int64_t i = 0, z = 0; i < n; i++) {
+        uint64_t x = v[i];
+        if ((x & ~SIGN_BIT) == 0) {
+            signs[z++] = (unsigned char)(x >> 63);
+            x = 0;
+        }
+        v[i] = (x >> 63) ? ~x : x ^ SIGN_BIT;
+    }
+    sort_keys(v, (uint64_t *)tmp, n);
+    int64_t first = -1;
+    for (int64_t i = 0; i < n; i++) {
+        uint64_t k = v[i];
+        v[i] = (k >> 63) ? k ^ SIGN_BIT : ~k;
+        if (first < 0 && v[i] == 0) first = i;
+    }
+    for (int64_t z = 0; z < zeros; z++) v[first + z] = (uint64_t)signs[z] << 63;
+    free(signs);
+}
+
+/* `sorted` on numbers and text; takes the array's reference (see `taken`). */
+AnvArr *anvil_arr_sorted(AnvArr *a, int64_t kind, const AnvStr *message) {
     if (kind == SORT_F64)
         for (int64_t i = 0; i < a->len; i++)
             if (isnan(*(const double *)(a->data + i * 8))) anvil_panic(message);
-    AnvArr *b = arr_copy(a);
+    AnvArr *b = taken(a);
     char *tmp = xmalloc((size_t)(b->len * 8 + 8));
-    merge_sort(b->data, tmp, b->len, kind);
+    /* Numbers by their bits, which beats comparing from about a thousand on; text by comparison. */
+    if (kind != SORT_STR && b->len >= 1024) radix_sort(b->data, tmp, b->len, kind);
+    else merge_sort(b->data, tmp, b->len, kind);
+    free(tmp);
+    return b;
+}
+
+/* Whether the element at a comes before the one at b: generated for each element type. */
+typedef uint8_t (*AnvLess)(const char *a, const char *b);
+
+/* Stable merge sort of n elements of `size` bytes by `less`: runs of 8 by insertion first. */
+static void merge_sort_by(char *data, char *tmp, int64_t n, int64_t size, AnvLess less) {
+    if (n <= 8) {
+        for (int64_t i = 1; i < n; i++) {
+            memcpy(tmp, data + i * size, (size_t)size);
+            int64_t j = i;
+            for (; j > 0 && less(tmp, data + (j - 1) * size); j--) memcpy(data + j * size, data + (j - 1) * size, (size_t)size);
+            memcpy(data + j * size, tmp, (size_t)size);
+        }
+        return;
+    }
+    int64_t half = n / 2;
+    merge_sort_by(data, tmp, half, size, less);
+    merge_sort_by(data + half * size, tmp, n - half, size, less);
+    /* Already in order across the halves: nothing to merge. */
+    if (!less(data + half * size, data + (half - 1) * size)) return;
+    int64_t i = 0, j = half, k = 0;
+    while (i < half && j < n) {
+        if (less(data + j * size, data + i * size)) memcpy(tmp + size * k++, data + size * j++, (size_t)size);
+        else memcpy(tmp + size * k++, data + size * i++, (size_t)size);
+    }
+    while (i < half) memcpy(tmp + size * k++, data + size * i++, (size_t)size);
+    memcpy(data, tmp, (size_t)(k * size));
+}
+
+/* `sorted` on tuples and arrays: in the order `less` gives, equal elements as they were; takes the
+ * array's reference (see `taken`). */
+AnvArr *anvil_arr_sorted_by(AnvArr *a, AnvLess less) {
+    AnvArr *b = taken(a);
+    int64_t size = b->ti->elem_size;
+    char *tmp = xmalloc((size_t)((b->len + 1) * size));
+    merge_sort_by(b->data, tmp, b->len, size, less);
     free(tmp);
     return b;
 }
@@ -2376,6 +2505,9 @@ static void freeze(AnvObj *o, Frozen *fz) {
     freeze_one(o, fz);
     for (int64_t at = from; at < fz->len; at++) {
         AnvObj *x = fz->items[at];
+        /* In key order now, while one thread has it: a worker reading its keys would settle it,
+         * and two settling one map at once free its elements under each other. */
+        if (KIND_OF(x) == KIND_MAP) anvil_map_settle((AnvArr *)x);
         if (KIND_OF(x) == KIND_ARR || KIND_OF(x) == KIND_MAP) {
             const AnvArr *a = (const AnvArr *)x;
             for (int64_t i = 0; a->ti->nptrs && i < a->len; i++) {

@@ -5718,7 +5718,10 @@ impl<'a> Checker<'a> {
             ("join", Ty::Array(e)) if *e == Ty::Str => (Builtin::ArrJoin, Ty::Str),
             ("fixed", Ty::F64(_)) => (Builtin::FloatFixed { message: fixed_message(&site) }, Ty::Str),
             ("reversed", t @ Ty::Array(_)) => (Builtin::ArrReversed, t),
-            ("sorted", Ty::Array(e)) if matches!(*e, Ty::I64 | Ty::F64(_) | Ty::Str | Ty::Bytes) => {
+            ("sorted", Ty::Array(e))
+                if matches!(*e, Ty::I64 | Ty::F64(_) | Ty::Str | Ty::Bytes)
+                    || (self.satisfies(&e, Constraint::Ordered) && !self.holds_float(&e)) =>
+            {
                 (Builtin::ArrSorted { message: sorted_message(&site) }, Ty::Array(e))
             }
             ("xor" | "unsigned_shr", Ty::I64) => {
@@ -5772,8 +5775,8 @@ impl<'a> Checker<'a> {
                 let t = self.show(&x.ty);
                 let have = match x.ty {
                     Ty::Array(_) => {
-                        "arrays have len, push, pop, reversed and parallel_map; sorted on [i64], [f64], [str] and [bytes]; \
-                         join on [str]; word_bytes on [i64]"
+                        "arrays have len, push, pop, reversed and parallel_map; sorted on arrays of numbers, text and \
+                         bytes, and of tuples and arrays of them with no f64 inside; join on [str]; word_bytes on [i64]"
                     }
                     Ty::F64(_) => "f64 has fixed",
                     Ty::Str => {

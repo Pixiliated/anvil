@@ -171,16 +171,20 @@ fn block<'e>(b: &'e [Stmt], found: &mut Found<'e>) {
 
 /// A range for each `i64` local of `f` that holds whatever any assignment to it gives it. Starting from
 /// "anything" and applying the assignments only ever narrows, and each step is still true of every
-/// run, so stopping after a few is safe: more would only say more.
-pub(crate) fn of_locals(types: &[Ty], f: &Func) -> HashMap<LocalId, Range> {
+/// run, so stopping after a few is safe: more would only say more. `seeds` are what the caller
+/// knows of parameters the body never assigns (a small-argument version's bound): those hold.
+pub(crate) fn of_locals(types: &[Ty], f: &Func, seeds: &HashMap<LocalId, Range>) -> HashMap<LocalId, Range> {
     let mut found = Found::default();
     found.opaque.extend(f.params.iter().copied());
     found.opaque.extend(f.result_local);
     block(&f.body, &mut found);
+    let assigned: HashSet<LocalId> = found.defs.iter().map(|(l, _)| *l).collect();
+    let seeds: HashMap<LocalId, Range> =
+        seeds.iter().filter(|(l, _)| f.params.contains(l) && !assigned.contains(l)).map(|(l, r)| (*l, *r)).collect();
     let tracked = |l: LocalId| types[l] == Ty::I64 && !found.opaque.contains(&l);
-    let mut ranges: HashMap<LocalId, Range> = HashMap::new();
+    let mut ranges: HashMap<LocalId, Range> = seeds.clone();
     for _ in 0..3 {
-        let mut next: HashMap<LocalId, Range> = HashMap::new();
+        let mut next: HashMap<LocalId, Range> = seeds.clone();
         let look = |l: LocalId| ranges.get(&l).copied().unwrap_or(ANY);
         for (l, def) in &found.defs {
             if !tracked(*l) {
@@ -198,4 +202,102 @@ pub(crate) fn of_locals(types: &[Ty], f: &Func) -> HashMap<LocalId, Range> {
         ranges = next;
     }
     ranges
+}
+
+/// Every expression of `b` at the top of a statement, in order.
+fn roots<'e>(b: &'e [Stmt], out: &mut Vec<&'e Expr>) {
+    for s in b {
+        match s {
+            Stmt::Let(_, e) | Stmt::Expr(e) | Stmt::Return(Some(e)) => out.push(e),
+            Stmt::Assign(_, path, e, _) => {
+                for step in path {
+                    if let Step::Index { index, .. } = step {
+                        out.push(index);
+                    }
+                }
+                out.push(e);
+            }
+            Stmt::If(c, t, f) => {
+                out.push(c);
+                roots(t, out);
+                roots(f, out);
+            }
+            Stmt::While(c, body) => {
+                out.push(c);
+                roots(body, out);
+            }
+            Stmt::For(_, start, end, body) => {
+                out.extend([start, end]);
+                roots(body, out);
+            }
+            Stmt::ForEach { iter, body, .. } => {
+                out.push(iter);
+                roots(body, out);
+            }
+            Stmt::Match { scrutinee, arms, .. } => {
+                out.push(scrutinee);
+                for arm in arms {
+                    roots(&arm.body, out);
+                }
+            }
+            Stmt::Drop(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::Reached(_) | Stmt::Line(_) => {}
+        }
+    }
+}
+
+/// How many of the `+`, `-` and `*` of `i64`s in `e` fit by what `local` says, and how many
+/// expressions there are.
+fn fitting(e: &Expr, local: &dyn Fn(LocalId) -> Range, count: &mut (usize, usize)) {
+    count.1 += 1;
+    if let ExprKind::IArith { op: op @ (IOp::Add | IOp::Sub | IOp::Mul), l, r, .. } = &e.kind {
+        if fits(arith(*op, eval(l, local), eval(r, local))) {
+            count.0 += 1;
+        }
+    }
+    for c in children(e) {
+        fitting(c, local, count);
+    }
+}
+
+/// The bounds tried for a small-argument version, widest first.
+const SMALL_BOUNDS: [i128; 3] = [1 << 31, 1 << 24, 1 << 16];
+
+/// Functions larger than this many expressions get no small-argument version: the code would
+/// double for what is rarely a helper called in a loop.
+const SMALL_LARGEST: usize = 400;
+
+/// For a release build: the bound B such that, when every `i64` parameter of `f` is within -B..=B,
+/// more of its arithmetic surely fits than otherwise, and by the most (the widest B on a tie);
+/// none when no bound proves anything more. A version of `f` assuming it then runs those calls
+/// with no overflow check where none could fail, as `1 / (i + j) * (i + j + 1)` from a loop
+/// over an array's indices.
+pub(crate) fn small_bound(types: &[Ty], f: &Func) -> Option<i128> {
+    let params: Vec<LocalId> = f.params.iter().copied().filter(|p| types[*p] == Ty::I64).collect();
+    if params.is_empty() {
+        return None;
+    }
+    let mut exprs = Vec::new();
+    roots(&f.body, &mut exprs);
+    let count = |seeds: &HashMap<LocalId, Range>| {
+        let ranges = of_locals(types, f, seeds);
+        let look = |l: LocalId| ranges.get(&l).copied().unwrap_or(ANY);
+        let mut n = (0, 0);
+        for e in &exprs {
+            fitting(e, &look, &mut n);
+        }
+        n
+    };
+    let (plain, size) = count(&HashMap::new());
+    if size > SMALL_LARGEST {
+        return None;
+    }
+    let mut best: Option<(usize, i128)> = None;
+    for bound in SMALL_BOUNDS {
+        let seeds = params.iter().map(|p| (*p, (-bound, bound))).collect();
+        let gain = count(&seeds).0 - plain;
+        if gain > 0 && best.is_none_or(|(g, _)| gain > g) {
+            best = Some((gain, bound));
+        }
+    }
+    best.map(|(_, b)| b)
 }

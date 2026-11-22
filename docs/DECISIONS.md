@@ -877,6 +877,23 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M79 (v0.80)
+
+- **Speed is measured against the other languages, not guessed.** `anvil bench` builds each
+  version as it ships and times them in turn on one core, as `compare` does; the approved ratios
+  are this machine's, so a run elsewhere may need approving again before it can fail.
+- **Every version must print the same.** A benchmark whose versions disagree measures nothing, so
+  output is compared first, line ends normalized because C++, Python and Java write `\r\n` on
+  Windows; programs draw their data from one shared LCG so no input files are needed.
+- **Map table tags were tried and taken out.** Keeping a key's first bytes (or an `i64` key itself)
+  in each 16-byte table slot did not speed word counts and slowed a map of a million numbers by
+  about 8%: the bigger table cost what the saved reads won.
+- **Small-argument versions are chosen by range analysis.** The bound is the widest of 2^31, 2^24
+  and 2^16 that proves the most arithmetic; the choice is a guard of one unsigned compare per
+  argument, force-inlined, with the whole version kept out of line.
+- **Vector loops only where the result is the same bits.** Two lanes, each the scalar operation,
+  and only when no round reads what another writes; anything else stays scalar.
+
 ## M78 (v0.79)
 
 - **Tuple keys are kept by shape, not encoded.** The runtime map's one-bit key kind became a shape

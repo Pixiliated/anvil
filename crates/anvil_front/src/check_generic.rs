@@ -583,6 +583,17 @@ impl<'a> Checker<'a> {
     // ---- constraints ----
 
     /// Whether `t` meets `c`; a type parameter meets what it declares.
+    /// Whether a value of `t` may hold an f64 (`sorted` takes no NaN, and tuples and arrays of
+    /// floats it does not search for one); a type parameter may be one.
+    pub(super) fn holds_float(&self, t: &Ty) -> bool {
+        match t {
+            Ty::F64(_) | Ty::Param(_) => true,
+            Ty::Array(e) => self.holds_float(e),
+            Ty::Struct(id) => self.tuple_args.get(id).is_some_and(|parts| parts.iter().any(|p| self.holds_float(p))),
+            _ => false,
+        }
+    }
+
     pub(super) fn satisfies(&self, t: &Ty, c: Constraint) -> bool {
         match (t, c) {
             (Ty::Param(n), c) => self.param_constraints.get(n).is_some_and(|p| p.constraints.contains(&c)),

@@ -3,6 +3,24 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.80.0
+- `anvil bench` and `anvil bench approve`: each `[[bench]]` program in anvil.toml, built for
+  release, timed against its versions in Rust, C++, Python and Java beside it, which must print
+  the same; the ratios approved in golden/FILE.bench, and a later run that loses ground fails.
+  Also an MCP tool each.
+- `bench/`: nine programs in all five languages (n-body, spectral norm, pancake flips, Mandelbrot,
+  a sieve, sorting, word counts, a map of numbers, matrix multiplication). Anvil went from 1.52x
+  Rust's time to 1.06x, 1.20x C++'s to 0.84x, 0.59x Java's to 0.43x and 0.04x Python's to 0.03x.
+- `[bool]` holds a byte an element natively (it held eight).
+- `sorted()` takes arrays of tuples and of arrays (with no `f64` inside), ordered as `<` orders
+  them; natively a merge sort with a generated comparison.
+- `sorted()` on numbers is a radix sort by their bits, in place when the array is not shared.
+- Release builds: a small `i64` function gets a version for small arguments with its overflow
+  checks proved away, chosen per call and inlined; float loops of element-wise arithmetic run
+  two elements at a time.
+- Fixed: `parallel_map` workers reading the keys of a shared map that was not in key order could
+  sort it at once and corrupt the heap (seen as a crash in about 1 run in 30).
+
 ## 0.79.0
 - Tuples are map keys and set members, ordered part by part: `Map[(i64, str), i64]`. A part that
   is no key is named in E0408.

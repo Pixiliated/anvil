@@ -1,0 +1,36 @@
+// A map of numbers: N keys below a million (from the shared generator) counted in a map, then N
+// more below two million looked up; how many keys, how many lookups found one, and the counts of
+// the keys below a thousand added up. Hashing numbers, nothing else.
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is how many keys");
+    };
+    var counts: Map[i64, i64] = [:];
+    var x: i64 = 42;
+    for _ in 0..n {
+        x = next(x);
+        let key: i64 = x.unsigned_shr(1) % 1000000;
+        let c: i64 = counts.get_or_set(key: key, value: 0);
+        counts.set(key: key, value: c + 1);
+    }
+    var found: i64 = 0;
+    for _ in 0..n {
+        x = next(x);
+        if counts.has(x.unsigned_shr(1) % 2000000) {
+            found = found + 1;
+        }
+    }
+    var low: i64 = 0;
+    for key in 0..1000 {
+        match counts.get(key) {
+            Some(c) => { low = low + c; }
+            None => {}
+        }
+    }
+    print("{counts.len()} keys, {found} found, {low} below a thousand");
+}

@@ -431,6 +431,18 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M79: Faster than the other languages (v0.80)
+- [x] `anvil bench`: programs timed against their Rust, C++, Python and Java versions, which must
+  print the same, with approved ratios that fail a run losing ground; nine programs in `bench/`
+- [x] Anvil from 1.52x to 1.06x Rust's time, 1.20x to 0.84x C++'s, 0.59x to 0.43x Java's and
+  0.04x to 0.03x Python's (geometric means over the nine): faster than C++, Java and Python
+  overall, and than Rust on n-body
+- [x] `[bool]` a byte an element; `sorted()` by radix and in place; `sorted()` on tuples and arrays
+- [x] Release builds: small-argument versions of integer functions, float loops two at a time
+- [x] Found on the way: `parallel_map` workers could sort a shared map at once and corrupt the heap
+- [ ] Left for next: word counts take 1.29x Rust's time (lookups by slice and appends), sorting
+  1.32x (a radix sort bound by memory, where Rust's sorts in place), the sieve 1.13x
+
 ## M78: What round eighteen asked for (v0.79)
 - [x] Tuples as map keys and set members, ordered part by part, on all three backends (golden
   tuple_keys: 4000 random changes checked against a map keyed by text); `sorted()` of `[bytes]`;

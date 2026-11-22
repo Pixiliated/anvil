@@ -1,0 +1,86 @@
+// `[bool]` natively holds a byte an element: every way an array is made, read, written, copied,
+// compared and cut works on it as on any other, and elements next to each other stay apart.
+import std.list.{filled};
+
+struct Grid {
+    width: i64,
+    cells: [bool],
+}
+
+fn shown(xs: [bool]) -> str {
+    var out: str = "";
+    for x in xs {
+        if x {
+            out = out + "1";
+        } else {
+            out = out + "0";
+        }
+    }
+    return out;
+}
+
+// Flips one cell of a copy: the caller's grid is not changed.
+fn flipped(g: Grid, at: i64) -> Grid {
+    var h: Grid = g;
+    h.cells[at] = !h.cells[at];
+    return h;
+}
+
+fn main() uses io {
+    var xs: [bool] = [true, false, true];
+    xs.push(true);
+    xs.push(false);
+    print("{shown(xs)} {xs.len()}");
+    let last: bool = xs.pop();
+    print("{last} {shown(xs)}");
+    xs[1] = true;
+    xs[0] = false;
+    print(shown(xs));
+    // Neighbours: writing one byte leaves the next alone.
+    var row: [bool] = filled(x: false, n: 17);
+    for i in 0..17 {
+        if i % 3 == 0 {
+            row[i] = true;
+        }
+    }
+    print(shown(row));
+    print("{shown(row[2..9])} {shown(row.reversed())}");
+    let both: [bool] = row[0..4] + [true, true];
+    print(shown(both));
+    print("{row == row} {row[0..4] == [true, false, false, true]} {row[0..4] == [true, false, false, false]}");
+    var cut: [bool] = row;
+    cut.truncate(5);
+    print("{shown(cut)} {shown(row[0..5])}");
+    // In a struct, copied on write.
+    let g: Grid = Grid { width: 4, cells: filled(x: false, n: 8) };
+    let h: Grid = flipped(g: g, at: 5);
+    print("{shown(g.cells)} {shown(h.cells)} {h.width}");
+    // Arrays of them, and from a map's values.
+    var rows: [[bool]] = [[true], [false, true], []];
+    rows[2].push(true);
+    rows[0][0] = false;
+    for r in rows {
+        print("[{shown(r)}]");
+    }
+    var flags: Map[str, bool] = [:];
+    flags.set(key: "b", value: true);
+    flags.set(key: "a", value: false);
+    flags.set(key: "c", value: true);
+    print(shown(flags.values()));
+    // A long one, past what fits inside its array's object.
+    var many: [bool] = [];
+    for i in 0..1000 {
+        many.push(i % 7 == 0 || i % 11 == 0);
+    }
+    var count: i64 = 0;
+    for i in 0..many.len() {
+        if many[i] {
+            count = count + 1;
+        }
+    }
+    print("{count} of {many.len()}");
+    let out: [bool] = [3, 4, 9, 10].parallel_map(fn(n: i64) -> bool {
+        return n % 2 == 0;
+    });
+    print(shown(out));
+}

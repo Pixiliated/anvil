@@ -157,6 +157,17 @@ pub(crate) fn c_compiler() -> Result<(Command, String), String> {
     }
 }
 
+/// The C++ compiler, for programs written in C++ beside Anvil ones (`anvil bench`): MSVC's cl.exe
+/// on Windows, `c++` (or `$CXX`) elsewhere.
+pub fn cxx_compiler() -> Result<(Command, String), String> {
+    if cfg!(windows) {
+        c_compiler()
+    } else {
+        let cxx = std::env::var("CXX").unwrap_or_else(|_| "c++".into());
+        Ok((Command::new(&cxx), cxx))
+    }
+}
+
 /// Writes each C file into `dir` (as c0/name.c, c1/...) and compiles it there to an object;
 /// `#include "x.h"` still finds headers next to the original. Compiling in the file's own
 /// directory keeps every path out of the object, so builds stay byte-identical.

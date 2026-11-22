@@ -1,0 +1,64 @@
+// Loops that set f64 elements from other elements, element by element, run two rounds at a time
+// in a release build: every result must be the bits the plain loop gives, with lengths odd and
+// even, a round left over, arrays set in place, and a running sum (each round reads the one before)
+// left alone.
+import std.list.{filled};
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn frac(x: i64) -> f64 {
+    return to_f64(x.unsigned_shr(11)) / 9007199254740992.0;
+}
+
+fn made(n: i64, seed: i64) -> [f64] {
+    var out: [f64] = [];
+    var x: i64 = seed;
+    for _ in 0..n {
+        x = next(x);
+        out.push(frac(x) - 0.25);
+    }
+    return out;
+}
+
+fn total(xs: [f64]) -> f64 {
+    var t: f64 = 0.0;
+    for v in xs {
+        t = t + v;
+    }
+    return t;
+}
+
+fn main() uses io {
+    for n in [1, 2, 7, 64, 1001] {
+        let a: [f64] = made(n: n, seed: n);
+        let b: [f64] = made(n: n, seed: n + 100);
+        var c: [f64] = filled(x: 0.5, n: n);
+        var d: [f64] = filled(x: 0.0, n: n);
+        let s: f64 = 1.0 / 3.0;
+        for j in 0..n {
+            c[j] = c[j] * s + a[j] * b[j] - -a[j];
+            d[j] = (a[j] - b[j]) / (b[j] + 2.0);
+        }
+        print("{n}: {total(c)} {total(d)} {c[n - 1]} {d[0]}");
+    }
+    // Offsets into one array, as rows of a matrix are.
+    let n: i64 = 9;
+    let m: [f64] = made(n: n * n, seed: 5);
+    var row: [f64] = filled(x: 0.0, n: n * n);
+    for i in 0..n {
+        let k: f64 = m[i];
+        for j in 0..n {
+            row[i * n + j] = row[i * n + j] + k * m[n + j];
+        }
+    }
+    print("{total(row)} {row[40]}");
+    // A running sum reads the round before: it stays a plain loop.
+    var run: [f64] = made(n: 101, seed: 9);
+    let back: i64 = 0 - 1;
+    for j in 1..101 {
+        run[j] = run[back + j] + run[j];
+    }
+    print("{run[100]} {total(run)}");
+}

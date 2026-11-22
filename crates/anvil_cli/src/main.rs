@@ -182,6 +182,15 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
                 b_args.as_deref(),
             )
         }
+        "bench" => anvil_ops::bench(
+            root,
+            pos(0),
+            p.options.contains_key("quick"),
+            count("rounds")?,
+            text("langs"),
+            count("limit")?,
+        ),
+        "bench approve" => anvil_ops::bench_approve(root, pos(0), count("rounds")?, count("limit")?),
         "usage" => anvil_ops::usage(root, pos(0), steps),
         "usage approve" => anvil_ops::usage_approve(root, pos(0), steps),
         "golden check" => anvil_ops::golden_check(root, pos(0), native, p.options.contains_key("release"), steps),

@@ -7,6 +7,10 @@
 //!
 //! [golden]
 //! dir = "golden"                              # optional; this is the default
+//!
+//! [[bench]]                                   # one per benchmark, for `anvil bench`
+//! file = "bench/nbody.anv"                    # a project file; nbody.rs, .cpp, .py, .java beside it
+//! args = ["5000000"]                          # its arguments when timed
 //! ```
 //!
 //! Unknown keys, patterns that match nothing and files listed twice are errors.
@@ -21,6 +25,23 @@ pub const FILE: &str = "anvil.toml";
 struct Toml {
     project: ProjectToml,
     golden: Option<GoldenToml>,
+    bench: Option<Vec<BenchToml>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BenchToml {
+    file: String,
+    args: Vec<String>,
+}
+
+/// A program `anvil bench` times against the same program in other languages.
+#[derive(Clone, Debug)]
+pub struct Bench {
+    /// A project file, relative to the root.
+    pub file: String,
+    /// Its arguments when timed (a quick run takes its golden input's instead).
+    pub args: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +64,8 @@ pub struct Project {
     pub files: Vec<String>,
     /// Relative to the root.
     pub golden_dir: String,
+    /// `[[bench]]` entries, in the order written.
+    pub benches: Vec<Bench>,
 }
 
 impl Project {
@@ -84,7 +107,21 @@ impl Project {
         }
         files.sort();
         let golden_dir = t.golden.map(|g| g.dir).unwrap_or_else(|| "golden".to_string());
-        Ok(Project { root: root.to_path_buf(), name: t.project.name, files, golden_dir })
+        let mut benches: Vec<Bench> = Vec::new();
+        for b in t.bench.unwrap_or_default() {
+            if !files.contains(&b.file) {
+                return Err(format!(
+                    "{}: [[bench]] file `{}` is not a project file; list it in [project] files",
+                    path.display(),
+                    b.file
+                ));
+            }
+            if benches.iter().any(|o| o.file == b.file) {
+                return Err(format!("{}: [[bench]] file `{}` is listed twice", path.display(), b.file));
+            }
+            benches.push(Bench { file: b.file, args: b.args });
+        }
+        Ok(Project { root: root.to_path_buf(), name: t.project.name, files, golden_dir, benches })
     }
 
     pub fn contains(&self, file: &str) -> bool {

@@ -286,6 +286,34 @@ pub struct CompareArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BenchArgs {
+    /// One [[bench]] file, relative to the server's root or absolute (default: every one).
+    pub file: Option<String>,
+    /// Run each under its golden input instead of its [[bench]] arguments: only checks that every
+    /// version prints the same.
+    pub quick: Option<bool>,
+    /// How many times to time each version, at least 3 (default 3); a run of 10 s or more is timed once.
+    pub rounds: Option<u64>,
+    /// The languages to time against, comma-separated: rust, c++, python, java (default all; one
+    /// named here whose tool is not found fails).
+    pub langs: Option<String>,
+    /// Stop a run that takes longer than this many seconds, as an error (default 600).
+    pub limit: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BenchApproveArgs {
+    /// One [[bench]] file, relative to the server's root or absolute (default: every one).
+    pub file: Option<String>,
+    /// How many times to time each version, at least 3 (default 3).
+    pub rounds: Option<u64>,
+    /// Stop a run that takes longer than this many seconds, as an error (default 600).
+    pub limit: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ProfileArgs {
     /// Path of the .anv file, relative to the server's root or absolute.
     pub file: String,
@@ -659,6 +687,25 @@ impl AnvilServer {
             )
         })
         .await
+    }
+
+    #[tool(description = "Time each [[bench]] program's release build against its versions in Rust, C++, \
+        Python and Java beside it (same stem: .rs, .cpp, .py, .java with class Main), built as each ships \
+        and run in turn on one fast core. Every version must print what the Anvil one prints. `ratio` is \
+        Anvil's time over the language's; losing more ground than approved (golden/FILE.bench) is a tool \
+        error, as are a build or run that fails and output that differs.")]
+    async fn bench(&self, Parameters(a): Parameters<BenchArgs>) -> Result<CallToolResult, ErrorData> {
+        self.op(move |root| {
+            anvil_ops::bench(root, a.file.as_deref(), a.quick.unwrap_or(false), a.rounds, a.langs.as_deref(), a.limit)
+        })
+        .await
+    }
+
+    #[tool(description = "Time as `bench` does, then store Anvil's time over each language's as approved \
+        (golden/FILE.bench), so a later `bench` fails when Anvil loses ground. Refused unless every \
+        version builds, runs and prints the same.")]
+    async fn bench_approve(&self, Parameters(a): Parameters<BenchApproveArgs>) -> Result<CallToolResult, ErrorData> {
+        self.op(move |root| anvil_ops::bench_approve(root, a.file.as_deref(), a.rounds, a.limit)).await
     }
 
     #[tool(description = "What each run of a file takes (main under its golden's input, and each test): \

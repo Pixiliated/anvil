@@ -1,0 +1,79 @@
+// Pancake flips: for every permutation of 0..N in lexicographic order, flip the first k + 1
+// entries while the first is k, not 0; the most flips any permutation takes, and a checksum adding
+// the flips of even-numbered permutations and taking away those of odd ones. Small arrays copied,
+// reversed and compared, nothing else.
+
+// The next permutation in lexicographic order, in place; false after the last.
+fn advance(p: [i64]) -> ([i64], bool) {
+    var q: [i64] = p;
+    let n: i64 = q.len();
+    var i: i64 = n - 2;
+    while i >= 0 && q[i] >= q[i + 1] {
+        i = i - 1;
+    }
+    if i < 0 {
+        return (q, false);
+    }
+    var j: i64 = n - 1;
+    while q[j] <= q[i] {
+        j = j - 1;
+    }
+    let t: i64 = q[i];
+    q[i] = q[j];
+    q[j] = t;
+    var lo: i64 = i + 1;
+    var hi: i64 = n - 1;
+    while lo < hi {
+        let s: i64 = q[lo];
+        q[lo] = q[hi];
+        q[hi] = s;
+        lo = lo + 1;
+        hi = hi - 1;
+    }
+    return (q, true);
+}
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is the number of pancakes");
+    };
+    var perm: [i64] = [];
+    for i in 0..n {
+        perm.push(i);
+    }
+    var flips_most: i64 = 0;
+    var checksum: i64 = 0;
+    var k: i64 = 0;
+    var more: bool = true;
+    var p: [i64] = perm;
+    while more {
+        for i in 0..n {
+            p[i] = perm[i];
+        }
+        var flips: i64 = 0;
+        while p[0] != 0 {
+            var lo: i64 = 0;
+            var hi: i64 = p[0];
+            while lo < hi {
+                let s: i64 = p[lo];
+                p[lo] = p[hi];
+                p[hi] = s;
+                lo = lo + 1;
+                hi = hi - 1;
+            }
+            flips = flips + 1;
+        }
+        if flips > flips_most {
+            flips_most = flips;
+        }
+        if k % 2 == 0 {
+            checksum = checksum + flips;
+        } else {
+            checksum = checksum - flips;
+        }
+        k = k + 1;
+        (perm, more) = advance(perm);
+    }
+    print(checksum);
+    print("Pfannkuchen({n}) = {flips_most}");
+}

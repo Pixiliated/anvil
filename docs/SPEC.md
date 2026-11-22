@@ -573,7 +573,10 @@ let all: [i64] = xs + mid;   // xs's elements, then mid's
   location. A slice is not a place: it cannot be assigned.
 - `xs.reversed()` is a reversed copy. `xs.sorted()`, on `[i64]`, `[f64]`, `[str]` and `[bytes]`,
   is a sorted copy, ascending (str and bytes bytewise) and stable, so equal values keep their order (`0.0` and
-  `-0.0` too); a NaN panics. To sort by anything else, write the sort with a function value.
+  `-0.0` too); a NaN panics. On arrays of tuples and arrays of these (with no `f64` inside, which
+  has a NaN no order places) it sorts as `<` orders them, part by part, a prefix first: a table of
+  `(-count, word)` sorts by count, then word. To sort by anything else, write the sort with a
+  function value.
 
 ### Parallel work
 
@@ -1199,6 +1202,19 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   the key's text), where an open-addressing table of your own over the input's bytes (a hash and
   the name's start and length per slot) needs two: 2 million lookups of 100000 names took 1.47x
   Rust's time.
+- A release build does some of this for you. A `[bool]` holds a byte an element, as a byte array
+  does (a sieve of 30 million flags ran 2.8x as fast). `sorted()` on `[i64]` and `[f64]` sorts by
+  the numbers' bits, eight passes of a byte, and in place when nothing else holds the array (5
+  million numbers 6x as fast as comparing). A small function of `i64`s gets a second version for
+  arguments within a bound it picks, where its arithmetic cannot overflow and so is not checked;
+  each call takes that one when its arguments are in bounds, and the choice is inlined into the
+  caller (a spectral norm's `1 / ((i + j) * (i + j + 1) / 2 + i + 1)`: 2.5x as fast). A loop whose
+  rounds set `[f64]` elements at `[base + i]` from elements at such places, with `+ - * /` and
+  values the loop does not change, runs two rounds at once, each lane the same IEEE operation (a
+  matrix multiplication 1.4x as fast, as fast as Rust's).
+- `anvil bench` times programs against their Rust, C++, Python and Java versions (see Tooling): the
+  Anvil repository's nine run in 1.06x Rust's time over all, 0.84x C++'s, 0.43x Java's and 0.03x
+  Python's (geometric means, on one fast core of one Windows machine).
 - Measure with `anvil compare A.anv B.anv --release`, which charges CPU time on one core; a wall clock on a
   busy machine moves several times over. `anvil hot FILE --release` says where the time goes. Do not
   time a run by sending its output through a shell: PowerShell's `>` re-encodes what it writes, and
@@ -1308,6 +1324,10 @@ files = ["src/*.anv", "tools/report.anv"]   # `*` matches within one directory
 
 [golden]
 dir = "golden"                              # optional; this is the default
+
+[[bench]]                                   # for `anvil bench`; one per program timed
+file = "bench/nbody.anv"                    # a project file; its versions in other languages beside it
+args = ["1000000"]                          # its arguments when timed
 ```
 
 Unknown keys, patterns that match nothing and files listed twice are errors. A file named
@@ -1334,6 +1354,9 @@ anvil hot FILE [--release] [-- ARGS]        run a program natively and sample wh
                                             goes, by function and by what the runtime does
 anvil compare A B [-- ARGS [-- ARGS_B]]     which of two programs runs faster, and whether
                                             that is more than the runs move on their own
+anvil bench [FILE] [--quick] [--langs LIST] each [[bench]] program against its versions in
+                                            Rust, C++, Python and Java; losing ground fails
+anvil bench approve [FILE]                  approve each one's time over the other languages'
 anvil verify [--native] [--approve-usage]   check, test and golden-check every file;
                                             store the findings in the record
 anvil review [--native]                     verify, then write out/review.md for sign-off
@@ -1483,6 +1506,27 @@ After a second `--`, B runs with the arguments that follow instead, to time one 
 modes (`anvil compare life.anv life.anv --release -- grid.txt 300 -- grid.txt 300 --wrap`); its
 output is then its own, and only the exit codes must agree. A file named as an executable that
 cannot run says it was taken for one because it does not end in `.anv`.
+
+`anvil bench` times each `[[bench]]` program's release build against the same program written in
+Rust, C++, Python and Java, which sit beside it with its stem: `nbody.rs`, `nbody.cpp`, `nbody.py`,
+and `nbody.java`, whose program is `class Main`. A language with no file beside a program is listed
+as having none. Each is built as it ships: Rust with `rustc -C opt-level=3 -C codegen-units=1` (or
+`$RUSTC`), C++ with MSVC's `cl /O2` or `c++ -O2` (or `$CXX`), Python as `python` or `python3` (or
+`$PYTHON`), Java with `javac` and run by `java` from `$JAVA_HOME/bin` or the path, on one processor.
+Each version runs once under the program's arguments and must exit 0 and print what the Anvil
+version prints (line ends compared as `\n`, since C++, Python and Java write `\r\n` on Windows);
+then all are timed in turn as `compare` times, `--rounds` times (3 unless asked); a run of 10 s or
+more is timed once, its checking run counting. For each language it gives the Anvil version's time
+over that language's (`ratio`: below 1 is faster) and whether Anvil is clearly faster, slower or
+neither by `compare`'s rule, then the geometric mean of the ratios over every program and the
+count of each. `--quick` runs each under its golden input instead, only to check that every
+version prints the same; `--langs rust,python` times against those alone, and a language named
+there whose tool is not found fails, where otherwise it is said and skipped. `anvil bench approve`
+times the same way and stores the ratios in `golden/FILE.bench`; after that, a ratio more than
+these runs move on their own (and at least 10%) above its approved one fails `bench`, as lost
+ground, and one as far below says it gained, to approve. The Anvil repository's `bench/` holds
+nine such programs: n-body, spectral norm, pancake flips, Mandelbrot, a sieve, sorting, word counts,
+a map of numbers and matrix multiplication.
 
 `anvil measure` builds a program (or every project file with a main) and runs it natively under
 its golden's input, or under the `--input` and `-- ARGS` it is given, with one `parallel_map`

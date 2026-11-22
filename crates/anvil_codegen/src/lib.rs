@@ -19,7 +19,7 @@
 //!   region, its reference count in `counts` and everything else in `trusted`'s, so writing
 //!   elements or counts does not make the optimizer read an array's length and storage again.
 //! - Array elements are stored as 8-byte slots, one per scalar, so an element of type T is
-//!   `8 * flat_len(T)` bytes.
+//!   `8 * flat_len(T)` bytes, except that a `bool` element is one byte (`elem_bytes`).
 
 mod c;
 pub mod ffi;
@@ -254,6 +254,7 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_str_ends", &[I, I], &[I]),
     ("anvil_str_split", &[I, I, I, I], &[I]),
     ("anvil_str_eq", &[I, I], &[I]),
+    ("anvil_arr_sorted_by", &[I, I], &[I]),
     ("anvil_map_find_i64", &[I, I], &[I]),
     ("anvil_map_find_str", &[I, I], &[I]),
     ("anvil_map_find_key", &[I, I], &[I]),
@@ -300,6 +301,9 @@ struct Backend {
     /// `<`, `<=`, `>` and `>=` helpers for arrays, by operator and type; those not yet generated.
     ord_helpers: HashMap<String, ClFuncId>,
     pending_ord: Vec<(ClFuncId, CmpOp, Ty)>,
+    /// For `sorted` on tuples and arrays: whether one element, at an address, comes before another.
+    less_helpers: HashMap<String, ClFuncId>,
+    pending_less: Vec<(ClFuncId, Ty)>,
     /// A declared function's value code: a thunk taking (closure, args) that calls it; those
     /// declared but not yet generated. Static function objects by their code.
     thunks: HashMap<FuncId, ClFuncId>,
@@ -312,6 +316,11 @@ struct Backend {
     c: Option<c::CProgram>,
     /// For each function, which parameters it is handed borrowed (see `borrowed_params`).
     borrowed: Vec<Vec<bool>>,
+    /// In a release build, the two versions of each function that has a small-argument one: that
+    /// version, the whole function as written, and the bound (see `range::small_bound`). The
+    /// function itself only picks one, by whether every `i64` argument is within the bound, so
+    /// the C compiler can inline the choice into a caller's loop.
+    small: HashMap<usize, (ClFuncId, ClFuncId, i128)>,
     /// With the program's lines: `anvil_hot_line`, which each statement sets to its line's index.
     hot_line: Option<DataId>,
 }
@@ -357,6 +366,8 @@ fn compile(
         pending_eq: Vec::new(),
         ord_helpers: HashMap::new(),
         pending_ord: Vec::new(),
+        less_helpers: HashMap::new(),
+        pending_less: Vec::new(),
         thunks: HashMap::new(),
         pending_thunks: Vec::new(),
         fn_objects: HashMap::new(),
@@ -364,6 +375,7 @@ fn compile(
         pending_workers: Vec::new(),
         c: release.then(c::CProgram::default),
         borrowed: borrowed_params(program),
+        small: HashMap::new(),
         hot_line: None,
     };
     if lines {
@@ -394,6 +406,26 @@ fn compile(
         };
         be.funcs.push(id);
     }
+    if release {
+        for (i, f) in program.funcs.iter().enumerate() {
+            if f.external.is_some() || f.captures.is_some() {
+                continue;
+            }
+            let types: Vec<Ty> = f.locals.iter().map(|l| l.ty.clone()).collect();
+            if let Some(bound) = range::small_bound(&types, f) {
+                let sig = be.func_signature(program, f);
+                let name = format!("anv{i}_{}_small", symbol_part(&f.name));
+                let small = be.module.declare_function(&name, Linkage::Local, &sig).map_err(|e| e.to_string())?;
+                let name = format!("anv{i}_{}_whole", symbol_part(&f.name));
+                let whole = be.module.declare_function(&name, Linkage::Local, &sig).map_err(|e| e.to_string())?;
+                be.small.insert(i, (small, whole, bound));
+                if let Some(c) = &mut be.c {
+                    c.inline.insert(be.funcs[i].as_u32());
+                    c.never_inline.insert(whole.as_u32());
+                }
+            }
+        }
+    }
 
     let mut fbc = FunctionBuilderContext::new();
     // Every function's code first, so that calls can be replaced by the code of what they call.
@@ -408,6 +440,23 @@ fn compile(
         }
         bodies.insert(be.funcs[i].as_u32(), ctx.func);
     }
+    let mut versions: Vec<(usize, ClFuncId, Option<i128>)> =
+        be.small.iter().flat_map(|(i, (small, whole, b))| [(*i, *small, Some(*b)), (*i, *whole, None)]).collect();
+    versions.sort_by_key(|v| (v.0, v.1.as_u32()));
+    for (i, id, bound) in versions {
+        let f = &program.funcs[i];
+        let mut ctx = Context::new();
+        ctx.func.signature = be.func_signature(program, f);
+        ctx.func.name = UserFuncName::user(0, id.as_u32());
+        {
+            let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+            let mut g = Gen::new(&mut be, program, b, &f.locals);
+            g.assume_small = bound;
+            g.version = true;
+            g.function(f);
+        }
+        bodies.insert(id.as_u32(), ctx.func);
+    }
     share_names(&mut bodies);
     let (mut seen, mut order) = (HashSet::new(), Vec::new());
     for (i, _) in program.funcs.iter().enumerate().filter(|(_, f)| f.external.is_none()) {
@@ -420,6 +469,12 @@ fn compile(
         .enumerate()
         .filter(|(_, f)| f.external.is_none())
         .map(|(i, f)| (be.funcs[i].as_u32(), f.name.as_str()))
+        .chain(
+            be.small
+                .iter()
+                .flat_map(|(i, (a, b, _))| [(a.as_u32(), &program.funcs[*i]), (b.as_u32(), &program.funcs[*i])])
+                .map(|(id, f)| (id, f.name.as_str())),
+        )
         .collect();
     for id in order {
         let mut ctx = Context::new();
@@ -489,6 +544,16 @@ fn compile(
             }
             be.define(id, &mut ctx)
                 .map_err(|e| format!("codegen of {op:?} for {} failed: {e:?}", show(program, &ty)))?;
+        } else if let Some((id, ty)) = be.pending_less.pop() {
+            let mut ctx = Context::new();
+            ctx.func.signature = be.eq_signature();
+            ctx.func.name = UserFuncName::user(2, id.as_u32());
+            {
+                let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+                Gen::new(&mut be, program, b, &[]).less_function(&ty);
+            }
+            be.define(id, &mut ctx)
+                .map_err(|e| format!("codegen of sorted for {} failed: {e:?}", show(program, &ty)))?;
         } else {
             break;
         }
@@ -678,6 +743,17 @@ fn flat_len(program: &Program, ty: &Ty) -> usize {
     layout(program, ty).len()
 }
 
+/// The bytes one element of type `ty` takes in an array: a `bool` one byte, as it is loaded and
+/// stored, so `[bool]` is as dense as bytes; anything else 8 per scalar slot. (A map's pairs and a
+/// struct's fields keep 8-byte slots.)
+fn elem_bytes(program: &Program, ty: &Ty) -> i64 {
+    if *ty == Ty::Bool {
+        1
+    } else {
+        flat_len(program, ty) as i64 * SLOT
+    }
+}
+
 /// Scalar range of field `idx` inside a flattened struct.
 fn field_range(program: &Program, sid: StructId, idx: usize) -> (usize, usize) {
     let fields = &program.structs[sid].fields;
@@ -691,6 +767,50 @@ fn variant_field_range(program: &Program, eid: EnumId, variant: usize, field: us
     let fields = &program.enums[eid].variants[variant].fields;
     let within: usize = fields[..field].iter().map(|(_, t)| flat_len(program, t)).sum();
     (1 + start + within, flat_len(program, &fields[field].1))
+}
+
+/// `l` itself, or `base + l` or `l + base` with `base` the same in every round (see `settled`).
+fn lane_index(e: &Expr, l: LocalId) -> bool {
+    let is_l = |x: &Expr| matches!(x.kind, ExprKind::Local(y) if y == l);
+    match &e.kind {
+        ExprKind::Local(x) => *x == l,
+        ExprKind::IArith { op: IOp::Add, l: a, r: b, .. } => (is_l(a) && settled(b, l)) || (is_l(b) && settled(a, l)),
+        _ => false,
+    }
+}
+
+/// Whether two expressions of the kinds `settled` and `lane_index` take are written alike, so
+/// give the same value in a round: what they would say on a panic does not count.
+fn same_value(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
+        (ExprKind::Float(x), ExprKind::Float(y)) => x.to_bits() == y.to_bits(),
+        (ExprKind::Local(x), ExprKind::Local(y)) => x == y,
+        (ExprKind::IArith { op: p, l: a1, r: a2, .. }, ExprKind::IArith { op: q, l: b1, r: b2, .. }) => {
+            p == q && same_value(a1, b1) && same_value(a2, b2)
+        }
+        (ExprKind::FArith(p, a1, a2), ExprKind::FArith(q, b1, b2)) => {
+            p == q && same_value(a1, b1) && same_value(a2, b2)
+        }
+        (ExprKind::FNeg(x), ExprKind::FNeg(y)) => same_value(x, y),
+        (ExprKind::Field(x, i), ExprKind::Field(y, j)) => i == j && same_value(x, y),
+        _ => false,
+    }
+}
+
+/// Whether `e` reads nothing but locals other than `l` and literals, with arithmetic: in a loop
+/// over `l` that only sets array elements, the same in every round, and free to work out once a
+/// pair of rounds.
+fn settled(e: &Expr, l: LocalId) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) => true,
+        ExprKind::Local(x) => *x != l,
+        ExprKind::IArith { op: IOp::Add | IOp::Sub | IOp::Mul, l: a, r: b, .. } | ExprKind::FArith(_, a, b) => {
+            settled(a, l) && settled(b, l)
+        }
+        ExprKind::FNeg(a) | ExprKind::Field(a, _) => settled(a, l),
+        _ => false,
+    }
 }
 
 /// A name as part of a symbol: letters, digits and `_` (literals are named `main/fn#2`).
@@ -821,24 +941,25 @@ impl Backend {
 
     /// Keys use the type itself, not its name: two modules may each declare a `Shape`.
     fn type_info(&mut self, program: &Program, elem: &Ty) -> DataId {
-        self.layout_info(format!("{elem:?}"), layout(program, elem))
+        self.layout_info(format!("{elem:?}"), layout(program, elem), elem_bytes(program, elem))
     }
 
     /// The element of a map: its key slot, then the value's.
     fn pair_info(&mut self, program: &Program, k: &Ty, v: &Ty) -> DataId {
         let mut lay = layout(program, k);
         lay.extend(layout(program, v));
-        self.layout_info(format!("({k:?}, {v:?})"), lay)
+        let size = lay.len() as i64 * SLOT;
+        self.layout_info(format!("({k:?}, {v:?})"), lay, size)
     }
 
-    /// Element layout for the runtime: slot size in bytes, then the byte offsets of heap pointers.
-    fn layout_info(&mut self, key: String, lay: Vec<Scalar>) -> DataId {
+    /// Element layout for the runtime: element size in bytes, then the byte offsets of heap pointers.
+    fn layout_info(&mut self, key: String, lay: Vec<Scalar>, size: i64) -> DataId {
         if let Some(id) = self.type_infos.get(&key) {
             return *id;
         }
         let ptrs: Vec<i64> = lay.iter().enumerate().filter(|(_, s)| s.heap).map(|(k, _)| k as i64 * SLOT).collect();
         let mut bytes = Vec::new();
-        bytes.extend((lay.len() as i64 * SLOT).to_le_bytes());
+        bytes.extend(size.to_le_bytes());
         bytes.extend((ptrs.len() as i64).to_le_bytes());
         for p in ptrs {
             bytes.extend(p.to_le_bytes());
@@ -982,6 +1103,10 @@ struct Gen<'a, 'b> {
     /// The parameters of the function being generated that it is handed borrowed: it neither
     /// releases them at its end nor on a `Drop`.
     borrowed_here: Vec<LocalId>,
+    /// Generating a function's small-argument version: every `i64` parameter is within this.
+    assume_small: Option<i128>,
+    /// Generating one of the versions of a function that has them, not the choice between them.
+    version: bool,
 }
 
 /// A value a caller made for a call and lets go of after it: its layout and its values.
@@ -1040,6 +1165,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             known: unique::Known::default(),
             branching: 0,
             borrowed_here: Vec::new(),
+            assume_small: None,
+            version: false,
         }
     }
 
@@ -1270,7 +1397,8 @@ impl<'a, 'b> Gen<'a, 'b> {
 
     fn function(mut self, f: &Func) {
         self.function = f.name.clone();
-        if let Some(fid) = self.program.funcs.iter().position(|g| std::ptr::eq(g, f)) {
+        let fid = self.program.funcs.iter().position(|g| std::ptr::eq(g, f));
+        if let Some(fid) = fid {
             self.borrowed_here =
                 f.params.iter().zip(&self.be.borrowed[fid]).filter(|(_, b)| **b).map(|(p, _)| *p).collect();
         }
@@ -1309,6 +1437,33 @@ impl<'a, 'b> Gen<'a, 'b> {
                 i += 1;
             }
         }
+        // A function with versions only picks one: the one that knows every argument is small,
+        // and needs fewer checks, or the whole function.
+        let versions = fid.and_then(|i| self.be.small.get(&i)).copied().filter(|_| !self.version);
+        if let Some((small, whole, bound)) = versions {
+            let mut all = self.b.ins().iconst(types::I8, 1);
+            for p in f.params.iter().filter(|p| self.local_types[**p] == Ty::I64) {
+                // -bound <= v <= bound as one unsigned comparison: v + bound <= 2 * bound.
+                let v = self.b.use_var(self.vars[*p][0]);
+                let shifted = self.b.ins().iadd_imm_s(v, bound as i64);
+                let within = self.b.ins().icmp_imm_u(IntCC::UnsignedLessThanOrEqual, shifted, (2 * bound) as i64);
+                all = self.b.ins().band(all, within);
+            }
+            let (fast, slow) = (self.b.create_block(), self.b.create_block());
+            self.b.ins().brif(all, fast, &[], slow, &[]);
+            for (block, version) in [(fast, small), (slow, whole)] {
+                self.b.switch_to_block(block);
+                self.b.seal_block(block);
+                let callee = self.be.module.declare_func_in_func(version, self.b.func);
+                let call = self.b.ins().call(callee, &params);
+                let results = self.b.inst_results(call).to_vec();
+                self.b.ins().return_(&results);
+            }
+            self.b.seal_all_blocks();
+            let config = self.be.module.isa().frontend_config();
+            self.b.finalize(config);
+            return;
+        }
         // Every other local starts null, so releasing it before its first store is a no-op.
         for l in 0..self.vars.len() {
             if f.params.contains(&l) {
@@ -1321,7 +1476,13 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
         if self.be.c.is_some() {
             self.hold_arrays(f);
-            self.ranges = range::of_locals(&self.local_types, f);
+            let seeds: HashMap<LocalId, range::Range> = match self.assume_small {
+                Some(b) => {
+                    f.params.iter().filter(|p| self.local_types[**p] == Ty::I64).map(|p| (*p, (-b, b))).collect()
+                }
+                None => HashMap::new(),
+            };
+            self.ranges = range::of_locals(&self.local_types, f, &seeds);
         }
         for c in &f.requires {
             let ok = self.expr(&c.expr)[0];
@@ -1548,7 +1709,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             Some(data) => self.b.use_var(data),
             None => self.b.ins().load(I, self.header, arr, ARR_DATA),
         };
-        let size = flat_len(self.program, elem) as i64 * SLOT;
+        let size = elem_bytes(self.program, elem);
         let offset = self.b.ins().imul_imm_s(index, size);
         self.b.ins().iadd(data, offset)
     }
@@ -1927,7 +2088,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                     // The snapshot in `held` is never written, so i < len is still in bounds.
                     let arr = g.b.use_var(g.vars[held][0]);
                     let data = g.b.ins().load(I, g.header, arr, ARR_DATA);
-                    let size = flat_len(g.program, &elem) as i64 * SLOT;
+                    let size = elem_bytes(g.program, &elem);
                     let offset = g.b.ins().imul_imm_s(i, size);
                     let addr = g.b.ins().iadd(data, offset);
                     let lay = g.layout(&elem);
@@ -2276,9 +2437,13 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.clear_tests(l, s0, last, plan, checked);
         let facts = self.known.clone();
         self.hold_cleared(plan);
-        self.counted_loop(s0, limit, body, |g, i| {
-            g.b.def_var(g.vars[l][0], i);
-        });
+        if self.vectorizable(l, body) {
+            self.vector_loop(l, s0, last, limit, body);
+        } else {
+            self.counted_loop(s0, limit, body, |g, i| {
+                g.b.def_var(g.vars[l][0], i);
+            });
+        }
         self.cleared.clear();
         self.storage.clear();
         self.b.ins().jump(done, &[]);
@@ -2291,6 +2456,125 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
         self.b.seal_block(done);
+    }
+
+    /// Whether a cleared loop over `l` can run two rounds at once: each of its statements sets an
+    /// element of an `[f64]` at `[base + l]` (or `[l]`), every index cleared, to `+ - * /` and
+    /// negation of elements at such places and of values no round changes. An array is set once
+    /// a round and read only where it is set, so no round reads what another writes, and each
+    /// lane does what its round would, in the same order: the results are the same bits.
+    fn vectorizable(&self, l: LocalId, body: &[Stmt]) -> bool {
+        let mut written: Vec<(LocalId, &Expr)> = Vec::new();
+        let mut values = Vec::new();
+        for s in body {
+            match s {
+                // Coverage counts and lines do nothing in a release build.
+                Stmt::Line(_) | Stmt::Reached(_) => {}
+                Stmt::Assign(arr, path, value, _) => {
+                    let [Step::Index { index, .. }] = path.as_slice() else { return false };
+                    let floats = matches!(&self.local_types[*arr], Ty::Array(e) if matches!(**e, Ty::F64(_)));
+                    if !floats
+                        || !lane_index(index, l)
+                        || !self.is_cleared(index)
+                        || !self.storage.contains_key(&(*arr, 0))
+                        || written.iter().any(|(a, _)| a == arr)
+                    {
+                        return false;
+                    }
+                    written.push((*arr, index));
+                    values.push(value);
+                }
+                _ => return false,
+            }
+        }
+        !written.is_empty() && values.iter().all(|v| self.vector_value(v, l, &written))
+    }
+
+    /// Whether `e` can be worked out for two rounds at once (see `vectorizable`).
+    fn vector_value(&self, e: &Expr, l: LocalId, written: &[(LocalId, &Expr)]) -> bool {
+        match &e.kind {
+            ExprKind::FArith(_, a, b) => self.vector_value(a, l, written) && self.vector_value(b, l, written),
+            ExprKind::FNeg(a) => self.vector_value(a, l, written),
+            ExprKind::Index { base, index, .. } => {
+                let ExprKind::Local(arr) = base.kind else { return false };
+                let floats = matches!(&base.ty, Ty::Array(e) if matches!(**e, Ty::F64(_)));
+                let same_place = written.iter().all(|(a, at)| *a != arr || same_value(at, index));
+                floats
+                    && lane_index(index, l)
+                    && self.is_cleared(index)
+                    && self.storage.contains_key(&(arr, 0))
+                    && same_place
+            }
+            _ => matches!(e.ty, Ty::F64(_)) && settled(e, l),
+        }
+    }
+
+    /// A cleared loop over `l` two rounds at a time (see `vectorizable`), then the round left
+    /// over, if any, as usual.
+    fn vector_loop(&mut self, l: LocalId, s0: Value, last: Value, limit: Variable, body: &[Stmt]) {
+        let at = self.b.declare_var(I);
+        self.b.def_var(at, s0);
+        let (head, work, rest) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.ins().jump(head, &[]);
+        self.b.switch_to_block(head);
+        let j = self.b.use_var(at);
+        let two_left = self.b.ins().icmp(IntCC::SignedLessThan, j, last);
+        self.b.ins().brif(two_left, work, &[], rest, &[]);
+        self.b.switch_to_block(work);
+        self.b.seal_block(work);
+        let j = self.b.use_var(at);
+        self.b.def_var(self.vars[l][0], j);
+        for s in body {
+            if let Stmt::Assign(arr, path, value, _) = s {
+                let [Step::Index { index, .. }] = path.as_slice() else { unreachable!("checked by vectorizable") };
+                let v = self.vector_expr(value);
+                let i = self.unchecked(index);
+                let Ty::Array(elem) = self.local_types[*arr].clone() else { unreachable!("an [f64]") };
+                let addr = self.cleared_addr((*arr, 0), i, &elem);
+                self.b.ins().store(self.trusted, v, addr, 0);
+            }
+        }
+        let next = self.b.ins().iadd_imm_s(j, 2);
+        self.b.def_var(at, next);
+        self.b.ins().jump(head, &[]);
+        self.b.seal_block(head);
+        self.b.switch_to_block(rest);
+        self.b.seal_block(rest);
+        let from = self.b.use_var(at);
+        self.counted_loop(from, limit, body, |g, i| {
+            g.b.def_var(g.vars[l][0], i);
+        });
+    }
+
+    /// `e` for two rounds at once, as two f64s: elements are read two at a time, and a value no
+    /// round changes is the same in both.
+    fn vector_expr(&mut self, e: &Expr) -> Value {
+        match &e.kind {
+            ExprKind::FArith(op, a, b) => {
+                let (x, y) = (self.vector_expr(a), self.vector_expr(b));
+                match op {
+                    FOp::Add => self.b.ins().fadd(x, y),
+                    FOp::Sub => self.b.ins().fsub(x, y),
+                    FOp::Mul => self.b.ins().fmul(x, y),
+                    FOp::Div => self.b.ins().fdiv(x, y),
+                }
+            }
+            ExprKind::FNeg(a) => {
+                let x = self.vector_expr(a);
+                self.b.ins().fneg(x)
+            }
+            ExprKind::Index { base, index, .. } => {
+                let ExprKind::Local(arr) = base.kind else { unreachable!("checked by vector_value") };
+                let i = self.unchecked(index);
+                let Ty::Array(elem) = &base.ty else { unreachable!("an [f64]") };
+                let addr = self.cleared_addr((arr, 0), i, elem);
+                self.b.ins().load(types::F64X2, self.trusted, addr, 0)
+            }
+            _ => {
+                let x = self.expr(e)[0];
+                self.b.ins().splat(types::F64X2, x)
+            }
+        }
     }
 
     /// Tests each access at the counter's first and last values, going to `checked` on any doubt.
@@ -2370,7 +2654,7 @@ impl<'a, 'b> Gen<'a, 'b> {
     /// Where element `index` of an array a cleared loop holds is.
     fn cleared_addr(&mut self, key: unique::Key, index: Value, elem: &Ty) -> Value {
         let data = self.b.use_var(self.storage[&key]);
-        let size = flat_len(self.program, elem) as i64 * SLOT;
+        let size = elem_bytes(self.program, elem);
         let offset = self.b.ins().imul_imm_s(index, size);
         self.b.ins().iadd(data, offset)
     }
@@ -2661,7 +2945,8 @@ impl<'a, 'b> Gen<'a, 'b> {
                     vals.extend(self.expr(c));
                 }
                 let key = format!("captures {:?}", captures.iter().map(|c| &c.ty).collect::<Vec<_>>());
-                let info = self.be.layout_info(key, lay);
+                let size = lay.len() as i64 * SLOT;
+                let info = self.be.layout_info(key, lay, size);
                 let ti = self.data_ptr(info);
                 let f = self.func_ref(*func);
                 let code = self.b.ins().func_addr(I, f);
@@ -2707,7 +2992,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let ti = self.b.ins().symbol_value(I, gv);
                 let cap = self.b.ins().iconst(I, elems.len() as i64);
                 let arr = self.call_rt("anvil_arr_new", &[ti, cap]).unwrap();
-                let size = flat_len(self.program, elem) as i64 * SLOT;
+                let size = elem_bytes(self.program, elem);
                 for x in elems {
                     let vals = self.expr(x);
                     let slot = self.push_slot(arr, size);
@@ -2974,7 +3259,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let indices = self.indices(path);
                 let loc = self.locate(*local, path, &indices);
                 let arr = self.unique_at(&loc, site);
-                let slot = self.push_slot(arr, flat_len(self.program, &value.ty) as i64 * SLOT);
+                let slot = self.push_slot(arr, elem_bytes(self.program, &value.ty));
                 self.store(slot, &vals);
                 self.refresh_held_at(&loc);
                 Vec::new()
@@ -2990,7 +3275,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let last = self.b.ins().iadd_imm_s(len, -1);
                 self.b.ins().store(self.header, last, arr, OBJ_LEN);
                 self.refresh_held_at(&loc);
-                let slot = self.elem_at(arr, last, flat_len(self.program, &e.ty) as i64 * SLOT);
+                let slot = self.elem_at(arr, last, elem_bytes(self.program, &e.ty));
                 let lay = self.layout(&e.ty);
                 self.load(slot, &lay)
             }
@@ -3010,7 +3295,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 // The elements cut off give up what they hold, last first, as pops would.
                 let lay = self.layout(&elem);
                 if lay.iter().any(|s| s.heap) {
-                    let size = flat_len(self.program, &elem) as i64 * SLOT;
+                    let size = elem_bytes(self.program, &elem);
                     let (head, body, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
                     let i = self.b.append_block_param(head, I);
                     self.b.ins().jump(head, &args(&[len]));
@@ -3071,7 +3356,10 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.note_check(e, false);
                 let a = self.expr(l)[0];
                 let c = self.expr(r)[0];
-                self.be.c.as_mut().expect("only a release build knows ranges").proved_sums += 1;
+                // What a small-argument version proves is only so for small arguments: not counted.
+                if self.assume_small.is_none() {
+                    self.be.c.as_mut().expect("only a release build knows ranges").proved_sums += 1;
+                }
                 vec![match op {
                     IOp::Add => self.b.ins().iadd(a, c),
                     IOp::Sub => self.b.ins().isub(a, c),
@@ -3490,6 +3778,41 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
     }
 
+    /// The generated helper saying whether the element of type `ty` at one address comes before
+    /// the one at another, for `sorted`; declared on first use.
+    fn less_helper(&mut self, ty: &Ty) -> FuncRef {
+        let key = format!("{ty:?}");
+        let id = match self.be.less_helpers.get(&key) {
+            Some(id) => *id,
+            None => {
+                let sig = self.be.eq_signature();
+                let name = format!("anvil_less_{}", self.be.less_helpers.len());
+                let id = self.be.module.declare_function(&name, Linkage::Local, &sig).expect("declare less helper");
+                self.be.less_helpers.insert(key, id);
+                self.be.pending_less.push((id, ty.clone()));
+                id
+            }
+        };
+        self.be.module.declare_func_in_func(id, self.b.func)
+    }
+
+    /// The body of a `sorted` helper: the two elements, read where they are, compared with `<`.
+    fn less_function(mut self, ty: &Ty) {
+        let entry = self.b.create_block();
+        self.b.append_block_params_for_function_params(entry);
+        self.b.switch_to_block(entry);
+        self.b.seal_block(entry);
+        let (pa, pc) = (self.b.block_params(entry)[0], self.b.block_params(entry)[1]);
+        let lay = self.layout(ty);
+        let a = self.load(pa, &lay);
+        let c = self.load(pc, &lay);
+        let less = self.order_value(CmpOp::Lt, ty, &a, &c);
+        self.b.ins().return_(&[less]);
+        self.b.seal_all_blocks();
+        let config = self.be.module.isa().frontend_config();
+        self.b.finalize(config);
+    }
+
     /// The generated helper for `op` on an array type, declared on first use.
     fn ord_helper(&mut self, op: CmpOp, ty: &Ty) -> FuncRef {
         let key = format!("{op:?} {ty:?}");
@@ -3512,7 +3835,7 @@ impl<'a, 'b> Gen<'a, 'b> {
     fn ord_function(mut self, op: CmpOp, ty: &Ty) {
         let Ty::Array(elem) = ty else { unreachable!("order helper for {ty:?}") };
         let elem = (**elem).clone();
-        let size = flat_len(self.program, &elem) as i64 * SLOT;
+        let size = elem_bytes(self.program, &elem);
         let lay = self.layout(&elem);
         let entry = self.b.create_block();
         self.b.append_block_params_for_function_params(entry);
@@ -3620,7 +3943,7 @@ impl<'a, 'b> Gen<'a, 'b> {
         let p = self.b.block_params(entry).to_vec();
         let (f, input, out, base) = (p[0], p[1], p[2], p[3]);
         let lay = self.layout(elem);
-        let ret_size = flat_len(self.program, ret) as i64 * SLOT;
+        let ret_size = elem_bytes(self.program, ret);
         let mut sig = self.be.signature(self.program, std::iter::once(elem), ret);
         sig.params.insert(0, AbiParam::new(I));
         let sig = self.b.import_signature(sig);
@@ -3638,7 +3961,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             g.b.ins().return_(&[]);
             g.b.switch_to_block(work);
             g.b.seal_block(work);
-            let addr = g.elem_at(input, j, lay.len() as i64 * SLOT);
+            let addr = g.elem_at(input, j, elem_bytes(g.program, elem));
             let vals = g.load(addr, &lay);
             g.retain(&lay, &vals);
             let code = g.b.ins().load(I, g.trusted, f, FN_CODE);
@@ -3663,7 +3986,10 @@ impl<'a, 'b> Gen<'a, 'b> {
             Ty::Map(k, v) => vec![(**k).clone(), (**v).clone()],
             _ => unreachable!("== helper for {ty:?}"),
         };
-        let size: i64 = parts.iter().map(|t| flat_len(self.program, t) as i64).sum::<i64>() * SLOT;
+        let size: i64 = match ty {
+            Ty::Array(elem) => elem_bytes(self.program, elem),
+            _ => parts.iter().map(|t| flat_len(self.program, t) as i64).sum::<i64>() * SLOT,
+        };
         let lay: Vec<Scalar> = parts.iter().flat_map(|t| self.layout(t)).collect();
         let entry = self.b.create_block();
         self.b.append_block_params_for_function_params(entry);
@@ -3931,7 +4257,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                     if let Builtin::MapKeys = bi { ((**kt).clone(), 0) } else { ((**vt).clone(), self.key_size(kt)) };
                 let size = self.pair_size(kt, vt);
                 self.call_rt("anvil_map_settle", &[m]);
-                let part_size = flat_len(self.program, &part) as i64 * SLOT;
+                let part_size = elem_bytes(self.program, &part);
                 let info = self.be.type_info(self.program, &part);
                 let ti = self.data_ptr(info);
                 let len = self.b.ins().load(I, self.header, m, OBJ_LEN);
@@ -4357,6 +4683,13 @@ impl<'a, 'b> Gen<'a, 'b> {
             Builtin::ArrSorted { message } => {
                 let xs = self.expr(&bargs[0])[0];
                 let Ty::Array(elem) = &bargs[0].ty else { unreachable!() };
+                if !matches!(**elem, Ty::I64 | Ty::F64(_) | Ty::Str | Ty::Bytes) {
+                    // Tuples and arrays: a merge sort calling the order of the element type.
+                    // The runtime takes the reference, sorting in place when it is the only one.
+                    let less = self.less_helper(elem);
+                    let less = self.b.ins().func_addr(I, less);
+                    return vec![self.call_rt("anvil_arr_sorted_by", &[xs, less]).unwrap()];
+                }
                 let kind = match **elem {
                     Ty::I64 => 0,
                     Ty::F64(_) => 1,
@@ -4364,9 +4697,8 @@ impl<'a, 'b> Gen<'a, 'b> {
                 };
                 let kind = self.b.ins().iconst(I, kind);
                 let m = self.str_obj(message);
-                let out = self.call_rt("anvil_arr_sorted", &[xs, kind, m]).unwrap();
-                self.release_one(xs);
-                return vec![out];
+                // The runtime takes the reference, sorting in place when it is the only one.
+                return vec![self.call_rt("anvil_arr_sorted", &[xs, kind, m]).unwrap()];
             }
             Builtin::BytesToStr => {
                 let Ty::Enum(eid) = ty else { unreachable!() };

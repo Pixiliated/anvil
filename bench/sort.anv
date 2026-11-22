@@ -1,0 +1,23 @@
+// Sorting: N numbers from the shared generator, sorted; three of them and a checksum of the order.
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is how many numbers");
+    };
+    var xs: [i64] = [];
+    var x: i64 = 42;
+    for _ in 0..n {
+        x = next(x);
+        xs.push(x);
+    }
+    let s: [i64] = xs.sorted();
+    var check: i64 = 0;
+    for i in 0..n {
+        check = check + (s[i] >> 32) * (i % 7);
+    }
+    print("{s[0]} {s[n / 2]} {s[n - 1]} {check}");
+}

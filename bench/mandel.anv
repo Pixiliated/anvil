@@ -1,0 +1,31 @@
+// Mandelbrot: how many of up to 100 rounds each point of an N by N grid over [-2, 0.5] x [-1.25,
+// 1.25] stays within radius 2, summed, and how many stay all 100. A float loop with an early exit.
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is the grid's side");
+    };
+    let side: f64 = to_f64(n);
+    var total: i64 = 0;
+    var inside: i64 = 0;
+    for y in 0..n {
+        let ci: f64 = to_f64(y) * 2.5 / side - 1.25;
+        for x in 0..n {
+            let cr: f64 = to_f64(x) * 2.5 / side - 2.0;
+            var zr: f64 = 0.0;
+            var zi: f64 = 0.0;
+            var i: i64 = 0;
+            while i < 100 && zr * zr + zi * zi <= 4.0 {
+                let t: f64 = zr * zr - zi * zi + cr;
+                zi = 2.0 * zr * zi + ci;
+                zr = t;
+                i = i + 1;
+            }
+            total = total + i;
+            if i == 100 {
+                inside = inside + 1;
+            }
+        }
+    }
+    print("{total} rounds, {inside} inside");
+}

@@ -1,0 +1,88 @@
+// N-body: eight bodies made by the shared generator pull on each other for N steps of 0.001 (with
+// a softened distance, so no pair blows up); the energy before and after, to 9 places. Floats in
+// arrays, a loop over pairs and a square root.
+
+struct Bodies {
+    px: [f64],
+    py: [f64],
+    pz: [f64],
+    vx: [f64],
+    vy: [f64],
+    vz: [f64],
+    mass: [f64],
+}
+
+// The generator every version shares: a 64-bit LCG.
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+// The top 53 bits of x as a float in [0, 1).
+fn frac(x: i64) -> f64 {
+    return to_f64(x.unsigned_shr(11)) / 9007199254740992.0;
+}
+
+fn energy(b: Bodies) -> f64 {
+    let n: i64 = b.mass.len();
+    var e: f64 = 0.0;
+    for i in 0..n {
+        e = e + 0.5 * b.mass[i] * (b.vx[i] * b.vx[i] + b.vy[i] * b.vy[i] + b.vz[i] * b.vz[i]);
+        for j in i + 1..n {
+            let dx: f64 = b.px[i] - b.px[j];
+            let dy: f64 = b.py[i] - b.py[j];
+            let dz: f64 = b.pz[i] - b.pz[j];
+            e = e - b.mass[i] * b.mass[j] / sqrt(dx * dx + dy * dy + dz * dz + 0.01);
+        }
+    }
+    return e;
+}
+
+fn main() uses io {
+    let steps: i64 = args()[0].parse_i64() else {
+        panic("the argument is the number of steps");
+    };
+    var b: Bodies = Bodies { px: [], py: [], pz: [], vx: [], vy: [], vz: [], mass: [] };
+    var x: i64 = 42;
+    for _ in 0..8 {
+        x = next(x);
+        b.px.push(frac(x) * 20.0 - 10.0);
+        x = next(x);
+        b.py.push(frac(x) * 20.0 - 10.0);
+        x = next(x);
+        b.pz.push(frac(x) * 20.0 - 10.0);
+        x = next(x);
+        b.vx.push(frac(x) * 0.2 - 0.1);
+        x = next(x);
+        b.vy.push(frac(x) * 0.2 - 0.1);
+        x = next(x);
+        b.vz.push(frac(x) * 0.2 - 0.1);
+        x = next(x);
+        b.mass.push(frac(x) * 0.9 + 0.1);
+    }
+    print(energy(b).fixed(9));
+    let n: i64 = b.mass.len();
+    let dt: f64 = 0.001;
+    for _ in 0..steps {
+        for i in 0..n {
+            for j in i + 1..n {
+                let dx: f64 = b.px[i] - b.px[j];
+                let dy: f64 = b.py[i] - b.py[j];
+                let dz: f64 = b.pz[i] - b.pz[j];
+                let d2: f64 = dx * dx + dy * dy + dz * dz + 0.01;
+                let mag: f64 = dt / (d2 * sqrt(d2));
+                b.vx[i] = b.vx[i] - dx * b.mass[j] * mag;
+                b.vy[i] = b.vy[i] - dy * b.mass[j] * mag;
+                b.vz[i] = b.vz[i] - dz * b.mass[j] * mag;
+                b.vx[j] = b.vx[j] + dx * b.mass[i] * mag;
+                b.vy[j] = b.vy[j] + dy * b.mass[i] * mag;
+                b.vz[j] = b.vz[j] + dz * b.mass[i] * mag;
+            }
+        }
+        for i in 0..n {
+            b.px[i] = b.px[i] + dt * b.vx[i];
+            b.py[i] = b.py[i] + dt * b.vy[i];
+            b.pz[i] = b.pz[i] + dt * b.vz[i];
+        }
+    }
+    print(energy(b).fixed(9));
+}

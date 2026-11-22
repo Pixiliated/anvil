@@ -391,8 +391,17 @@ fn by_fields(p: &[Seg]) -> bool {
 /// Applies `acts` to the reads of `e`, visiting them in `occs` order.
 fn apply(e: &mut Expr, acts: &[Act], k: &mut usize) {
     if place(e).is_some() {
-        let act = &acts[*k];
+        let mut act = &acts[*k];
         *k += 1;
+        // An element that is a number or a bool owns nothing to take: a plain read is all a take
+        // would do, and it leaves the array where a loop can keep it (a release build clears
+        // `xs[k] = xs[k] * 2.0`).
+        if matches!(act, Act::Take)
+            && matches!(e.ty, Ty::I64 | Ty::F64(_) | Ty::Bool)
+            && matches!(e.kind, ExprKind::Index { .. })
+        {
+            act = &Act::Keep;
+        }
         match act {
             Act::Take => {
                 take(e);

@@ -1,0 +1,68 @@
+// Word counts: a text of N words of one to four syllables (from the shared generator) is built,
+// split at its spaces and counted in a map keyed by text; how many words differ, and the ten most
+// common with their counts, ties by the word. Text built by appends, hashing and a sort.
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is how many words");
+    };
+    let syllables: [str] = [
+        "ka",
+        "lo",
+        "mi",
+        "ne",
+        "ru",
+        "so",
+        "ta",
+        "vi",
+        "bel",
+        "dor",
+        "fen",
+        "gal",
+        "hor",
+        "jun",
+        "kel",
+        "mar",
+    ];
+    var text: bytes = b"";
+    var x: i64 = 42;
+    for w in 0..n {
+        x = next(x);
+        if w > 0 {
+            text = text + " ";
+        }
+        let parts: i64 = x.unsigned_shr(62) + 1;
+        for k in 0..parts {
+            text = text + syllables[x.unsigned_shr(20 + 4 * k) & 15];
+        }
+    }
+    var counts: Map[bytes, i64] = [:];
+    var start: i64 = 0;
+    for i in 0..text.len() + 1 {
+        if i == text.len() || text[i] == 32 {
+            let c: i64 = counts.get_or_set(key: text[start..i], value: 0);
+            counts.set(key: text[start..i], value: c + 1);
+            start = i + 1;
+        }
+    }
+    var entries: [(i64, bytes)] = [];
+    for word in counts.keys() {
+        let c: i64 = counts.get(word) else {
+            panic("a key with no value");
+        };
+        entries.push((-c, word));
+    }
+    let top: [(i64, bytes)] = entries.sorted();
+    print("{counts.len()} different words");
+    for i in 0..10 {
+        let (c, word): (i64, bytes) = top[i];
+        let shown: str = word.to_str() else {
+            panic("a word that is not text");
+        };
+        print("{shown} {-c}");
+    }
+}

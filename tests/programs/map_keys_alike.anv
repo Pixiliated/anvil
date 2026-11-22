@@ -1,0 +1,58 @@
+// Big maps find keys by hash: keys that share their first bytes, are 7 or 8 bytes long, hold zero
+// bytes, are looked up by a slice, or are numbers whose low bits agree must still be told apart,
+// found, removed and found again.
+
+fn held(v: Option[i64]) -> i64 {
+    match v {
+        Some(n) => { return n; }
+        None => { return -1; }
+    }
+}
+
+fn main() uses io {
+    var m: Map[str, i64] = [:];
+    for i in 0..200 {
+        m.set(key: "abcdefg{i}", value: i);
+        m.set(key: "k{i}", value: 1000 + i);
+    }
+    m.set(key: "abcdefg", value: -7);
+    m.set(key: "abcdef", value: -6);
+    m.set(key: "", value: -1);
+    print(m.len());
+    print("{held(m.get("abcdefg"))} {held(m.get("abcdef"))} {held(m.get(""))} {held(m.get("abcdefg9"))}");
+    print("{held(m.get("abcdefg19"))} {held(m.get("abcdefg199"))} {held(m.get("abcdefh1"))} {held(m.get("k7"))}");
+    m.remove("abcdefg");
+    m.remove("abcdefg10");
+    print("{m.len()} {m.has("abcdefg")} {m.has("abcdefg10")} {m.has("abcdefg1")} {held(m.get("abcdefg100"))}");
+    m.set(key: "abcdefg", value: 77);
+    print("{held(m.get("abcdefg"))} {m.keys()[0].len()} {m.keys()[1]}");
+    // Bytes with zeros: b"", b"\x00" and b"\x00\x00" are three keys.
+    var b: Map[bytes, i64] = [:];
+    for i in 0..100 {
+        b.set(key: (i * 2).to_byte() + "z", value: i);
+    }
+    b.set(key: b"", value: 1);
+    b.set(key: b"\x00", value: 2);
+    b.set(key: b"\x00\x00", value: 3);
+    b.set(key: b"\x00\x00\x00\x00\x00\x00\x00", value: 7);
+    b.set(key: b"\x00\x00\x00\x00\x00\x00\x00\x00", value: 8);
+    print("{b.len()} {held(b.get(b""))} {held(b.get(b"\x00"))} {held(b.get(b"\x00\x00"))}");
+    print("{held(b.get(b"\x00\x00\x00\x00\x00\x00\x00"))} {held(b.get(b"\x00\x00\x00\x00\x00\x00\x00\x00"))} {held(b.get(b"\x00\x00\x00"))}");
+    let text: bytes = b"zz\x00\x00\x00\x00\x00\x00\x00\x00zz";
+    print("{held(b.get(text[2..9]))} {held(b.get(text[2..10]))} {held(b.get(text[2..2]))} {held(b.get(text[1..3]))}");
+    // Numbers: negative, the extremes, and ones whose low bits agree.
+    var n: Map[i64, i64] = [:];
+    for i in 0..300 {
+        n.set(key: i * 4294967296, value: i);
+        n.set(key: -i, value: -i);
+    }
+    n.set(key: 9223372036854775807, value: 1);
+    n.set(key: -9223372036854775807 - 1, value: 2);
+    print("{n.len()} {held(n.get(4294967296 * 299))} {held(n.get(-299))} {held(n.get(9223372036854775807))} {held(n.get(-9223372036854775807 - 1))} {held(n.get(4294967297))}");
+    n.remove(0);
+    print("{n.len()} {n.has(0)} {held(n.get(-1))} {n.keys()[0]}");
+    // A copy has its own table.
+    var c: Map[i64, i64] = n;
+    c.set(key: 0, value: 5);
+    print("{held(c.get(0))} {held(n.get(0))}");
+}

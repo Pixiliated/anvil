@@ -1,0 +1,30 @@
+// Sieve of Eratosthenes: the primes below N, counted and summed. A big array of flags written in
+// strides, then read once.
+import std.list.{filled};
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is the bound");
+    };
+    var composite: [bool] = filled(x: false, n: n);
+    var i: i64 = 2;
+    while i * i < n {
+        if !composite[i] {
+            var j: i64 = i * i;
+            while j < n {
+                composite[j] = true;
+                j = j + i;
+            }
+        }
+        i = i + 1;
+    }
+    var count: i64 = 0;
+    var sum: i64 = 0;
+    for k in 2..n {
+        if !composite[k] {
+            count = count + 1;
+            sum = sum + k;
+        }
+    }
+    print("{count} primes below {n}, summing to {sum}");
+}

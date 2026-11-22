@@ -57,7 +57,10 @@ fn every_program_matches_its_golden_on_both_backends() {
         .collect();
     assert!(bad.is_empty() && out.status.success(), "{bad:#?}");
     // Every program of the corpus is in the project and has a main.
-    assert_eq!(v["checked"].as_u64().unwrap() as usize, files("tests/programs").len() + files("examples").len());
+    assert_eq!(
+        v["checked"].as_u64().unwrap() as usize,
+        files("tests/programs").len() + files("examples").len() + files("bench").len()
+    );
 }
 
 /// A package ships only what is inside its crate, so these files are copied there; the copies
@@ -5843,4 +5846,145 @@ fn what_round_eighteen_asked_for() {
     assert!(out.contains("a cost that grows with the input"), "{out}");
     let v = p.json(&["verify"]);
     assert!(v.to_string().contains("the steps grew with the runs' size"), "{v}");
+}
+
+/// `anvil bench`: a program's release build against its versions in other languages, which must
+/// print the same; approved ratios make a loss of ground fail. Uses Rust and Python, which every
+/// machine that builds Anvil and runs these tests has.
+#[test]
+fn bench_times_anvil_against_other_languages() {
+    let p = hello_project("bench_langs");
+    p.write(
+        "anvil.toml",
+        "[project]\nname = \"hello\"\nfiles = [\"src/*.anv\"]\n\n[[bench]]\nfile = \"src/sum.anv\"\nargs = [\"3000000\"]\n",
+    );
+    p.write(
+        "src/sum.anv",
+        "fn main() uses io {\n    let n: i64 = args()[0].parse_i64() else {\n        panic(\"a count\");\n    };\n    var t: i64 = 0;\n    for i in 0..n {\n        t = t + i % 7;\n    }\n    print(t);\n}\n",
+    );
+    p.write(
+        "src/sum.rs",
+        "fn main() {\n    let n: i64 = std::env::args().nth(1).unwrap().parse().unwrap();\n    let mut t = 0i64;\n    for i in 0..n {\n        t += std::hint::black_box(i) % 7;\n    }\n    println!(\"{t}\");\n}\n",
+    );
+    p.write("src/sum.py", "import sys\n\nn = int(sys.argv[1])\nt = 0\nfor i in range(n):\n    t += i % 7\nprint(t)\n");
+    // A quick run needs small arguments: the golden input's.
+    let v = p.json(&["bench", "--quick", "--langs", "rust,python"]);
+    assert!(v.to_string().contains("has no golden input to run quickly"), "{v}");
+    assert!(p.anvil(&["golden", "add", "src/sum.anv", "--", "100"]).status.success());
+    let v = p.json(&["bench", "--quick", "--langs", "rust,python"]);
+    assert_eq!(v["ok"], true, "{v}");
+    let b = &v["benches"][0];
+    assert_eq!(b["args"], serde_json::json!(["100"]), "{v}");
+    for lang in ["rust", "python"] {
+        assert!(b["langs"][lang]["ratio"].as_f64().unwrap() > 0.0, "{v}");
+    }
+    assert_eq!(b["no_version"], serde_json::json!([]), "{v}");
+    // A version that prints something else is not the same program.
+    p.write("src/sum.py", "import sys\n\nprint(int(sys.argv[1]) + 1)\n");
+    let out = p.anvil(&["bench", "--quick", "--langs", "python"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success() && text.contains("the python version of src/sum.anv prints something else: line 1: anvil printed \"295\", it printed \"101\""), "{text}");
+    std::fs::remove_file(p.0.join("src/sum.py")).unwrap();
+    // A language with no version beside the program is listed; one not known is a usage error.
+    let v = p.json(&["bench", "--quick", "--langs", "rust,python"]);
+    assert_eq!(v["benches"][0]["no_version"], serde_json::json!(["python"]), "{v}");
+    let out = p.anvil(&["bench", "--langs", "cobol"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--langs: no language `cobol`"), "{out:?}");
+    // A language asked for by name whose tool is missing fails; unasked, it is only said.
+    p.write("src/sum.java", "class Main { public static void main(String[] a) { System.out.println(0); } }\n");
+    let missing = p.0.join("no_jdk_here");
+    let out = Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .args(["bench", "--quick", "--langs", "java"])
+        .env("JAVA_HOME", &missing)
+        .current_dir(&p.0)
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(
+        !out.status.success() && text.contains("java    not run:") && text.contains("install a JDK, or set JAVA_HOME"),
+        "{text}"
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .args(["bench", "--quick", "--langs", "rust", "--json"])
+        .env("JAVA_HOME", &missing)
+        .current_dir(&p.0)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    std::fs::remove_file(p.0.join("src/sum.java")).unwrap();
+    // Approved ratios: a later run that loses ground fails. The approved ratio is made far
+    // better than any run could be, so the loss is certain whatever this machine is doing.
+    let v = p.json(&["bench", "approve", "--rounds", "3"]);
+    assert_eq!(v["approved"], serde_json::json!(["golden/src/sum.anv.bench"]), "{v}");
+    let approved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(p.0.join("golden/src/sum.anv.bench")).unwrap()).unwrap();
+    assert_eq!(approved["args"], serde_json::json!(["3000000"]), "{approved}");
+    assert!(approved["ratios"]["rust"].as_f64().unwrap() > 0.0, "{approved}");
+    p.write("golden/src/sum.anv.bench", "{\"args\": [\"3000000\"], \"ratios\": {\"rust\": 0.0001}}\n");
+    let out = p.anvil(&["bench", "--langs", "rust"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success() && text.contains("LOST GROUND: approved 0.00x"), "{text}");
+    // And one far worse than any run could be shows as ground gained, to approve.
+    p.write("golden/src/sum.anv.bench", "{\"args\": [\"3000000\"], \"ratios\": {\"rust\": 10000.0}}\n");
+    let out = p.anvil(&["bench", "--langs", "rust"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && text.contains("gained on the approved 10000.00x"), "{text}");
+    // A [[bench]] that is not a project file is refused when the project loads.
+    p.write(
+        "anvil.toml",
+        "[project]\nname = \"hello\"\nfiles = [\"src/*.anv\"]\n\n[[bench]]\nfile = \"other/sum.anv\"\nargs = []\n",
+    );
+    let out = p.anvil(&["bench"]);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("[[bench]] file `other/sum.anv` is not a project file"),
+        "{out:?}"
+    );
+}
+
+/// Release builds keep a version of a small arithmetic function for small arguments, with no
+/// overflow checks, beside the whole one, and run float loops two elements at a time; what a
+/// program prints, panics included, is what the interpreter gives.
+#[test]
+fn release_builds_version_functions_and_pair_float_loops() {
+    let p = hello_project("release_versions");
+    p.write(
+        "src/spec.anv",
+        "import std.list.{filled};\n\nfn a(i: i64, j: i64) -> f64 {\n    return 1.0 / to_f64((i + j) * (i + j + 1) / 2 + i + 1);\n}\n\nfn main() uses io {\n    var t: f64 = 0.0;\n    for i in 0..300 {\n        for j in 0..300 {\n            t = t + a(i: i, j: j);\n        }\n    }\n    print(t);\n    print(a(i: 3000000000, j: 1));\n    var xs: [f64] = filled(x: 1.5, n: 7);\n    let ys: [f64] = filled(x: 0.25, n: 7);\n    for k in 0..7 {\n        xs[k] = xs[k] * 2.0 - ys[k] / 3.0;\n    }\n    print(\"{xs[0]} {xs[6]}\");\n    var run: [f64] = filled(x: 0.5, n: 9);\n    let back: i64 = 0 - 1;\n    for k in 1..9 {\n        run[k] = run[back + k] + run[k];\n    }\n    print(run[8]);\n    print(a(i: 4000000000, j: 0));\n}\n",
+    );
+    let run = p.anvil(&["run", "src/spec.anv"]);
+    let exe = p.0.join(format!("spec{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/spec.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    // The small version: none of the function's arithmetic checked.
+    let at = c.find("_a_small(uint64_t a0, uint64_t a1) {").expect("a small-argument version");
+    let small = &c[at..at + c[at..].find("\n}\n").unwrap()];
+    assert!(!small.contains("anv_sadd(") && !small.contains("anv_smul("), "{small}");
+    // The whole version keeps its checks, and the choice is inlined into callers.
+    let at = c.find("_a_whole(uint64_t a0, uint64_t a1) {").expect("the whole version");
+    assert!(c[at..at + c[at..].find("\n}\n").unwrap()].contains("anv_smul("));
+    let defined = |tail: &str| c.lines().find(|l| l.ends_with(tail)).unwrap_or_default().to_string();
+    assert!(defined("_a(uint64_t a0, uint64_t a1) {").starts_with("ANV_INLINE double"), "{}", &c[..3000]);
+    assert!(defined("_a_whole(uint64_t a0, uint64_t a1) {").starts_with("ANV_NOINLINE double"));
+    // The float loop, two elements at a time.
+    assert!(c.contains("= anv_load2(") && c.contains("anv_store2("));
+    let built = Command::new(&exe).output().unwrap();
+    assert_eq!(built.stdout, run.stdout, "{}", String::from_utf8_lossy(&built.stdout));
+    assert_eq!(built.stderr, run.stderr);
+    assert_eq!(built.status.code(), run.status.code());
+    let out = String::from_utf8_lossy(&run.stdout).to_string();
+    // The running sum reads the round before, so it stays one round at a time.
+    assert!(out.contains("2.9166666666666665 2.9166666666666665\n4.5\n"), "{out}");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("integer overflow in `*`"), "{run:?}");
+    // A tuple with a float in it has no order `sorted` can trust (a NaN), so it is refused.
+    p.write(
+        "src/floats.anv",
+        "fn main() uses io {\n    let xs: [(f64, i64)] = [(1.5, 1)];\n    print(xs.sorted().len());\n}\n",
+    );
+    let v = p.json(&["check", "src/floats.anv"]);
+    assert!(
+        v.to_string().contains(
+            "sorted on arrays of numbers, text and bytes, and of tuples and arrays of them with no f64 inside"
+        ),
+        "{v}"
+    );
 }

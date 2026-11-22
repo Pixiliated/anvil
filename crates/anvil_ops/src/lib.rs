@@ -4,6 +4,7 @@
 //! that the MCP server has a tool for each, with the same parameters.
 
 mod api;
+mod bench;
 mod compare;
 mod cost;
 mod docs;
@@ -21,6 +22,7 @@ mod testing;
 mod usage;
 
 pub use api::{api, api_approve};
+pub use bench::{bench, bench_approve, LANGS};
 pub use compare::compare;
 pub use cost::cost;
 pub use docs::docs;
@@ -280,6 +282,26 @@ pub const COMMANDS: &[Command] = &[
             INPUT,
         ],
         summary: "which of two programs runs faster: in turn, on one fast core, and only called a difference when it is more than the runs move on their own; output must match. Each is an Anvil file, FILE@verified (the file as verify last found it clean; FILE@verified~1 the clean version before), or an executable built elsewhere. A second `--` gives the second its own arguments (one program in two modes); then the outputs are not compared",
+    },
+    Command {
+        name: "bench",
+        positionals: &["file?"],
+        options: &[
+            ("quick", "", "run each under its golden input instead of its [[bench]] arguments: only checks every version prints the same"),
+            ("rounds", "N", "how many times to time each version, at least 3 (default 3); a run of 10 s or more is timed once"),
+            ("langs", "LIST", "the languages to time against, comma-separated: rust, c++, python, java (default all; one named here and not found fails)"),
+            ("limit", "SECONDS", "stop a run that takes longer than this, as an error (default 600)"),
+        ],
+        summary: "time each [[bench]] program's release build against its versions in Rust, C++, Python and Java beside it (same stem: .rs, .cpp, .py, .java with class Main), which must print the same; losing more ground than approved fails",
+    },
+    Command {
+        name: "bench approve",
+        positionals: &["file?"],
+        options: &[
+            ("rounds", "N", "how many times to time each version, at least 3 (default 3)"),
+            ("limit", "SECONDS", "stop a run that takes longer than this, as an error (default 600)"),
+        ],
+        summary: "time as `bench` does, then store Anvil's time over each language's as approved (golden/FILE.bench)",
     },
     Command {
         name: "golden check",

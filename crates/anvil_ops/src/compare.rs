@@ -16,20 +16,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The least a difference must be to count, however steady the runs.
-const SMALLEST: f64 = 0.02;
+pub(crate) const SMALLEST: f64 = 0.02;
 /// A worker that did not finish the rounds asked for in this long has gone wrong.
 const DEFAULT_LIMIT: u64 = 600;
 const DEFAULT_ROUNDS: u64 = 7;
 
 /// A processor and the other one on its core, if it has one.
 #[derive(Clone, Copy)]
-struct Place {
-    cpu: usize,
-    sibling: Option<usize>,
+pub(crate) struct Place {
+    pub(crate) cpu: usize,
+    pub(crate) sibling: Option<usize>,
 }
 
 #[cfg(windows)]
-mod os {
+pub(crate) mod os {
     use super::Place;
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
@@ -202,7 +202,7 @@ mod os {
 }
 
 #[cfg(not(windows))]
-mod os {
+pub(crate) mod os {
     use super::Place;
     use std::process::{Child, Command};
 
@@ -306,13 +306,13 @@ pub(crate) fn wait_charged(child: &mut std::process::Child) -> Result<(i32, f64)
 }
 
 /// Keeps a processor idle for as long as it lives, so no other work slows the core next to it.
-struct Idle {
+pub(crate) struct Idle {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Idle {
-    fn on(cpu: usize) -> Idle {
+    pub(crate) fn on(cpu: usize) -> Idle {
         let stop = Arc::new(AtomicBool::new(false));
         let seen = stop.clone();
         let thread = std::thread::spawn(move || {
@@ -381,26 +381,26 @@ impl Runs<'_> {
     }
 }
 
-fn median(seconds: &[f64]) -> f64 {
+pub(crate) fn median(seconds: &[f64]) -> f64 {
     let mut s = seconds.to_vec();
     s.sort_by(f64::total_cmp);
     s[s.len() / 2]
 }
 
-fn fastest(seconds: &[f64]) -> f64 {
+pub(crate) fn fastest(seconds: &[f64]) -> f64 {
     seconds.iter().copied().fold(f64::INFINITY, f64::min)
 }
 
 /// How far these runs move on their own, as a share: the spread each side shows, and how coarsely
 /// time is charged against the shorter run.
-fn noise_of(a: &[f64], b: &[f64]) -> f64 {
+pub(crate) fn noise_of(a: &[f64], b: &[f64]) -> f64 {
     let spread = |s: &[f64]| (median(s) - fastest(s)) / fastest(s).max(os::TICK);
     let coarse = 2.0 * os::TICK / fastest(a).min(fastest(b)).max(os::TICK);
     SMALLEST.max(spread(a)).max(spread(b)).max(coarse)
 }
 
 /// Which side is clearly faster, if the best and the typical run agree by more than `noise`.
-fn verdict(a: &[f64], b: &[f64], noise: f64) -> Option<&'static str> {
+pub(crate) fn verdict(a: &[f64], b: &[f64], noise: f64) -> Option<&'static str> {
     let by_best = fastest(a) / fastest(b).max(os::TICK);
     let by_median = median(a) / median(b).max(os::TICK);
     let over = 1.0 + noise;

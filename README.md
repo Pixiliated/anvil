@@ -180,6 +180,7 @@ decisions and findings with their history, and a review sheet for sign-off:
 | `anvil verify [--native]` | check, test and golden-check everything; findings go into the record |
 | `anvil review` | verify, then write `out/review.md` for a person to sign off |
 | `anvil mutate FILE` | mutation testing: change one operator, literal or call at a time; report each change no test or golden notices |
+| `anvil bench [f.anv]` | time each `[[bench]]` program against its Rust, C++, Python and Java versions; losing approved ground fails |
 | `anvil watch` | verify, and again after every change |
 | `anvil record query [KIND]` | milestones, decisions, findings or runs |
 

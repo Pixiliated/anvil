@@ -1,0 +1,55 @@
+// Spectral norm: the largest singular value of the infinite matrix a(i, j) = 1 / ((i + j)(i + j +
+// 1) / 2 + i + 1), cut to N by N, by ten rounds of multiplying by its transpose times itself; to 9
+// places. A small function called in a tight loop, and float sums.
+import std.list.{filled};
+
+fn a(i: i64, j: i64) -> f64 {
+    return 1.0 / to_f64((i + j) * (i + j + 1) / 2 + i + 1);
+}
+
+// a times v.
+fn times(v: [f64]) -> [f64] {
+    let n: i64 = v.len();
+    var out: [f64] = filled(x: 0.0, n: n);
+    for i in 0..n {
+        var sum: f64 = 0.0;
+        for j in 0..n {
+            sum = sum + a(i: i, j: j) * v[j];
+        }
+        out[i] = sum;
+    }
+    return out;
+}
+
+// a's transpose times v.
+fn times_transposed(v: [f64]) -> [f64] {
+    let n: i64 = v.len();
+    var out: [f64] = filled(x: 0.0, n: n);
+    for i in 0..n {
+        var sum: f64 = 0.0;
+        for j in 0..n {
+            sum = sum + a(i: j, j: i) * v[j];
+        }
+        out[i] = sum;
+    }
+    return out;
+}
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is the size");
+    };
+    var u: [f64] = filled(x: 1.0, n: n);
+    var v: [f64] = [];
+    for _ in 0..10 {
+        v = times_transposed(times(u));
+        u = times_transposed(times(v));
+    }
+    var vbv: f64 = 0.0;
+    var vv: f64 = 0.0;
+    for i in 0..n {
+        vbv = vbv + u[i] * v[i];
+        vv = vv + v[i] * v[i];
+    }
+    print(sqrt(vbv / vv).fixed(9));
+}

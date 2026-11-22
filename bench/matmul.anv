@@ -1,0 +1,43 @@
+// Matrix multiplication: two N by N matrices of numbers in [-0.5, 0.5) from the shared generator,
+// multiplied row by row (i, k, j); the sum of the product and its middle entry. Float multiply-adds
+// over flat arrays, the loop compilers turn into vector code.
+import std.list.{filled};
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn frac(x: i64) -> f64 {
+    return to_f64(x.unsigned_shr(11)) / 9007199254740992.0;
+}
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is the size");
+    };
+    var a: [f64] = [];
+    var b: [f64] = [];
+    var x: i64 = 42;
+    for _ in 0..n * n {
+        x = next(x);
+        a.push(frac(x) - 0.5);
+    }
+    for _ in 0..n * n {
+        x = next(x);
+        b.push(frac(x) - 0.5);
+    }
+    var c: [f64] = filled(x: 0.0, n: n * n);
+    for i in 0..n {
+        for k in 0..n {
+            let aik: f64 = a[i * n + k];
+            for j in 0..n {
+                c[i * n + j] = c[i * n + j] + aik * b[k * n + j];
+            }
+        }
+    }
+    var sum: f64 = 0.0;
+    for i in 0..n * n {
+        sum = sum + c[i];
+    }
+    print("{sum.fixed(6)} {c[n / 2 * n + n / 2].fixed(9)}");
+}

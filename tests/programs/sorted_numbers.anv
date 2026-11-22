@@ -1,0 +1,84 @@
+// `sorted()` of numbers in bulk (natively by their bits): negative, positive and equal numbers,
+// the extremes, and floats where -0.0 and 0.0 are equal and so keep the order they had.
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn in_order(xs: [i64]) -> bool {
+    for i in 1..xs.len() {
+        if xs[i - 1] > xs[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn main() uses io {
+    var xs: [i64] = [];
+    var x: i64 = 7;
+    for i in 0..3000 {
+        x = next(x);
+        if i % 5 == 0 {
+            xs.push(x % 10);
+        } else {
+            xs.push(x);
+        }
+    }
+    xs.push(-9223372036854775807 - 1);
+    xs.push(9223372036854775807);
+    xs.push(0);
+    let s: [i64] = xs.sorted();
+    var sum: i64 = 0;
+    for v in s {
+        sum = sum.wrapping_add(v);
+    }
+    print("{s.len()} {in_order(s)} {s[0]} {s[1]} {s[s.len() - 1]} {sum}");
+    print("{s[1490]} {s[1491]} {s[1492]} {xs.len() == s.len()}");
+    // The array sorted is still as it was: sorting gave a new one.
+    print("{xs[0]} {xs[1]} {xs[3002]}");
+    // Only small numbers: most bytes alike in every one.
+    var small: [i64] = [];
+    for i in 0..2000 {
+        small.push((i * 37) % 13 - 6);
+    }
+    let t: [i64] = small.sorted();
+    var weighed: i64 = 0;
+    for i in 0..t.len() {
+        weighed = weighed + i * t[i];
+    }
+    print("{t[0]} {t[153]} {t[154]} {t[1999]} {in_order(t)} {weighed}");
+    // Floats: the signs of zero say whether equal ones kept their order.
+    var fs: [f64] = [];
+    for i in 0..1200 {
+        if i % 4 == 0 {
+            fs.push(-0.0);
+        } else if i % 4 == 1 {
+            fs.push(0.0);
+        } else if i % 4 == 2 {
+            fs.push(to_f64(i) / 7.0 - 20.0);
+        } else {
+            fs.push(-1.0 / 0.0);
+        }
+    }
+    fs.push(1.0 / 0.0);
+    fs.push(-5.0e-324);
+    fs.push(5.0e-324);
+    let g: [f64] = fs.sorted();
+    print("{g[0]} {g[299]} {g[300]} {g[g.len() - 1]}");
+    var zeros: str = "";
+    for v in g {
+        if v == 0.0 {
+            zeros = zeros + "{v} ";
+        }
+    }
+    print(zeros.len());
+    print(zeros[0..24]);
+    var around: str = "";
+    for i in 0..g.len() {
+        if g[i] == 0.0 && (i == 0 || g[i - 1] != 0.0) {
+            around = "{g[i - 2]} {g[i - 1]} | {g[i + 600]} {g[i + 601]}";
+        }
+    }
+    print(around);
+}

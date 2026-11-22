@@ -1,0 +1,41 @@
+// parallel_map's workers all read one big map whose keys came in out of order: the map is put in
+// key order before they start (natively, two workers ordering it at once freed its elements under
+// each other), and every worker sees the same keys in order.
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn main() uses io {
+    var m: Map[i64, i64] = [:];
+    var x: i64 = 3;
+    for i in 0..20000 {
+        x = next(x);
+        m.set(key: x.unsigned_shr(40), value: i);
+    }
+    var names: Map[str, i64] = [:];
+    for i in 0..3000 {
+        x = next(x);
+        names.set(key: "n{x.unsigned_shr(50)}", value: i);
+    }
+    var work: [i64] = [];
+    for i in 0..256 {
+        work.push(i);
+    }
+    let seen: [i64] = work.parallel_map(fn(i: i64) -> i64 {
+        let keys: [i64] = m.keys();
+        let words: [str] = names.keys();
+        var ordered: i64 = 1;
+        for k in 1..keys.len() {
+            if keys[k - 1] >= keys[k] {
+                ordered = 0;
+            }
+        }
+        return ordered * (keys[i * 7 % keys.len()] + words[i % words.len()].len());
+    });
+    var total: i64 = 0;
+    for s in seen {
+        total = total + s;
+    }
+    print("{m.len()} {names.len()} {total}");
+}
