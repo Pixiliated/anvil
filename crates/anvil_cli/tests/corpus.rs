@@ -6037,6 +6037,7 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/else_edge.anv",
         "tests/programs/empty_arrays.anv",
         "tests/programs/split_views.anv",
+        "tests/programs/line_views.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(
@@ -6066,6 +6067,19 @@ fn split_fields_are_read_where_they_lie() {
     assert_eq!(c.matches("= anvil_str_split_views(").count(), 1, "{c}");
     assert_eq!(c.matches("= anvil_str_split(").count(), 1, "{c}");
     assert!(c.contains("anvil_str_parse_i64_range("), "{c}");
+    assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
+    // A split loop whose line is only measured and split into a view makes no line: its fields
+    // are views of the text itself.
+    p.write(
+        "src/lines.anv",
+        "fn main() uses io {\n    var t: i64 = 0;\n    for line in \"1,2\\n3,4\".split(\"\\n\") {\n        t = t + line.len();\n        let cells: [str] = line.split(\",\");\n        let v: i64 = cells[1].parse_i64() else {\n            continue;\n        };\n        t = t + v;\n    }\n    print(t);\n}\n",
+    );
+    let run = p.anvil(&["run", "src/lines.anv"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "12\n");
+    let exe = p.0.join(format!("lines{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/lines.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    assert!(!c.contains("= anvil_str_piece(") && c.contains("= anvil_str_split_views_range("), "{c}");
     assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
 }
 

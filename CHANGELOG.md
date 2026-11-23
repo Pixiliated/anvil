@@ -3,6 +3,13 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.87.0
+- Line views: `for line in text.split(sep)` whose line is only measured by `len`, parsed by
+  `parse_i64` or split into a split view makes no line, and the fields' views are of the text
+  itself, found without reading past the line (comma-separated numbers 1.05x as fast, build
+  against build).
+- No ratios approved again: other programs kept this machine busy; v0.85's stand.
+
 ## 0.86.0
 - A split only indexed, its pieces only parsed or measured, keeps where they lie (text, from, to)
   instead of making each piece: comma-separated numbers 1.09x as fast, build against build.

@@ -192,6 +192,7 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_split_find", &[I, I, I], &[I]),
     ("anvil_str_piece", &[I, I, I], &[I]),
     ("anvil_str_split_views", &[I, I, I, I], &[I]),
+    ("anvil_str_split_views_range", &[I, I, I, I, I, I], &[I]),
     ("anvil_str_parse_i64_range", &[I, I, I], &[I]),
     ("anvil_copy_bytes", &[I, I, I], &[]),
     ("anvil_str_cmp", &[I, I], &[I]),
@@ -868,6 +869,59 @@ fn views_only(n: LocalId, stmts: &[Stmt]) -> bool {
     })
 }
 
+/// The local `e` names whole (`Local` or `Move`), or `usize::MAX`.
+fn local_named(e: &Expr) -> LocalId {
+    match e.kind {
+        ExprKind::Local(l) | ExprKind::Move(l) => l,
+        _ => usize::MAX,
+    }
+}
+
+/// Whether a split loop's variable `v` is only measured by `len`, parsed by `parse_i64`, or split
+/// by a literal into a local that becomes a split view (`views_only`) in `body`: then the round
+/// needs no text of its own, only where the piece lies in the loop's text (`Gen::line_view`).
+fn line_view_only(v: LocalId, body: &[Stmt]) -> bool {
+    fn names(e: &Expr, v: LocalId) -> bool {
+        local_named(e) == v
+    }
+    fn expr(e: &Expr, v: LocalId) -> bool {
+        match &e.kind {
+            ExprKind::Builtin(Builtin::Len | Builtin::StrParseI64, args) if names(&args[0], v) => true,
+            ExprKind::Local(l) | ExprKind::Move(l) => *l != v,
+            ExprKind::Take { local, .. } if *local == v => false,
+            _ => children(e).into_iter().all(|c| expr(c, v)),
+        }
+    }
+    fn block(stmts: &[Stmt], v: LocalId) -> bool {
+        stmts.iter().enumerate().all(|(k, s)| match s {
+            Stmt::Let(f, e) => match &e.kind {
+                ExprKind::Builtin(Builtin::StrSplit { .. }, args) if names(&args[0], v) => {
+                    matches!(&args[1].kind, ExprKind::Str(sep) if !sep.is_empty()) && views_only(*f, &stmts[k + 1..])
+                }
+                _ => expr(e, v),
+            },
+            Stmt::Expr(e) | Stmt::Return(Some(e)) => expr(e, v),
+            Stmt::Assign(l, p, e, _) => {
+                *l != v
+                    && p.iter().all(|s| match s {
+                        Step::Index { index, .. } => expr(index, v),
+                        Step::Field(_) => true,
+                    })
+                    && expr(e, v)
+            }
+            Stmt::If(c, t, f) => expr(c, v) && block(t, v) && block(f, v),
+            Stmt::While(c, b) => expr(c, v) && block(b, v),
+            Stmt::For(_, a, b, body) => expr(a, v) && expr(b, v) && block(body, v),
+            Stmt::ForEach { iter, body, .. } => expr(iter, v) && block(body, v),
+            Stmt::Match { scrutinee, arms, .. } => expr(scrutinee, v) && arms.iter().all(|a| block(&a.body, v)),
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::Reached(_) | Stmt::Drop(_) | Stmt::Line(_) => {
+                true
+            }
+        })
+    }
+    block(body, v)
+}
+
 /// `text.split(sep)` with `sep` a literal that is not empty (an empty one panics, as the split
 /// before the loop does): the text and the separator.
 fn split_by_literal(e: &Expr) -> Option<(&Expr, &str)> {
@@ -1206,6 +1260,9 @@ struct Gen<'a, 'b> {
     direct_small: HashSet<*const Expr>,
     /// Locals holding split views (see `views_only`): (text, from, to) an element, not texts.
     views: HashSet<LocalId>,
+    /// Split loops' variables made no text (see `line_view_only`): the loop's `held` local, which
+    /// holds the text, and where the round's piece starts and ends.
+    line_views: HashMap<LocalId, (LocalId, Variable, Variable)>,
     /// How many loops the statement being written is in, for the release build's notes.
     loops_in: usize,
     storage: HashMap<unique::Key, Variable>,
@@ -1280,6 +1337,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             cleared: HashSet::new(),
             direct_small: HashSet::new(),
             views: HashSet::new(),
+            line_views: HashMap::new(),
             loops_in: 0,
             storage: HashMap::new(),
             ranges: HashMap::new(),
@@ -1893,10 +1951,19 @@ impl<'a, 'b> Gen<'a, 'b> {
     /// or freed (C++ reads fields where they lie, and so does this).
     fn split_views(&mut self, e: &Expr) -> Value {
         let ExprKind::Builtin(Builtin::StrSplit { message }, args) = &e.kind else { unreachable!("a split") };
-        let s = self.expr(&args[0])[0];
-        let sep = self.expr(&args[1])[0];
         let lay = vec![Scalar { ty: I, heap: true }, Scalar { ty: I, heap: false }, Scalar { ty: I, heap: false }];
         let info = self.be.layout_info("split view".into(), lay, 3 * SLOT);
+        // Of a line view: views of the loop's text itself, within the line.
+        if let Some((text, from, to)) = self.line_view(&args[0]) {
+            let sep = self.expr(&args[1])[0];
+            let ti = self.data_ptr(info);
+            let m = self.str_obj(message);
+            let out = self.call_rt("anvil_str_split_views_range", &[text, from, to, sep, ti, m]).unwrap();
+            self.release_one(sep);
+            return out;
+        }
+        let s = self.expr(&args[0])[0];
+        let sep = self.expr(&args[1])[0];
         let ti = self.data_ptr(info);
         let m = self.str_obj(message);
         let out = self.call_rt("anvil_str_split_views", &[s, sep, ti, m]).unwrap();
@@ -2704,6 +2771,15 @@ impl<'a, 'b> Gen<'a, 'b> {
         let pos = self.b.declare_var(I);
         let zero = self.b.ins().iconst(I, 0);
         self.b.def_var(pos, zero);
+        // A line only measured, parsed or split into views is no text of its own: the round keeps
+        // where it lies in the text `held` holds.
+        let viewed = line_view_only(var, body);
+        let (piece_from, piece_to) = (self.b.declare_var(I), self.b.declare_var(I));
+        if viewed {
+            self.b.def_var(piece_from, zero);
+            self.b.def_var(piece_to, zero);
+            self.line_views.insert(var, (held, piece_from, piece_to));
+        }
         let known = self.known.clone();
         let (header, more, body_b, exit) =
             (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
@@ -2719,7 +2795,13 @@ impl<'a, 'b> Gen<'a, 'b> {
         let len = self.b.ins().load(I, self.header, t, OBJ_LEN);
         let none = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, at, 0);
         let end = self.b.ins().select(none, len, at);
-        let piece = self.call_rt("anvil_str_piece", &[t, from, end]).unwrap();
+        let piece = if viewed {
+            self.b.def_var(piece_from, from);
+            self.b.def_var(piece_to, end);
+            self.b.ins().iconst(I, 0)
+        } else {
+            self.call_rt("anvil_str_piece", &[t, from, end]).unwrap()
+        };
         let after = self.b.ins().iadd_imm_s(at, sep.len() as i64);
         let last = self.b.ins().iconst(I, -1);
         let next = self.b.ins().select(none, last, after);
@@ -2733,11 +2815,21 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.block(body);
         self.loop_ifs.pop();
         self.loops.pop();
+        self.line_views.remove(&var);
         self.b.ins().jump(header, &[]);
         self.b.seal_block(header);
         self.b.switch_to_block(exit);
         self.b.seal_block(exit);
         self.known = known;
+    }
+
+    /// The text, start and end of a line view `e` reads (`Local` or `Move` of a split loop's
+    /// variable that made no text), if it reads one.
+    fn line_view(&mut self, e: &Expr) -> Option<(Value, Value, Value)> {
+        let (ExprKind::Local(l) | ExprKind::Move(l)) = e.kind else { return None };
+        let (held, from, to) = *self.line_views.get(&l)?;
+        let text = self.b.use_var(self.vars[held][0]);
+        Some((text, self.b.use_var(from), self.b.use_var(to)))
     }
 
     /// Room for `rounds` more elements in an array the loop's body pushes onto once a round, made
@@ -4871,6 +4963,17 @@ impl<'a, 'b> Gen<'a, 'b> {
                     (RESULT_OK, |_: &mut Self| vec![r]),
                     (RESULT_ERR, |g: &mut Self| vec![g.call_rt("anvil_file_error", &[]).unwrap()]),
                 );
+            }
+            Builtin::StrParseI64 | Builtin::Len if self.line_views.contains_key(&local_named(&bargs[0])) => {
+                let (text, from, to) = self.line_view(&bargs[0]).expect("a line view");
+                if let Builtin::Len = bi {
+                    return vec![self.b.ins().isub(to, from)];
+                }
+                let Ty::Enum(eid) = ty else { unreachable!("parse_i64 gives an option") };
+                let v = self.call_rt("anvil_str_parse_i64_range", &[text, from, to]).unwrap();
+                let ok = self.call_rt("anvil_parse_ok", &[]).unwrap();
+                let ok = self.b.ins().icmp_imm_s(IntCC::NotEqual, ok, 0);
+                return self.option(*eid, ok, |_| vec![v]);
             }
             Builtin::StrParseI64 | Builtin::Len if self.view_element(&bargs[0]).is_some() => {
                 let view = self.view_element(&bargs[0]).unwrap();

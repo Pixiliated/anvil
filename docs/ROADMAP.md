@@ -431,12 +431,17 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M86: Lines where they lie (v0.87)
+- [x] A split loop's line only measured, parsed or split into views makes no text; its fields are
+  views of the whole text (comma-separated numbers 1.05x as fast)
+- [ ] Left for next: approve the twelve again on a quiet machine; Rust's Fibonacci; the maps 1.1x
+  Rust's
+
 ## M85: Read where it lies (v0.86)
 - [x] Split views: a split only indexed and parsed or measured makes no pieces; comma-separated
   numbers 1.09x as fast
 - [x] `parse_i64`, `parse_f64`, `trim` borrow their text
-- [ ] Left for next: approve the twelve again on a quiet machine; the line itself is still made a
-  text a round (`for line in text.split(..)`); Rust's Fibonacci; the maps 1.1x Rust's
+- [x] Left for next: the line of a split loop (M86)
 
 ## M84: Nothing made for nothing (v0.85)
 - [x] `[]` is one static empty array of its type: binary trees 1.58x as fast, 0.90x Java's time

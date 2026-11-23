@@ -1394,17 +1394,42 @@ int64_t anvil_split_find(const AnvStr *s, const AnvStr *sep, int64_t at) { retur
 
 AnvStr *anvil_str_piece(const AnvStr *s, int64_t from, int64_t to) { return str_from(s->bytes + from, to - from); }
 
+AnvArr *anvil_str_split_views_range(AnvStr *s, int64_t from, int64_t to, const AnvStr *sep, const AnvTypeInfo *ti,
+                                    const AnvStr *message);
+
 /* `split` for a local that is only indexed and its pieces only parsed or measured (compiled
  * code's split views): each element is (s, from, to), s counted once an element, so no piece is a
  * text of its own; released as any array of such tuples is. `ti` is that tuple's. */
+/* find_at within s[..to]: an occurrence of t at or after `at` that ends by `to`, or -1; the search
+ * stops at `to`, so a line's fields are found without reading the lines after it. */
+static int64_t find_in(const AnvStr *s, const AnvStr *t, int64_t at, int64_t to) {
+    if (at + t->len > to) return -1;
+    if (t->len == 0) return at;
+    const char *p = s->bytes + at, *last = s->bytes + to - t->len;
+    while (p <= last) {
+        p = memchr(p, (unsigned char)t->bytes[0], (size_t)(last - p) + 1);
+        if (!p) return -1;
+        if (memcmp(p + 1, t->bytes + 1, (size_t)t->len - 1) == 0) return p - s->bytes;
+        p++;
+    }
+    return -1;
+}
+
 AnvArr *anvil_str_split_views(AnvStr *s, const AnvStr *sep, const AnvTypeInfo *ti, const AnvStr *message) {
+    return anvil_str_split_views_range(s, 0, s->len, sep, ti, message);
+}
+
+/* anvil_str_split_views of s[from..to], a line a split loop did not make (compiled code's line
+ * views): the pieces are views of s itself. */
+AnvArr *anvil_str_split_views_range(AnvStr *s, int64_t from, int64_t to, const AnvStr *sep, const AnvTypeInfo *ti,
+                                    const AnvStr *message) {
     if (sep->len == 0) anvil_panic(message);
     int64_t n = 1;
-    for (int64_t i = find_at(s, sep, 0); i >= 0; i = find_at(s, sep, i + sep->len)) n++;
+    for (int64_t i = find_in(s, sep, from, to); i >= 0; i = find_in(s, sep, i + sep->len, to)) n++;
     AnvArr *out = anvil_arr_new(ti, n);
-    int64_t *slot = (int64_t *)out->data, start = 0;
+    int64_t *slot = (int64_t *)out->data, start = from;
     for (int64_t k = 0; k < n; k++) {
-        int64_t i = k + 1 < n ? find_at(s, sep, start) : s->len;
+        int64_t i = k + 1 < n ? find_in(s, sep, start, to) : to;
         anvil_retain((AnvObj *)s);
         slot[3 * k] = (int64_t)(intptr_t)s;
         slot[3 * k + 1] = start;

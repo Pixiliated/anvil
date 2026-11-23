@@ -1,0 +1,51 @@
+// `for line in text.split(sep)` whose line is only measured by `len`, parsed by `parse_i64` or split
+// into a local only indexed and parsed (natively: no line made, only where it lies in the text),
+// beside a loop that prints its lines (which makes them). Empty lines, a last line with no line end,
+// empty text, separators of two bytes, and `break`, `continue` and `return` from inside.
+
+fn first_big(text: str, limit: i64) -> i64 {
+    for line in text.split("\n") {
+        let v: i64 = line.parse_i64() else {
+            continue;
+        };
+        if v > limit {
+            return v;
+        }
+    }
+    return -1;
+}
+
+fn main() uses io {
+    let table: str = "1,2,3\n\n40,x,60\n7,8,9";
+    var total: i64 = 0;
+    var sizes: i64 = 0;
+    var short: i64 = 0;
+    for line in table.split("\n") {
+        sizes = sizes + line.len();
+        if line.len() == 0 {
+            short = short + 1;
+            continue;
+        }
+        let cells: [str] = line.split(",");
+        for c in 0..cells.len() {
+            let v: i64 = cells[c].parse_i64() else {
+                continue;
+            };
+            total = total + v;
+        }
+    }
+    print("{total} {sizes} {short}");
+    print("{first_big(text: "3\nfour\n12\n99", limit: 10)} {first_big(text: "", limit: 0)}");
+    var count: i64 = 0;
+    for piece in "a||bb||||ccc".split("||") {
+        count = count + 10 + piece.len();
+        if piece.len() == 3 {
+            break;
+        }
+    }
+    print(count);
+    // These lines are printed, so they are made.
+    for line in "p\nq".split("\n") {
+        print("[{line}]");
+    }
+}

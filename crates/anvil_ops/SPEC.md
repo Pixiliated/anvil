@@ -1229,7 +1229,10 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
 - A local given `text.split(sep)` that is only indexed, each piece only parsed by `parse_i64` or
   measured by `len`, and itself only measured by `len`, holds where the pieces lie instead of the
   pieces: none is made, copied or freed (a million rows of four numbers parsed 1.09x as fast, as
-  C++ reads them where they lie). Anything else done with it keeps the pieces. `parse_i64`,
+  C++ reads them where they lie). Anything else done with it keeps the pieces. So does the line
+  of `for line in text.split(sep)` when it is only measured, parsed or split into such a local:
+  the round keeps where the line lies in the text, and its fields are views of the text itself
+  (comma-separated numbers 1.05x as fast again). `parse_i64`,
   `parse_f64` and `trim` read an element of a held array where it is, taking no count.
 - `[]` is one static empty array of its type, never made or freed; a write to it copies it first,
   as to any array another holds (binary trees, whose leaves are half their nodes, 1.58x as fast).

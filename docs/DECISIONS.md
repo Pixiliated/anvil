@@ -877,6 +877,14 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M86 (v0.87)
+
+- **A line view keeps nothing in its local.** The loop's `held` local already holds the text; the
+  round keeps where the line starts and ends, and the variable stays empty, so every way out of
+  the loop releases what it did before. Only `len`, `parse_i64` and a split into a view may read it.
+- **A field search stops at its line's end.** Searching the rest of the text for the last field of
+  every line would read the text once a line.
+
 ## M85 (v0.86)
 
 - **A split view is an ordinary array of (text, from, to).** Released as any array of such
