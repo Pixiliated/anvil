@@ -1,0 +1,16 @@
+// Fibonacci by plain recursion: fib(N) as fib(N - 1) + fib(N - 2), with no memory of earlier
+// answers. Calls and returns, nothing else.
+
+fn fib(n: i64) -> i64 {
+    if n < 2 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is which Fibonacci number");
+    };
+    print("fib({n}) = {fib(n)}");
+}

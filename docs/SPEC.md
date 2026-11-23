@@ -1218,10 +1218,18 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   loop whose calls of such a function take arguments that are straight lines in its counter
   (`a(i: i, j: j)`, `a(i: 2 * j - 7, j: i)`) tests once, before it starts, that they are within
   the bound at the first and last round, and then calls the small version itself, with no choice
-  made each round (the spectral norm from 1.33x C++'s time to as fast). A loop whose
+  made each round (the spectral norm from 1.33x C++'s time to as fast). So does any call whose
+  `i64` arguments what is known where it is made puts within the bound: inside `fib`'s small
+  version, past `if n < 2 { return n; }`, `fib(n - 1)` and `fib(n - 2)` call it again directly
+  (1.4x as fast). An `if` whose test came out false says so to what follows it, as one that came
+  out true says to its block. A loop whose
   rounds set `[f64]` elements at `[base + i]` from elements at such places, with `+ - * /` and
   values the loop does not change, runs two rounds at once, each lane the same IEEE operation (a
   matrix multiplication 1.4x as fast, as fast as Rust's).
+- `for piece in text.split(sep)` with a literal `sep` makes each piece as its round starts, not
+  all of them before the first (a million lines parsed 1.1x as fast). Writing a number into text
+  goes two digits at a time, and `parse_i64` tests for overflow only past 18 digits (the two made
+  a million rows of numbers written and parsed 1.3x as fast).
 - Both backends write the common case of some runtime work into the program itself. `s = s + x`
   onto text only `s` holds, with room, copies x's bytes there, and an x that is an element of a
   held array, a local or a literal costs no reference count (word counts' text built 1.5x as
@@ -1230,7 +1238,7 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   in an `if` or `while` test are jumps, with no truth value made between them (a Mandelbrot loop
   ran 6% faster, as fast as Rust's).
 - `anvil bench` times programs against their Rust, C++, Python and Java versions (see Tooling): the
-  Anvil repository's nine run in 0.93x Rust's time over all, 0.75x C++'s, 0.36x Java's and 0.03x
+  Anvil repository's twelve run in 0.99x Rust's time over all, 0.77x C++'s, 0.45x Java's and 0.03x
   Python's (geometric means, on one fast core of one Windows machine).
 - Measure with `anvil compare A.anv B.anv --release`, which charges CPU time on one core; a wall clock on a
   busy machine moves several times over. `anvil hot FILE --release` says where the time goes. Do not
@@ -1542,8 +1550,9 @@ there whose tool is not found fails, where otherwise it is said and skipped. `an
 times the same way and stores the ratios in `golden/FILE.bench`; after that, a ratio more than
 these runs move on their own (and at least 10%) above its approved one fails `bench`, as lost
 ground, and one as far below says it gained, to approve. The Anvil repository's `bench/` holds
-nine such programs: n-body, spectral norm, pancake flips, Mandelbrot, a sieve, sorting, word counts,
-a map of numbers and matrix multiplication.
+twelve such programs: n-body, spectral norm, pancake flips, Mandelbrot, a sieve, sorting, word
+counts, a map of numbers, matrix multiplication, binary trees, Fibonacci by recursion and
+comma-separated numbers parsed.
 
 `anvil measure` builds a program (or every project file with a main) and runs it natively under
 its golden's input, or under the `--input` and `-- ARGS` it is given, with one `parallel_map`

@@ -3,6 +3,18 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.83.0
+- `bench/` has three more programs in all five languages: binary trees (allocation and recursion),
+  Fibonacci by plain recursion (calls), and comma-separated numbers written and parsed (text).
+  Over the twelve, Anvil takes 0.99x Rust's time, 0.77x C++'s, 0.45x Java's and 0.03x Python's;
+  of the new ones, binary trees 0.77x Rust's, the numbers 0.99x (from 1.35x), Fibonacci 1.71x
+  (from 2.0x).
+- A call whose `i64` arguments are known small where it is made calls the small-argument version
+  itself; an `if` whose test came out false says so to what follows.
+- `for piece in text.split(sep)` with a literal separator makes each piece as its round starts.
+- Numbers are written into text two digits at a time; `parse_i64` tests for overflow only past 18
+  digits.
+
 ## 0.82.0
 - Over the nine programs in `bench/`, Anvil takes 0.93x Rust's time (it was 0.97x), 0.75x C++'s
   (0.77x), 0.36x Java's and 0.03x Python's. The spectral norm went from 1.33x C++'s time to 0.99x.

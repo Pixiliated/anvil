@@ -51,3 +51,15 @@ args = ["2000000"]
 [[bench]]
 file = "bench/matmul.anv"
 args = ["600"]
+
+[[bench]]
+file = "bench/binarytrees.anv"
+args = ["16"]
+
+[[bench]]
+file = "bench/fib.anv"
+args = ["38"]
+
+[[bench]]
+file = "bench/csvsum.anv"
+args = ["1000000"]

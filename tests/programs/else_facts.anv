@@ -1,0 +1,31 @@
+// What an `if` that returns early says about what follows it: past `if x < 1000 || x > 2000`, x is
+// between 1000 and 2000, so `x * 10000000000000000` overflows for every x that gets there, and
+// must be checked; past `if x < 5 || x > 5`, x is 5, and so is the overflow (natively a release
+// build reasons about ranges this way).
+
+fn banded(x: i64) -> i64 {
+    if x < 1000 || x > 2000 {
+        return 0;
+    }
+    return x * 10000000000000000;
+}
+
+fn inside(x: i64) -> i64 {
+    if !(x >= 0 && x <= 9) {
+        return -1;
+    }
+    return x * 1000000000000000000;
+}
+
+fn exactly(x: i64) -> i64 {
+    if x < 5 || x > 5 {
+        return 0;
+    }
+    return x * 2000000000000000000;
+}
+
+fn main() uses io {
+    print("{banded(5)} {banded(5000)} {inside(7)} {inside(-3)} {inside(12)}");
+    print("{exactly(4)} {exactly(6)}");
+    print(exactly(5));
+}

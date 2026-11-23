@@ -1,0 +1,42 @@
+// Comma-separated numbers: N rows of four numbers from the shared generator, some negative,
+// written as text, then split into lines and fields, each field parsed and its column summed.
+// Writing numbers as text, splitting and parsing, nothing else.
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is how many rows");
+    };
+    var text: str = "";
+    var x: i64 = 7;
+    for _ in 0..n {
+        for c in 0..4 {
+            x = next(x);
+            let v: i64 = x.unsigned_shr(34) - 500000000;
+            if c > 0 {
+                text = text + ",";
+            }
+            text = text + "{v}";
+        }
+        text = text + "\n";
+    }
+    var sums: [i64] = [0, 0, 0, 0];
+    var rows: i64 = 0;
+    for line in text.split("\n") {
+        if line.len() == 0 {
+            continue;
+        }
+        let fields: [str] = line.split(",");
+        for c in 0..4 {
+            let v: i64 = fields[c].parse_i64() else {
+                panic("a field that is not a number");
+            };
+            sums[c] = sums[c] + v;
+        }
+        rows = rows + 1;
+    }
+    print("{rows} rows, {text.len()} bytes; sums {sums[0]} {sums[1]} {sums[2]} {sums[3]}");
+}

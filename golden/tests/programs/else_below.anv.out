@@ -1,0 +1,4 @@
+exit: 101
+panic: integer overflow in `-` at tests/programs/else_below.anv:8:12
+---
+0 -15 -9223372036854775808

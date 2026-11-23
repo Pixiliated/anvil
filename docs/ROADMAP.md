@@ -431,14 +431,26 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M82: More of what programs do (v0.83)
+- [x] Three more benchmarks in all five languages: binary trees, Fibonacci, comma-separated numbers
+- [x] Over the twelve: 0.99x Rust's time, 0.77x C++'s, 0.45x Java's, 0.03x Python's
+- [x] Calls known small where they are made call the small version; an `if` that came out false
+  says so; `for` over a split makes a piece a round; digits two at a time; `parse_i64` cheaper
+- [x] Measured and left: maps holding their elements in the table (no faster: the processor runs
+  the lookups of different keys at once, so the second read costs nothing)
+- [ ] Left for next: Fibonacci takes 1.71x Rust's time, which turns one of its two calls into a loop
+  by adding up in another order, something checked overflow forbids (the order decides which sum
+  overflows); maps of many keys grow by rehashing (about a third of building the map of numbers);
+  Java builds and drops binary trees in 0.79x Anvil's time (its collector frees young objects
+  together, where Anvil frees each node as its count reaches zero); C++ parses the numbers in
+  0.68x Anvil's time (it reads fields where they lie, where `split` makes each a text of its own)
+
 ## M81: Closer to C++ (v0.82)
 - [x] Anvil from 0.97x to 0.93x Rust's time and from 0.77x to 0.75x C++'s over the nine
 - [x] Loops call small-argument versions themselves when a test before them shows every round's
   arguments are small: the spectral norm from 1.33x C++'s time to 0.99x
 - [x] Map lookups of the key after the last one found need no search
-- [ ] Left for next: word counts take 1.10x Rust's time and the map of numbers 1.12x: a found key
-  costs two reads that miss the cache (the table, then the element) where Rust's costs one; a
-  table holding the elements themselves, with key order kept apart, would cost one
+- [x] Left for next: the maps (measured in M82: the second read costs nothing)
 
 ## M80: Faster than Rust (v0.81)
 - [x] Anvil from 1.06x to 0.97x Rust's time over the nine (geometric mean): faster than Rust

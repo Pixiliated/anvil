@@ -1,0 +1,59 @@
+// `for piece in text.split(sep)` with a literal separator, natively making each piece as its round
+// starts: empty text, a separator at either end or doubled, separators of several bytes,
+// `break`, `continue` and `return` part way, the text's local changed in the loop (the pieces are
+// still the old text's), and loops inside loops.
+
+fn first_long(text: str) -> str {
+    for word in text.split(" ") {
+        if word.len() > 3 {
+            return word;
+        }
+    }
+    return "none";
+}
+
+fn main() uses io {
+    var shown: str = "";
+    for piece in "".split(",") {
+        shown = shown + "[{piece}]";
+    }
+    for piece in ",a,,b,".split(",") {
+        shown = shown + "[{piece}]";
+    }
+    print(shown);
+    var parts: str = "";
+    for piece in "one::two:three::::four".split("::") {
+        parts = parts + "<{piece}>";
+    }
+    for piece in "no separator here".split("|") {
+        parts = parts + "<{piece}>";
+    }
+    print(parts);
+    var text: str = "a b c d e f";
+    var seen: str = "";
+    for w in text.split(" ") {
+        text = text + " more";
+        if w == "b" {
+            continue;
+        }
+        if w == "e" {
+            break;
+        }
+        seen = seen + w;
+    }
+    print("{seen} {text.len()}");
+    print("{first_long("an old brown fox")} {first_long("a b")}");
+    let grid: str = "1,2,3\n4,5,6\n\n7,8,9";
+    var total: i64 = 0;
+    var rows: i64 = 0;
+    for row in grid.split("\n") {
+        rows = rows + 1;
+        for cell in row.split(",") {
+            let v: i64 = cell.parse_i64() else {
+                continue;
+            };
+            total = total + v * rows;
+        }
+    }
+    print("{rows} {total}");
+}

@@ -877,6 +877,19 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M82 (v0.83)
+
+- **The benchmarks grew where Anvil was untested.** Allocation, deep recursion and text parsing
+  showed two real gaps (Fibonacci 2.0x Rust's time, parsing 1.35x) that the nine had not.
+- **A one-miss map was measured first and not built.** Keys and values in the table, beside
+  their hashes or with them, ran the map of numbers no faster than the table pointing at the
+  elements: the processor overlaps the lookups of different keys.
+- **Fibonacci's two calls stay two.** LLVM turns one into a loop by summing in another order; with
+  every `+` checked, the order decides which sum overflows, so the result could differ.
+- **A split loop holds the text, not the pieces.** `held`, released as before on every way out,
+  keeps the text alive, so `break`, `continue` and `return` need nothing new.
+- **calloc for map tables was measured and taken out.** No faster: the C library zeroes it anyway.
+
 ## M81 (v0.82)
 
 - **A loop's calls choose their version once.** The dispatcher's test of every argument, each

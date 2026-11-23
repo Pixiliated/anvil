@@ -1,0 +1,15 @@
+// Past `if x < 0 { return 0; }`, x can be 0 itself, so `x - 1 - 9223372036854775807 - 1`, which
+// fits for every x from 1 up, must still be checked at 0 (natively a release build knows that a
+// false `<` leaves `>=`, not `>`).
+
+fn edge(x: i64) -> i64 {
+    if x < 0 {
+        return 0;
+    }
+    return x - 1 - 9223372036854775807 - 1;
+}
+
+fn main() uses io {
+    print("{edge(-4)} {edge(1)} {edge(9223372036854775807)}");
+    print(edge(0));
+}

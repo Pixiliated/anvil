@@ -1,0 +1,40 @@
+// Binary trees: complete binary trees built bottom up and walked to count their nodes, many short
+// lived trees of each depth beside one long lived one. Allocation and recursion, nothing else.
+
+struct Tree {
+    kids: [Tree],
+}
+
+fn make(depth: i64) -> Tree {
+    if depth == 0 {
+        return Tree { kids: [] };
+    }
+    return Tree { kids: [make(depth - 1), make(depth - 1)] };
+}
+
+fn check(t: Tree) -> i64 {
+    if t.kids.len() == 0 {
+        return 1;
+    }
+    return 1 + check(t.kids[0]) + check(t.kids[1]);
+}
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is the largest depth");
+    };
+    let stretch: Tree = make(n + 1);
+    print("stretch tree of depth {n + 1}: {check(stretch)} nodes");
+    let long_lived: Tree = make(n);
+    var depth: i64 = 4;
+    while depth <= n {
+        let rounds: i64 = 1 << (n - depth + 4);
+        var nodes: i64 = 0;
+        for _ in 0..rounds {
+            nodes = nodes + check(make(depth));
+        }
+        print("{rounds} trees of depth {depth}: {nodes} nodes");
+        depth = depth + 2;
+    }
+    print("long lived tree of depth {n}: {check(long_lived)} nodes");
+}

@@ -1,0 +1,37 @@
+// Recursive calls whose arguments are known small where they are made (natively the small
+// version calling itself), what an `if` that returns says about what follows it (`n >= 2`, or
+// both of an `||` false), and an overflow that must still be caught: a value only known to be at
+// most 100 can still be very negative.
+
+fn fib(n: i64) -> i64 {
+    if n < 2 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn walk(n: i64, step: i64) -> i64 {
+    if n <= 0 || step <= 0 {
+        return 0;
+    }
+    return 1 + walk(n: n - step, step: step);
+}
+
+fn capped(x: i64) -> i64 {
+    if x > 100 {
+        return 0;
+    }
+    return x * 100000000;
+}
+
+fn main() uses io {
+    print("{fib(25)} {fib(1)} {fib(-3)}");
+    print("{walk(n: 1000, step: 7)} {walk(n: -5, step: 2)} {walk(n: 3000000000, step: 1000000000)}");
+    print("{capped(50)} {capped(500)} {capped(-92233720368)}");
+    var fast: i64 = 0;
+    for k in 85..95 {
+        fast = fib(k % 3 + 20) + fast;
+    }
+    print(fast);
+    print(capped(-92233720369));
+}

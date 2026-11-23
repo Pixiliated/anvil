@@ -1,0 +1,14 @@
+// Past `if x >= 0 { return 0; }`, x is negative, as low as the lowest i64, so `x - 10` must still
+// be checked (natively a release build knows only what the `if` really says).
+
+fn below(x: i64) -> i64 {
+    if x >= 0 {
+        return 0;
+    }
+    return x - 10;
+}
+
+fn main() uses io {
+    print("{below(5)} {below(-5)} {below(-9223372036854775798)}");
+    print(below(-9223372036854775807 - 1));
+}

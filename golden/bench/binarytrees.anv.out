@@ -1,0 +1,7 @@
+exit: 0
+---
+stretch tree of depth 9: 1023 nodes
+256 trees of depth 4: 7936 nodes
+64 trees of depth 6: 8128 nodes
+16 trees of depth 8: 8176 nodes
+long lived tree of depth 8: 511 nodes

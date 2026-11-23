@@ -6005,6 +6005,12 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/sorted_buckets.anv",
         "tests/programs/appends_in_place.anv",
         "tests/programs/filled_scalars.anv",
+        "tests/programs/recursion_small.anv",
+        "tests/programs/split_loops.anv",
+        "tests/programs/number_text.anv",
+        "tests/programs/else_facts.anv",
+        "tests/programs/else_below.anv",
+        "tests/programs/else_edge.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(

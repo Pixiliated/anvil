@@ -189,6 +189,8 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_str_append_borrowed", &[I, I], &[I]),
     ("anvil_arr_reserve", &[I, I], &[]),
     ("anvil_arr_filled", &[I, I, I], &[I]),
+    ("anvil_split_find", &[I, I, I], &[I]),
+    ("anvil_str_piece", &[I, I, I], &[I]),
     ("anvil_copy_bytes", &[I, I, I], &[]),
     ("anvil_str_cmp", &[I, I], &[I]),
     ("anvil_str_from_i64", &[I], &[I]),
@@ -803,6 +805,14 @@ fn same_value(a: &Expr, b: &Expr) -> bool {
         (ExprKind::Field(x, i), ExprKind::Field(y, j)) => i == j && same_value(x, y),
         _ => false,
     }
+}
+
+/// `text.split(sep)` with `sep` a literal that is not empty (an empty one panics, as the split
+/// before the loop does): the text and the separator.
+fn split_by_literal(e: &Expr) -> Option<(&Expr, &str)> {
+    let ExprKind::Builtin(Builtin::StrSplit { .. }, args) = &e.kind else { return None };
+    let ExprKind::Str(sep) = &args[1].kind else { return None };
+    (!sep.is_empty()).then_some((&args[0], sep.as_str()))
 }
 
 /// Whether `stmts`, a loop's body (`nested`: a loop's inside it), can leave the loop before its
@@ -1646,6 +1656,34 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
     }
 
+    /// What `c` having just come out false says (see `learn`): `if n < 2 { return n; }` leaves
+    /// `n >= 2` for what follows.
+    fn learn_not(&mut self, c: &Expr) {
+        if self.be.c.is_none() {
+            return;
+        }
+        match &c.kind {
+            ExprKind::Or(a, b) => {
+                self.learn_not(a);
+                self.learn_not(b);
+            }
+            ExprKind::Not(x) => self.learn(x),
+            ExprKind::Cmp(op, l, r) if l.ty == Ty::I64 => {
+                let flipped = match op {
+                    CmpOp::Lt => CmpOp::Ge,
+                    CmpOp::Le => CmpOp::Gt,
+                    CmpOp::Gt => CmpOp::Le,
+                    CmpOp::Ge => CmpOp::Lt,
+                    CmpOp::Eq => CmpOp::Ne,
+                    CmpOp::Ne => CmpOp::Eq,
+                };
+                let opposite = Expr { kind: ExprKind::Cmp(flipped, l.clone(), r.clone()), ty: Ty::Bool };
+                self.learn(&opposite);
+            }
+            _ => {}
+        }
+    }
+
     /// What `c` having just come out true says about the locals it compares, in a release build.
     fn learn(&mut self, c: &Expr) {
         if self.be.c.is_none() {
@@ -1656,6 +1694,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.learn(a);
                 self.learn(b);
             }
+            ExprKind::Not(x) => self.learn_not(x),
             ExprKind::Cmp(op, l, r) if l.ty == Ty::I64 => {
                 let (a, b) = (self.range(l), self.range(r));
                 let (lowest, highest) = (range::ANY.0, range::ANY.1);
@@ -2080,6 +2119,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let after_then = std::mem::replace(&mut self.known, known);
                 self.b.switch_to_block(else_b);
                 self.b.seal_block(else_b);
+                self.learn_not(c);
                 self.block(e);
                 self.b.ins().jump(merge, &[]);
                 self.b.switch_to_block(merge);
@@ -2159,6 +2199,10 @@ impl<'a, 'b> Gen<'a, 'b> {
                 }
                 self.done_when(&when);
                 self.known = known;
+            }
+            Stmt::ForEach { var, held, iter, body } if split_by_literal(iter).is_some() => {
+                let (text, sep) = split_by_literal(iter).unwrap();
+                self.split_loop(*var, *held, text, sep, body);
             }
             Stmt::ForEach { var, held, iter, body } => {
                 let arr = self.expr(iter);
@@ -2478,6 +2522,57 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.seal_block(exit);
     }
 
+    /// `for piece in text.split(sep)`, `sep` a literal: each piece is made as its round starts, not
+    /// all of them before the first (an array of a million lines made and let go of, and the
+    /// lines made far from where the next round's go). `held`, which would hold the pieces, holds
+    /// the text instead: a change to the text's local in the body copies it, as it would have
+    /// left the pieces, and `held` is let go of after the loop, or on a `return`, as ever.
+    fn split_loop(&mut self, var: LocalId, held: LocalId, text: &Expr, sep: &str, body: &[Stmt]) {
+        let t = self.expr(text)[0];
+        let slot = self.vars[held][0];
+        let old = self.b.use_var(slot);
+        self.release_one(old);
+        self.b.def_var(slot, t);
+        let sep_obj = self.str_obj(sep);
+        let pos = self.b.declare_var(I);
+        let zero = self.b.ins().iconst(I, 0);
+        self.b.def_var(pos, zero);
+        let known = self.known.clone();
+        let (header, more, body_b, exit) =
+            (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.ins().jump(header, &[]);
+        self.b.switch_to_block(header);
+        let from = self.b.use_var(pos);
+        let done = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, from, 0);
+        self.b.ins().brif(done, exit, &[], more, &[]);
+        self.b.switch_to_block(more);
+        self.b.seal_block(more);
+        let t = self.b.use_var(slot);
+        let at = self.call_rt("anvil_split_find", &[t, sep_obj, from]).unwrap();
+        let len = self.b.ins().load(I, self.header, t, OBJ_LEN);
+        let none = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, at, 0);
+        let end = self.b.ins().select(none, len, at);
+        let piece = self.call_rt("anvil_str_piece", &[t, from, end]).unwrap();
+        let after = self.b.ins().iadd_imm_s(at, sep.len() as i64);
+        let last = self.b.ins().iconst(I, -1);
+        let next = self.b.ins().select(none, last, after);
+        self.b.def_var(pos, next);
+        self.store_local(var, 0, &[piece]);
+        self.b.ins().jump(body_b, &[]);
+        self.b.switch_to_block(body_b);
+        self.b.seal_block(body_b);
+        self.loops.push((header, exit));
+        self.loop_ifs.push(self.in_if);
+        self.block(body);
+        self.loop_ifs.pop();
+        self.loops.pop();
+        self.b.ins().jump(header, &[]);
+        self.b.seal_block(header);
+        self.b.switch_to_block(exit);
+        self.b.seal_block(exit);
+        self.known = known;
+    }
+
     /// Room for `rounds` more elements in an array the loop's body pushes onto once a round, made
     /// before the loop: it grows once instead of doubling its way there, copying as it goes (5
     /// million pushes of numbers: 40 MB copied and as much fresh memory touched). Only when every
@@ -2760,6 +2855,17 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.require(alone, checked);
             }
         }
+    }
+
+    /// Whether a call of `fid` with these arguments can call its small-argument version itself:
+    /// what is known here puts every `i64` argument within the bound (inside `fib`'s small version,
+    /// past `if n < 2 { return n; }`, `n - 1` and `n - 2` are).
+    fn surely_small(&self, fid: FuncId, args: &[Expr]) -> bool {
+        let Some((_, _, bound)) = self.be.small.get(&fid) else { return false };
+        args.iter().filter(|a| a.ty == Ty::I64).all(|a| {
+            let (lo, hi) = self.range(a);
+            -*bound <= lo && hi <= *bound
+        })
     }
 
     /// Goes to `checked` unless every `i64` argument of each call is within its function's small
@@ -3113,7 +3219,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             ExprKind::Call(fid, call_args, _) => {
                 let (vals, owned) = self.direct_args(*fid, call_args);
-                let f = if self.direct_small.contains(&(e as *const Expr)) {
+                let f = if self.direct_small.contains(&(e as *const Expr)) || self.surely_small(*fid, call_args) {
                     let small = self.be.small[fid].0;
                     self.be.module.declare_func_in_func(small, self.b.func)
                 } else {

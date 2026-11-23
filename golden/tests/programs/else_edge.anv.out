@@ -1,0 +1,4 @@
+exit: 101
+panic: integer overflow in `-` at tests/programs/else_edge.anv:9:12
+---
+0 -9223372036854775808 -2

@@ -1,0 +1,69 @@
+// Numbers to text and back at the edges: the extremes, every length of digits around where
+// writing goes two digits at a time, and parsing up to 18 digits (no test of the limit) and past
+// them (tested digit by digit), with what is refused.
+
+fn main() uses io {
+    let shown: [i64] = [
+        0,
+        7,
+        9,
+        10,
+        42,
+        99,
+        100,
+        101,
+        999,
+        1000,
+        12345,
+        -1,
+        -9,
+        -10,
+        -99,
+        -100,
+        -101,
+        9223372036854775807,
+    ];
+    var line: str = "";
+    for v in shown {
+        line = line + "{v} ";
+    }
+    print(line);
+    let lowest: i64 = -9223372036854775807 - 1;
+    print("{lowest} {lowest + 1}");
+    var tens: str = "";
+    var p: i64 = 1;
+    for _ in 0..19 {
+        tens = tens + "{p}|{p - 1}|{-p} ";
+        if p <= 922337203685477580 {
+            p = p * 10;
+        }
+    }
+    print(tens);
+    let inputs: [str] = [
+        "0",
+        "-0",
+        "007",
+        "999999999999999999",
+        "-999999999999999999",
+        "1000000000000000000",
+        "9223372036854775807",
+        "9223372036854775808",
+        "-9223372036854775808",
+        "-9223372036854775809",
+        "00000000000000000000000042",
+        "99999999999999999999",
+        "",
+        "-",
+        "+1",
+        " 1",
+        "12a",
+        "1.5",
+        "-12345678901234567",
+    ];
+    for s in inputs {
+        match s.parse_i64() {
+            Some(v) => { print("[{s}] {v}"); }
+            None => { print("[{s}] none"); }
+        }
+    }
+}
