@@ -1226,6 +1226,8 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   rounds set `[f64]` elements at `[base + i]` from elements at such places, with `+ - * /` and
   values the loop does not change, runs two rounds at once, each lane the same IEEE operation (a
   matrix multiplication 1.4x as fast, as fast as Rust's).
+- `[]` is one static empty array of its type, never made or freed; a write to it copies it first,
+  as to any array another holds (binary trees, whose leaves are half their nodes, 1.58x as fast).
 - An element of an array a local holds, passed to a function that only reads that parameter
   (`size(t.kids[k])`), is passed with no count of its own when no argument of the call changes
   anything: a tree walked through its children counts nothing up or down (binary trees built and
@@ -1233,7 +1235,8 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
 - `for piece in text.split(sep)` with a literal `sep` makes each piece as its round starts, not
   all of them before the first (a million lines parsed 1.1x as fast). Writing a number into text
   goes two digits at a time, and `parse_i64` tests for overflow only past 18 digits (the two made
-  a million rows of numbers written and parsed 1.3x as fast).
+  a million rows of numbers written and parsed 1.3x as fast), now eight digits a step as four
+  pairs that do not wait on each other (numbers written 1.23x as fast again).
 - Both backends write the common case of some runtime work into the program itself. `s = s + x`
   onto text only `s` holds, with room, copies x's bytes there, and an x that is an element of a
   held array, a local or a literal costs no reference count (word counts' text built 1.5x as
@@ -1242,7 +1245,7 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   in an `if` or `while` test are jumps, with no truth value made between them (a Mandelbrot loop
   ran 6% faster, as fast as Rust's).
 - `anvil bench` times programs against their Rust, C++, Python and Java versions (see Tooling): the
-  Anvil repository's twelve run in 0.99x Rust's time over all, 0.77x C++'s, 0.45x Java's and 0.03x
+  Anvil repository's twelve run in 0.94x Rust's time over all, 0.75x C++'s, 0.44x Java's and 0.03x
   Python's (geometric means, on one fast core of one Windows machine).
 - Measure with `anvil compare A.anv B.anv --release`, which charges CPU time on one core; a wall clock on a
   busy machine moves several times over. `anvil hot FILE --release` says where the time goes. Do not

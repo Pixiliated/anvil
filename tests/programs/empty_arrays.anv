@@ -1,0 +1,70 @@
+// `[]` is one static empty array of its type natively, never made or freed, which every write
+// copies first: pushed to in and out of loops, kept in structs, maps and other arrays, handed to
+// functions that change their copy, returned, joined, sorted, reversed, compared and popped.
+
+struct Bag {
+    items: [i64],
+    names: [str],
+}
+
+fn filled_up(xs: [i64], n: i64) -> [i64] {
+    var ys: [i64] = xs;
+    for i in 0..n {
+        ys.push(i);
+    }
+    return ys;
+}
+
+fn nothing() -> [i64] {
+    return [];
+}
+
+fn main() uses io {
+    var a: [i64] = [];
+    a.push(1);
+    var b: [i64] = [];
+    for i in 0..5 {
+        b.push(i * i);
+    }
+    var c: [i64] = nothing();
+    c.push(7);
+    let d: [i64] = nothing();
+    print("{a.len()} {b.len()} {b[4]} {c[0]} {d.len()}");
+    // The same empty array, many times over, each one written apart.
+    var rows: [[i64]] = [[], [], []];
+    rows[1].push(10);
+    rows[2] = filled_up(xs: rows[2], n: 3);
+    print("{rows[0].len()} {rows[1][0]} {rows[2].len()} {rows[2][2]}");
+    var bag: Bag = Bag { items: [], names: [] };
+    let before: Bag = bag;
+    bag.items.push(3);
+    bag.names.push("x");
+    print("{bag.items.len()} {bag.names[0]} {before.items.len()} {before.names.len()}");
+    var m: Map[str, [i64]] = [:];
+    m.set(key: "k", value: []);
+    var got: [i64] = m.get("k") else {
+        panic("no k");
+    };
+    got.push(4);
+    m.set(key: "j", value: got);
+    let k: [i64] = m.get("k") else {
+        panic("no k");
+    };
+    print("{k.len()} {got.len()}");
+    let joined: [i64] = nothing() + [1, 2];
+    let back: [i64] = [1] + [];
+    let none: [i64] = [];
+    print("{joined.len()} {back.len()} {none.sorted().len()} {none.reversed().len()} {none == []} {none == [5]}");
+    var shrink: [i64] = [];
+    for _ in 0..3 {
+        shrink = [];
+        shrink.push(9);
+    }
+    print("{shrink.len()} {shrink[0]}");
+    var empty: [str] = [];
+    let total: i64 = empty.len();
+    empty.push("y");
+    print("{total} {empty[0]}");
+    var last: [i64] = [];
+    print(last.pop());
+}

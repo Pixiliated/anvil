@@ -431,6 +431,14 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M84: Nothing made for nothing (v0.85)
+- [x] `[]` is one static empty array of its type: binary trees 1.58x as fast, 0.90x Java's time
+- [x] Numbers written eight digits a step (1.23x as fast)
+- [x] The twelve approved again: 0.94x Rust's time, 0.75x C++'s, 0.44x Java's, 0.03x Python's
+- [ ] Left for next: C++ parses comma-separated numbers in about 0.65x Anvil's time (it reads fields
+  where they lie); Rust's Fibonacci in about 0.64x (see M82); the maps of numbers and words
+  1.1x Rust's
+
 ## M83: Fewer counts, honest timings (v0.84)
 - [x] Elements passed to functions that only read them take no count (binary trees 1.06x to
   1.16x as fast)
@@ -439,8 +447,7 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Measured and left: Fibonacci with one call made a loop (the overflow of its sums kept exact,
   as checked arithmetic needs): no faster with MSVC, whose calls cost little; releasing an
   object's last child by looping instead of calling: no faster
-- [ ] Left for next: approve the twelve again on a quiet machine; Java on binary trees and C++ on
-  parsing, as in M82
+- [x] Left for next: approved again in M84; Java on binary trees closed in M84
 
 ## M82: More of what programs do (v0.83)
 - [x] Three more benchmarks in all five languages: binary trees, Fibonacci, comma-separated numbers

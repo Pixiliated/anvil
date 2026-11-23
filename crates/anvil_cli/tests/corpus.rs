@@ -6035,6 +6035,7 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/else_facts.anv",
         "tests/programs/else_below.anv",
         "tests/programs/else_edge.anv",
+        "tests/programs/empty_arrays.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(

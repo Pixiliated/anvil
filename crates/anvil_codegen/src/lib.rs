@@ -294,6 +294,7 @@ const SLOT: i64 = 8;
 const FN_CODE: i32 = 24;
 const FN_ENV: i64 = 32;
 const KIND_FN: i64 = 2;
+const KIND_ARR: i64 = 1;
 
 struct Backend {
     /// Which functions always return an array or map with one reference (see `unique`).
@@ -318,6 +319,8 @@ struct Backend {
     thunks: HashMap<FuncId, ClFuncId>,
     pending_thunks: Vec<(FuncId, ClFuncId)>,
     fn_objects: HashMap<ClFuncId, DataId>,
+    /// The static empty array of each element type (see `empty_array`).
+    empty_arrays: HashMap<String, DataId>,
     /// parallel_map's workers by (element, result) type, and those declared but not yet generated.
     workers: HashMap<String, ClFuncId>,
     pending_workers: Vec<(ClFuncId, Ty, Ty)>,
@@ -380,6 +383,7 @@ fn compile(
         thunks: HashMap::new(),
         pending_thunks: Vec::new(),
         fn_objects: HashMap::new(),
+        empty_arrays: HashMap::new(),
         workers: HashMap::new(),
         pending_workers: Vec::new(),
         c: release.then(c::CProgram::default),
@@ -926,6 +930,31 @@ impl Backend {
         desc.write_function_addr(FN_CODE as u32, f);
         self.define_data(id, &desc);
         self.fn_objects.insert(code, id);
+        id
+    }
+
+    /// The static empty array of `elem`s (refcount -1, never freed): what `[]` gives, so an empty
+    /// array is not made and freed each time (a binary tree's leaves are half its nodes). A write
+    /// to one copies it first, as to any array another holds: `[]` is not fresh (`is_fresh`).
+    fn empty_array(&mut self, program: &Program, elem: &Ty) -> DataId {
+        let key = format!("{elem:?}");
+        if let Some(id) = self.empty_arrays.get(&key) {
+            return *id;
+        }
+        let ti = self.type_info(program, elem);
+        let name = format!("anvil_empty_{}", self.empty_arrays.len());
+        let id = self.module.declare_data(&name, Linkage::Local, true, false).expect("declare empty array");
+        let mut bytes = Vec::new();
+        bytes.extend((-1i64).to_le_bytes());
+        bytes.extend(KIND_ARR.to_le_bytes());
+        bytes.extend([0u8; 32]);
+        let mut desc = DataDescription::new();
+        desc.set_align(8);
+        desc.define(bytes.into_boxed_slice());
+        let gv = self.module.declare_data_in_data(ti, &mut desc);
+        desc.write_data_addr(32, gv, 0);
+        self.define_data(id, &desc);
+        self.empty_arrays.insert(key, id);
         id
     }
 
@@ -3295,6 +3324,11 @@ impl<'a, 'b> Gen<'a, 'b> {
                     vals.extend(self.expr(f));
                 }
                 vals
+            }
+            ExprKind::ArrayLit(elems) if elems.is_empty() => {
+                let Ty::Array(elem) = &e.ty else { unreachable!() };
+                let empty = self.be.empty_array(self.program, elem);
+                vec![self.data_ptr(empty)]
             }
             ExprKind::ArrayLit(elems) => {
                 let Ty::Array(elem) = &e.ty else { unreachable!() };

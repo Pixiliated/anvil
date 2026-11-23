@@ -908,7 +908,9 @@ pub(crate) fn is_fresh(e: &Expr, fresh: &[bool]) -> bool {
         return false;
     }
     match &e.kind {
-        ExprKind::ArrayLit(_) | ExprKind::MapLit { .. } | ExprKind::Slice { .. } => true,
+        // `[]` is the one static empty array of its type, which a write copies first.
+        ExprKind::ArrayLit(es) => !es.is_empty(),
+        ExprKind::MapLit { .. } | ExprKind::Slice { .. } => true,
         ExprKind::Call(f, _, _) => fresh[*f],
         ExprKind::Cond { then, otherwise, .. } => is_fresh(then, fresh) && is_fresh(otherwise, fresh),
         ExprKind::Builtin(b, _) => matches!(

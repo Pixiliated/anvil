@@ -877,6 +877,19 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M84 (v0.85)
+
+- **`[]` is static, and not fresh.** One empty array per type, counted -1 as static text is,
+  costs nothing to make or free; what writes to an array it does not surely own already copies
+  it first, so the only change was that `is_fresh` no longer calls `[]` fresh.
+- **Digits eight at a time.** Two digits a division chained each division on the one before; an
+  eight-digit block's four pairs come from two divisions that do not wait on each other.
+- **Counting a split's pieces first was tried and taken out.** It saves growing the array, but
+  costs a second search of every line; on a busy machine the two could not be told apart.
+- **Approved with `--busy` when the user said to.** Background services (a virus scan, the search
+  indexer) kept a third to a half of this 12-thread machine busy and would not stop; each
+  benchmark's own runs still moved only 2-10%, so the ratios were kept.
+
 ## M83 (v0.84)
 
 - **An element passed to a reader borrows like a local does.** The array its local holds keeps it

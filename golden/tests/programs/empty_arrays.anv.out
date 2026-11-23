@@ -1,0 +1,10 @@
+exit: 101
+panic: pop from an empty array at tests/programs/empty_arrays.anv:69:11
+---
+1 5 16 7 0
+0 10 3 2
+1 x 0 0
+0 1
+2 1 0 0 true false
+1 9
+0 y

@@ -3,6 +3,14 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.85.0
+- `[]` is one static empty array of its type natively, never made or freed, and copied before any
+  write: binary trees 1.58x as fast, from 1.37x Java's time to 0.90x (0.48x Rust's).
+- Numbers are written into text eight digits a step (1.23x as fast).
+- Over the twelve, Anvil takes 0.94x Rust's time, 0.75x C++'s, 0.44x Java's and 0.03x Python's,
+  approved again with `--busy` (background work kept part of this machine busy; each benchmark's
+  runs moved 2-10%).
+
 ## 0.84.0
 - An element of an array a local holds, passed to a function that only reads it, takes no count
   of its own when no argument changes anything (binary trees 1.06x to 1.16x as fast).
