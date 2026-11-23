@@ -1,0 +1,7 @@
+exit: 101
+panic: index 5 out of bounds for length 2 at tests/programs/split_views.anv:79:19
+---
+48 30 506 16 102 17
+42 -1 -1
+4 -10 0
+cccc 3 6 3 r

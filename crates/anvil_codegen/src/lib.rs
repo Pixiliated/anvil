@@ -191,6 +191,8 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_arr_filled", &[I, I, I], &[I]),
     ("anvil_split_find", &[I, I, I], &[I]),
     ("anvil_str_piece", &[I, I, I], &[I]),
+    ("anvil_str_split_views", &[I, I, I, I], &[I]),
+    ("anvil_str_parse_i64_range", &[I, I, I], &[I]),
     ("anvil_copy_bytes", &[I, I, I], &[]),
     ("anvil_str_cmp", &[I, I], &[I]),
     ("anvil_str_from_i64", &[I], &[I]),
@@ -811,6 +813,61 @@ fn same_value(a: &Expr, b: &Expr) -> bool {
     }
 }
 
+/// Whether local `n`, given a split, is only indexed in `stmts` (the rest of its block) with each
+/// piece only parsed by `parse_i64` or measured by `len`, and only measured whole by `len`: then it
+/// can hold where the pieces lie instead of the pieces (`Gen::split_views`). Anything else that
+/// names it (a loop over it, a call, a capture, a write, a move) keeps the pieces.
+fn views_only(n: LocalId, stmts: &[Stmt]) -> bool {
+    fn element(e: &Expr, n: LocalId) -> Option<&Expr> {
+        match &e.kind {
+            ExprKind::Index { base, index, .. } => {
+                matches!(base.kind, ExprKind::Local(l) | ExprKind::Move(l) if l == n).then_some(&**index)
+            }
+            ExprKind::Take { local, path } if *local == n => match path.as_slice() {
+                [Step::Index { index, .. }] => Some(index),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn expr(e: &Expr, n: LocalId) -> bool {
+        match &e.kind {
+            ExprKind::Builtin(Builtin::StrParseI64 | Builtin::Len, args) if element(&args[0], n).is_some() => {
+                expr(element(&args[0], n).unwrap(), n)
+            }
+            ExprKind::Builtin(Builtin::Len, args) if matches!(args[0].kind, ExprKind::Local(l) | ExprKind::Move(l) if l == n) => {
+                true
+            }
+            ExprKind::Local(l) | ExprKind::Move(l) => *l != n,
+            ExprKind::Take { local, .. }
+            | ExprKind::Push { local, .. }
+            | ExprKind::Pop { local, .. }
+            | ExprKind::Truncate { local, .. }
+                if *local == n =>
+            {
+                false
+            }
+            _ => children(e).into_iter().all(|c| expr(c, n)),
+        }
+    }
+    fn path(p: &[Step], n: LocalId) -> bool {
+        p.iter().all(|s| match s {
+            Step::Index { index, .. } => expr(index, n),
+            Step::Field(_) => true,
+        })
+    }
+    stmts.iter().all(|s| match s {
+        Stmt::Let(_, e) | Stmt::Expr(e) | Stmt::Return(Some(e)) => expr(e, n),
+        Stmt::Assign(l, p, e, _) => *l != n && path(p, n) && expr(e, n),
+        Stmt::If(c, t, f) => expr(c, n) && views_only(n, t) && views_only(n, f),
+        Stmt::While(c, b) => expr(c, n) && views_only(n, b),
+        Stmt::For(_, a, b, body) => expr(a, n) && expr(b, n) && views_only(n, body),
+        Stmt::ForEach { iter, body, .. } => expr(iter, n) && views_only(n, body),
+        Stmt::Match { scrutinee, arms, .. } => expr(scrutinee, n) && arms.iter().all(|a| views_only(n, &a.body)),
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::Reached(_) | Stmt::Drop(_) | Stmt::Line(_) => true,
+    })
+}
+
 /// `text.split(sep)` with `sep` a literal that is not empty (an empty one panics, as the split
 /// before the loop does): the text and the separator.
 fn split_by_literal(e: &Expr) -> Option<(&Expr, &str)> {
@@ -1147,6 +1204,8 @@ struct Gen<'a, 'b> {
     /// Calls a test before their loop showed get small arguments every round: they call the
     /// small-argument version itself, with no choice made each round (see `SmallCall`).
     direct_small: HashSet<*const Expr>,
+    /// Locals holding split views (see `views_only`): (text, from, to) an element, not texts.
+    views: HashSet<LocalId>,
     /// How many loops the statement being written is in, for the release build's notes.
     loops_in: usize,
     storage: HashMap<unique::Key, Variable>,
@@ -1220,6 +1279,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             function: String::new(),
             cleared: HashSet::new(),
             direct_small: HashSet::new(),
+            views: HashSet::new(),
             loops_in: 0,
             storage: HashMap::new(),
             ranges: HashMap::new(),
@@ -1818,8 +1878,82 @@ impl<'a, 'b> Gen<'a, 'b> {
     }
 
     fn block(&mut self, stmts: &[Stmt]) {
-        for s in stmts {
+        for (k, s) in stmts.iter().enumerate() {
+            if let Stmt::Let(l, e) = s {
+                if matches!(e.kind, ExprKind::Builtin(Builtin::StrSplit { .. }, _)) && views_only(*l, &stmts[k + 1..]) {
+                    self.views.insert(*l);
+                }
+            }
             self.stmt(s);
+        }
+    }
+
+    /// `text.split(sep)` for a local only indexed, its pieces only parsed or measured (`views_only`):
+    /// an array of (text, from, to), the text counted once an element, so no piece is made, copied
+    /// or freed (C++ reads fields where they lie, and so does this).
+    fn split_views(&mut self, e: &Expr) -> Value {
+        let ExprKind::Builtin(Builtin::StrSplit { message }, args) = &e.kind else { unreachable!("a split") };
+        let s = self.expr(&args[0])[0];
+        let sep = self.expr(&args[1])[0];
+        let lay = vec![Scalar { ty: I, heap: true }, Scalar { ty: I, heap: false }, Scalar { ty: I, heap: false }];
+        let info = self.be.layout_info("split view".into(), lay, 3 * SLOT);
+        let ti = self.data_ptr(info);
+        let m = self.str_obj(message);
+        let out = self.call_rt("anvil_str_split_views", &[s, sep, ti, m]).unwrap();
+        self.release_one(s);
+        self.release_one(sep);
+        out
+    }
+
+    /// The element `e` reads of a split view, if it reads one: its view, index and site, and
+    /// whether this read is the view's last (a move of it).
+    fn view_element<'e>(&self, e: &'e Expr) -> Option<(LocalId, &'e Expr, &'e str, bool)> {
+        match &e.kind {
+            ExprKind::Index { base, index, site, .. } => match base.kind {
+                ExprKind::Local(l) if self.views.contains(&l) => Some((l, &**index, site.as_str(), false)),
+                ExprKind::Move(l) if self.views.contains(&l) => Some((l, &**index, site.as_str(), true)),
+                _ => None,
+            },
+            ExprKind::Take { local, path } if self.views.contains(local) => match path.as_slice() {
+                [Step::Index { index, site }] => Some((*local, index, site.as_str(), false)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `len()` or `parse_i64()` of a split view's element: its range, read where it lies.
+    fn view_builtin(&mut self, bi: &Builtin, view: (LocalId, &Expr, &str, bool), ty: &Ty) -> Vec<Value> {
+        let (l, index, site, moved) = view;
+        let arr = self.b.use_var(self.vars[l][0]);
+        let i = self.expr(index)[0];
+        self.bounds_check(arr, i, site, None, None, None);
+        let data = self.b.ins().load(I, self.header, arr, ARR_DATA);
+        let offset = self.b.ins().imul_imm_s(i, 3 * SLOT);
+        let at = self.b.ins().iadd(data, offset);
+        let text = self.b.ins().load(I, self.trusted, at, 0);
+        let from = self.b.ins().load(I, self.trusted, at, SLOT as i32);
+        let to = self.b.ins().load(I, self.trusted, at, 2 * SLOT as i32);
+        let (v, ok) = match bi {
+            Builtin::Len => (self.b.ins().isub(to, from), None),
+            _ => {
+                let v = self.call_rt("anvil_str_parse_i64_range", &[text, from, to]).unwrap();
+                let ok = self.call_rt("anvil_parse_ok", &[]).unwrap();
+                (v, Some(self.b.ins().icmp_imm_s(IntCC::NotEqual, ok, 0)))
+            }
+        };
+        // The local's last read hands its array over, as a move does: let go of it here.
+        if moved {
+            self.release_one(arr);
+            let zero = self.b.ins().iconst(I, 0);
+            self.b.def_var(self.vars[l][0], zero);
+        }
+        match ok {
+            None => vec![v],
+            Some(ok) => {
+                let Ty::Enum(eid) = ty else { unreachable!("parse_i64 gives an option") };
+                self.option(*eid, ok, |_| vec![v])
+            }
         }
     }
 
@@ -2092,6 +2226,10 @@ impl<'a, 'b> Gen<'a, 'b> {
 
     fn emit_one(&mut self, s: &Stmt) {
         match s {
+            Stmt::Let(l, e) if self.views.contains(l) => {
+                let arr = self.split_views(e);
+                self.store_local(*l, 0, &[arr]);
+            }
             Stmt::Let(l, e) => {
                 let vals = self.expr(e);
                 self.store_local(*l, 0, &vals);
@@ -4734,8 +4872,14 @@ impl<'a, 'b> Gen<'a, 'b> {
                     (RESULT_ERR, |g: &mut Self| vec![g.call_rt("anvil_file_error", &[]).unwrap()]),
                 );
             }
+            Builtin::StrParseI64 | Builtin::Len if self.view_element(&bargs[0]).is_some() => {
+                let view = self.view_element(&bargs[0]).unwrap();
+                return self.view_builtin(bi, view, ty);
+            }
             Builtin::StrTrim | Builtin::StrParseI64 | Builtin::StrParseF64 => {
-                let s = self.expr(&bargs[0])[0];
+                // Read where it is, as `len` reads: a piece of a held array takes no count.
+                let (vals, owned) = self.borrow(&bargs[0]);
+                let s = vals[0];
                 let out = match bi {
                     Builtin::StrTrim => vec![self.call_rt("anvil_str_trim", &[s]).unwrap()],
                     _ => {
@@ -4748,7 +4892,9 @@ impl<'a, 'b> Gen<'a, 'b> {
                         self.option(*eid, ok, |_| vec![v])
                     }
                 };
-                self.release_one(s);
+                if owned {
+                    self.release_one(s);
+                }
                 return out;
             }
             Builtin::SaturatingAdd | Builtin::SaturatingSub | Builtin::SaturatingMul => {

@@ -3,6 +3,13 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.86.0
+- A split only indexed, its pieces only parsed or measured, keeps where they lie (text, from, to)
+  instead of making each piece: comma-separated numbers 1.09x as fast, build against build.
+- `parse_i64`, `parse_f64` and `trim` borrow their text.
+- No ratios approved again: other programs kept this machine fully busy (C++ parses the numbers in
+  0.65x Anvil's time either way, within what the load moves).
+
 ## 0.85.0
 - `[]` is one static empty array of its type natively, never made or freed, and copied before any
   write: binary trees 1.58x as fast, from 1.37x Java's time to 0.90x (0.48x Rust's).

@@ -1226,6 +1226,11 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   rounds set `[f64]` elements at `[base + i]` from elements at such places, with `+ - * /` and
   values the loop does not change, runs two rounds at once, each lane the same IEEE operation (a
   matrix multiplication 1.4x as fast, as fast as Rust's).
+- A local given `text.split(sep)` that is only indexed, each piece only parsed by `parse_i64` or
+  measured by `len`, and itself only measured by `len`, holds where the pieces lie instead of the
+  pieces: none is made, copied or freed (a million rows of four numbers parsed 1.09x as fast, as
+  C++ reads them where they lie). Anything else done with it keeps the pieces. `parse_i64`,
+  `parse_f64` and `trim` read an element of a held array where it is, taking no count.
 - `[]` is one static empty array of its type, never made or freed; a write to it copies it first,
   as to any array another holds (binary trees, whose leaves are half their nodes, 1.58x as fast).
 - An element of an array a local holds, passed to a function that only reads that parameter

@@ -1,0 +1,80 @@
+// A local given `text.split(sep)` and only indexed, its pieces only parsed by `parse_i64` or
+// measured by `len` (natively: where each piece lies, no piece made), beside locals that do
+// anything else with theirs (looped over, passed on, captured, pushed to), which keep the pieces.
+// Missing and bad fields, empty ones, a separator of several bytes, a last read that hands the
+// local over, a `return` from inside, and an index past the end, which panics as ever.
+
+fn first_number(line: str) -> i64 {
+    let parts: [str] = line.split(";");
+    for k in 0..parts.len() {
+        match parts[k].parse_i64() {
+            Some(v) => { return v; }
+            None => {}
+        }
+    }
+    return -1;
+}
+
+fn or_zero(o: Option[i64]) -> i64 {
+    match o {
+        Some(v) => { return v; }
+        None => { return 0; }
+    }
+}
+
+fn widest(fields: [str]) -> i64 {
+    var w: i64 = 0;
+    for f in fields {
+        if f.len() > w {
+            w = f.len();
+        }
+    }
+    return w;
+}
+
+fn main() uses io {
+    let text: str = "1,22,-3,x\n40,,500,6\n\n7,8,9,10";
+    var sums: [i64] = [0, 0, 0, 0];
+    var bad: i64 = 0;
+    var widths: i64 = 0;
+    for line in text.split("\n") {
+        let fields: [str] = line.split(",");
+        if fields.len() < 4 {
+            bad = bad + 100;
+            continue;
+        }
+        for c in 0..4 {
+            widths = widths + fields[c].len();
+            let v: i64 = fields[c].parse_i64() else {
+                bad = bad + 1;
+                continue;
+            };
+            sums[c] = sums[c] + v;
+        }
+    }
+    print("{sums[0]} {sums[1]} {sums[2]} {sums[3]} {bad} {widths}");
+    print("{first_number("a;b;42;7")} {first_number("none;here")} {first_number("")}");
+    // Separators of several bytes, and a last read that hands the local over.
+    let pieces: [str] = "10::-20::abc::".split("::");
+    let count: i64 = pieces.len();
+    let total: i64 = or_zero(pieces[0].parse_i64()) + or_zero(pieces[1].parse_i64());
+    print("{count} {total} {pieces[3].len()}");
+    // These keep their pieces: looped over, passed on, captured, pushed to.
+    let words: [str] = "aa,b,cccc".split(",");
+    var longest: str = "";
+    for w in words {
+        if w.len() > longest.len() {
+            longest = w;
+        }
+    }
+    let passed: [str] = "x,yyy".split(",");
+    let captured: [str] = "5,6".split(",");
+    let pick: fn(i64) -> i64 = fn(i: i64) -> i64 {
+        return or_zero(captured[i].parse_i64());
+    };
+    var grown: [str] = "p,q".split(",");
+    grown.push("r");
+    print("{longest} {widest(passed)} {pick(1)} {grown.len()} {grown[2]}");
+    let row: [str] = "1,2".split(",");
+    print(or_zero(row[5].parse_i64()));
+}

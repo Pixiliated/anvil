@@ -1394,6 +1394,27 @@ int64_t anvil_split_find(const AnvStr *s, const AnvStr *sep, int64_t at) { retur
 
 AnvStr *anvil_str_piece(const AnvStr *s, int64_t from, int64_t to) { return str_from(s->bytes + from, to - from); }
 
+/* `split` for a local that is only indexed and its pieces only parsed or measured (compiled
+ * code's split views): each element is (s, from, to), s counted once an element, so no piece is a
+ * text of its own; released as any array of such tuples is. `ti` is that tuple's. */
+AnvArr *anvil_str_split_views(AnvStr *s, const AnvStr *sep, const AnvTypeInfo *ti, const AnvStr *message) {
+    if (sep->len == 0) anvil_panic(message);
+    int64_t n = 1;
+    for (int64_t i = find_at(s, sep, 0); i >= 0; i = find_at(s, sep, i + sep->len)) n++;
+    AnvArr *out = anvil_arr_new(ti, n);
+    int64_t *slot = (int64_t *)out->data, start = 0;
+    for (int64_t k = 0; k < n; k++) {
+        int64_t i = k + 1 < n ? find_at(s, sep, start) : s->len;
+        anvil_retain((AnvObj *)s);
+        slot[3 * k] = (int64_t)(intptr_t)s;
+        slot[3 * k + 1] = start;
+        slot[3 * k + 2] = i;
+        start = i + sep->len;
+    }
+    out->len = n;
+    return out;
+}
+
 /* The pieces between non-overlapping occurrences of sep, left to right (as Rust's str::split). */
 AnvArr *anvil_str_split(const AnvStr *s, const AnvStr *sep, const AnvTypeInfo *ti, const AnvStr *message) {
     if (sep->len == 0) anvil_panic(message);
@@ -3048,27 +3069,28 @@ static THREAD_LOCAL int64_t parse_ok = 0;
 
 int64_t anvil_parse_ok(void) { return parse_ok; }
 
-int64_t anvil_str_parse_i64(const AnvStr *s) {
+/* parse_i64 of the n bytes at p. */
+static int64_t parse_i64_bytes(const char *p, int64_t n) {
     parse_ok = 0;
     int64_t i = 0;
-    int neg = i < s->len && s->bytes[i] == '-';
+    int neg = i < n && p[i] == '-';
     if (neg) i++;
-    if (i == s->len) return 0;
+    if (i == n) return 0;
     uint64_t limit = neg ? 9223372036854775808ull : 9223372036854775807ull;
     uint64_t v = 0;
     /* Up to 18 digits cannot pass the limit, so they need no test of it: a division a digit was
      * most of the cost of parsing. Longer ones test before each digit, against limit / 10 and the
      * last digit it allows. */
-    if (s->len - i <= 18) {
-        for (; i < s->len; i++) {
-            unsigned d = (unsigned)(unsigned char)s->bytes[i] - '0';
+    if (n - i <= 18) {
+        for (; i < n; i++) {
+            unsigned d = (unsigned)(unsigned char)p[i] - '0';
             if (d > 9) return 0;
             v = v * 10 + d;
         }
     } else {
         uint64_t most = limit / 10, last = limit % 10;
-        for (; i < s->len; i++) {
-            unsigned d = (unsigned)(unsigned char)s->bytes[i] - '0';
+        for (; i < n; i++) {
+            unsigned d = (unsigned)(unsigned char)p[i] - '0';
             if (d > 9) return 0;
             if (v > most || (v == most && d > last)) return 0;
             v = v * 10 + d;
@@ -3076,6 +3098,13 @@ int64_t anvil_str_parse_i64(const AnvStr *s) {
     }
     parse_ok = 1;
     return neg ? (int64_t)(0 - v) : (int64_t)v;
+}
+
+int64_t anvil_str_parse_i64(const AnvStr *s) { return parse_i64_bytes(s->bytes, s->len); }
+
+/* parse_i64 of s[from..to], a field of a split view (anvil_str_split_views): no text of its own. */
+int64_t anvil_str_parse_i64_range(const AnvStr *s, int64_t from, int64_t to) {
+    return parse_i64_bytes(s->bytes + from, to - from);
 }
 
 static int64_t digits_at(const AnvStr *s, int64_t i) {

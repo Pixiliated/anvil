@@ -877,6 +877,16 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M85 (v0.86)
+
+- **A split view is an ordinary array of (text, from, to).** Released as any array of such
+  tuples is, it needs nothing new on `return`, `break` or a move; its length is the number of
+  pieces, so `len` of it is unchanged. Only its elements' reads are compiled differently.
+- **Views only where every use allows them.** One loop over the pieces, call, capture, write or
+  move of the local keeps the pieces as before; the check looks at the rest of its block.
+- **The line stays a text for now.** Viewing `for line in text.split("\n")` too would save one
+  more piece a line (about 8%), but every use of `line` would need a view's form.
+
 ## M84 (v0.85)
 
 - **`[]` is static, and not fresh.** One empty array per type, counted -1 as static text is,

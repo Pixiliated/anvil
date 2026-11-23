@@ -6036,6 +6036,7 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/else_below.anv",
         "tests/programs/else_edge.anv",
         "tests/programs/empty_arrays.anv",
+        "tests/programs/split_views.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(
@@ -6045,6 +6046,27 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+/// A split only indexed, its pieces only parsed or measured, keeps where they lie and makes none;
+/// one whose pieces are used otherwise (here looped over) keeps the pieces.
+#[test]
+fn split_fields_are_read_where_they_lie() {
+    let p = hello_project("split_views");
+    p.write(
+        "src/fields.anv",
+        "fn main() uses io {\n    let row: [str] = \"3,-4,x\".split(\",\");\n    var t: i64 = row.len();\n    for c in 0..2 {\n        t = t + row[c].len();\n        let v: i64 = row[c].parse_i64() else {\n            continue;\n        };\n        t = t + v;\n    }\n    let words: [str] = \"a,bb\".split(\",\");\n    for w in words {\n        t = t + w.len();\n    }\n    print(t);\n}\n",
+    );
+    let run = p.anvil(&["run", "src/fields.anv"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "8\n");
+    let exe = p.0.join(format!("fields{}", std::env::consts::EXE_SUFFIX));
+    let v =
+        json_of(&p.anvil(&["build", "src/fields.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    assert_eq!(c.matches("= anvil_str_split_views(").count(), 1, "{c}");
+    assert_eq!(c.matches("= anvil_str_split(").count(), 1, "{c}");
+    assert!(c.contains("anvil_str_parse_i64_range("), "{c}");
+    assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
 }
 
 /// An element of an array a parameter holds, passed on to a function that only reads it, takes no
