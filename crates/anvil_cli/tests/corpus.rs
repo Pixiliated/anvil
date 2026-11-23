@@ -5912,9 +5912,33 @@ fn bench_times_anvil_against_other_languages() {
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
     std::fs::remove_file(p.0.join("src/sum.java")).unwrap();
+    // A busy machine: approving is refused before anything is timed, and `bench` says so.
+    let out = Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .args(["bench", "approve", "--json"])
+        .env("ANVIL_BUSY", "0.9")
+        .current_dir(&p.0)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        !out.status.success() && text.contains("\"approved\":[]") && text.contains("--busy to approve anyway"),
+        "{text}"
+    );
+    assert!(!p.0.join("golden/src/sum.anv.bench").exists());
+    // Refused before timing anything: no benchmark was run.
+    assert!(!text.contains("\"benches\""), "{text}");
+    let out = Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .args(["bench", "--quick", "--langs", "rust"])
+        .env("ANVIL_BUSY", "0.5")
+        .current_dir(&p.0)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success() && text.contains("kept 50% of its processors working just before timing"), "{text}");
     // Approved ratios: a later run that loses ground fails. The approved ratio is made far
-    // better than any run could be, so the loss is certain whatever this machine is doing.
-    let v = p.json(&["bench", "approve", "--rounds", "3"]);
+    // better than any run could be, so the loss is certain whatever this machine is doing, and
+    // `--busy` approves whatever it is doing.
+    let v = p.json(&["bench", "approve", "--rounds", "3", "--busy"]);
     assert_eq!(v["approved"], serde_json::json!(["golden/src/sum.anv.bench"]), "{v}");
     let approved: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(p.0.join("golden/src/sum.anv.bench")).unwrap()).unwrap();
@@ -6020,6 +6044,26 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+/// An element of an array a parameter holds, passed on to a function that only reads it, takes no
+/// count of its own: a tree walked through its children counts nothing up or down.
+#[test]
+fn elements_passed_to_readers_take_no_count() {
+    let p = hello_project("borrowed_elements");
+    p.write(
+        "src/walk.anv",
+        "struct T {\n    kids: [T],\n}\n\nfn size(t: T) -> i64 {\n    var n: i64 = 1;\n    for k in 0..t.kids.len() {\n        n = n + size(t.kids[k]);\n    }\n    return n;\n}\n\nfn main() uses io {\n    let t: T = T { kids: [T { kids: [] }, T { kids: [T { kids: [] }] }] };\n    print(size(t));\n}\n",
+    );
+    let run = p.anvil(&["run", "src/walk.anv"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "4\n");
+    let exe = p.0.join(format!("walk{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/walk.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    let at = c.find("_size(uint64_t a0) {").expect("size");
+    let size = &c[at..at + c[at..].find("\n}\n").unwrap()];
+    assert!(!size.contains("anvil_retain(") && !size.contains("anvil_release("), "{size}");
+    assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
 }
 
 /// Compiled code appends a borrowed piece onto text in place itself, with no reference count and

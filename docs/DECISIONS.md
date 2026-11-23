@@ -877,6 +877,19 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M83 (v0.84)
+
+- **An element passed to a reader borrows like a local does.** The array its local holds keeps it
+  alive through the call, as long as no argument changes anything; one that does (`pair(a: xs[1],
+  b: xs.pop())`) still counts it, or the pop would free it while the call reads it.
+- **A busy machine is said, and not approved.** Other programs on the machine slowed runs here by
+  1.6x and moved ratios by a quarter; approving then would store that, and every later run would
+  be judged against it. Watching for 300 ms before each benchmark costs a few seconds a run.
+- **Fibonacci's loop was built in C first and not in the compiler.** Keeping its sums' overflow
+  exact took six words across each call (nearly three times as slow), and a lean form with a
+  fallback to the plain function ran no
+  faster than the two calls: MSVC's calls are cheap, and what LLVM gains it gains elsewhere.
+
 ## M82 (v0.83)
 
 - **The benchmarks grew where Anvil was untested.** Allocation, deep recursion and text parsing

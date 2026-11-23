@@ -1226,6 +1226,10 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   rounds set `[f64]` elements at `[base + i]` from elements at such places, with `+ - * /` and
   values the loop does not change, runs two rounds at once, each lane the same IEEE operation (a
   matrix multiplication 1.4x as fast, as fast as Rust's).
+- An element of an array a local holds, passed to a function that only reads that parameter
+  (`size(t.kids[k])`), is passed with no count of its own when no argument of the call changes
+  anything: a tree walked through its children counts nothing up or down (binary trees built and
+  walked 1.06x to 1.16x as fast, run to run).
 - `for piece in text.split(sep)` with a literal `sep` makes each piece as its round starts, not
   all of them before the first (a million lines parsed 1.1x as fast). Writing a number into text
   goes two digits at a time, and `parse_i64` tests for overflow only past 18 digits (the two made
@@ -1549,7 +1553,11 @@ version prints the same; `--langs rust,python` times against those alone, and a 
 there whose tool is not found fails, where otherwise it is said and skipped. `anvil bench approve`
 times the same way and stores the ratios in `golden/FILE.bench`; after that, a ratio more than
 these runs move on their own (and at least 10%) above its approved one fails `bench`, as lost
-ground, and one as far below says it gained, to approve. The Anvil repository's `bench/` holds
+ground, and one as far below says it gained, to approve. Times taken while other programs keep
+more than a fifth of the machine's processors working mislead (runs here came out 1.6x as long,
+and ratios moved by a quarter), so `bench` watches the machine for a moment before each benchmark
+and says so, and `bench approve` refuses before timing anything unless given `--busy`;
+`ANVIL_BUSY`, a share from 0 to 1, stands in for what it sees. The Anvil repository's `bench/` holds
 twelve such programs: n-body, spectral norm, pancake flips, Mandelbrot, a sieve, sorting, word
 counts, a map of numbers, matrix multiplication, binary trees, Fibonacci by recursion and
 comma-separated numbers parsed.

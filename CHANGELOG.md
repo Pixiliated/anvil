@@ -3,6 +3,14 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.84.0
+- An element of an array a local holds, passed to a function that only reads it, takes no count
+  of its own when no argument changes anything (binary trees 1.06x to 1.16x as fast).
+- `bench` says when other programs kept more than a fifth of the machine working just before a
+  benchmark was timed, and `bench approve` refuses then unless given `--busy` (also an MCP
+  argument); `ANVIL_BUSY` stands in for the share seen. The ratios approved for v0.83 stand: this
+  machine stayed busy.
+
 ## 0.83.0
 - `bench/` has three more programs in all five languages: binary trees (allocation and recursion),
   Fibonacci by plain recursion (calls), and comma-separated numbers written and parsed (text).

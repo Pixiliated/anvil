@@ -22,6 +22,21 @@ const DEFAULT_LIMIT: u64 = 600;
 const DEFAULT_ROUNDS: u64 = 7;
 
 /// A processor and the other one on its core, if it has one.
+/// The share of the machine's processors other programs kept working over `window`, while this one
+/// waits: a busy machine slows a run it does not run on (shared caches and memory, and the clock
+/// a hot package can hold), so times taken then mislead. None where the system does not say.
+/// `ANVIL_BUSY` (a share, 0 to 1) stands in for what is seen, so the refusal can be tested.
+pub(crate) fn others_busy(window: std::time::Duration) -> Option<f64> {
+    if let Some(share) = std::env::var("ANVIL_BUSY").ok().and_then(|s| s.parse::<f64>().ok()) {
+        return Some(share);
+    }
+    let (idle0, all0) = os::system_times()?;
+    std::thread::sleep(window);
+    let (idle1, all1) = os::system_times()?;
+    let all = all1.checked_sub(all0)?;
+    (all > 0).then(|| 1.0 - idle1.saturating_sub(idle0) as f64 / all as f64)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Place {
     pub(crate) cpu: usize,
@@ -68,6 +83,19 @@ pub(crate) mod os {
         fn QueryThreadCycleTime(thread: *mut c_void, cycles: *mut u64) -> i32;
         fn QueryPerformanceCounter(count: *mut i64) -> i32;
         fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
+        fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+    }
+
+    /// The machine's processor time so far, summed over every processor: (idle, all), in 100 ns.
+    /// Kernel time includes idle time, as the system counts it.
+    pub fn system_times() -> Option<(u64, u64)> {
+        let (mut idle, mut kernel, mut user) = (FileTime::default(), FileTime::default(), FileTime::default());
+        // SAFETY: each pointer is to a value of the size the call writes.
+        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+            return None;
+        }
+        let n = |t: &FileTime| (t.high as u64) << 32 | t.low as u64;
+        Some((n(&idle), n(&kernel) + n(&user)))
     }
 
     /// The cycles the system counts in a second, found by spinning this thread for a moment while the
@@ -261,6 +289,18 @@ pub(crate) mod os {
     }
 
     pub fn high_priority(_command: &mut Command) {}
+
+    /// The machine's processor time so far over every processor, (idle, all), from /proc/stat's
+    /// first line (Linux; elsewhere nothing is known).
+    pub fn system_times() -> Option<(u64, u64)> {
+        let stat = std::fs::read_to_string("/proc/stat").ok()?;
+        let line = stat.lines().next()?;
+        let parts: Vec<u64> = line.split_whitespace().skip(1).filter_map(|p| p.parse().ok()).collect();
+        if parts.len() < 5 {
+            return None;
+        }
+        Some((parts[3] + parts[4], parts.iter().sum()))
+    }
 
     pub fn pin(child: &Child, cpu: usize) -> bool {
         set(child.id() as i32, cpu)

@@ -311,6 +311,9 @@ pub struct BenchApproveArgs {
     pub rounds: Option<u64>,
     /// Stop a run that takes longer than this many seconds, as an error (default 600).
     pub limit: Option<u64>,
+    /// Approve even when other programs keep more than a fifth of the machine working.
+    #[serde(default)]
+    pub busy: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -705,7 +708,7 @@ impl AnvilServer {
         (golden/FILE.bench), so a later `bench` fails when Anvil loses ground. Refused unless every \
         version builds, runs and prints the same.")]
     async fn bench_approve(&self, Parameters(a): Parameters<BenchApproveArgs>) -> Result<CallToolResult, ErrorData> {
-        self.op(move |root| anvil_ops::bench_approve(root, a.file.as_deref(), a.rounds, a.limit)).await
+        self.op(move |root| anvil_ops::bench_approve(root, a.file.as_deref(), a.rounds, a.limit, a.busy)).await
     }
 
     #[tool(description = "What each run of a file takes (main under its golden's input, and each test): \

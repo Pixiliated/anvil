@@ -190,7 +190,9 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
             text("langs"),
             count("limit")?,
         ),
-        "bench approve" => anvil_ops::bench_approve(root, pos(0), count("rounds")?, count("limit")?),
+        "bench approve" => {
+            anvil_ops::bench_approve(root, pos(0), count("rounds")?, count("limit")?, p.options.contains_key("busy"))
+        }
         "usage" => anvil_ops::usage(root, pos(0), steps),
         "usage approve" => anvil_ops::usage_approve(root, pos(0), steps),
         "golden check" => anvil_ops::golden_check(root, pos(0), native, p.options.contains_key("release"), steps),

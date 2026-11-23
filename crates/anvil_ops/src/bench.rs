@@ -26,6 +26,12 @@ const DEFAULT_LIMIT: u64 = 600;
 const LONG: f64 = 10.0;
 /// The least ground a language must gain on Anvil to fail a check, however steady the runs.
 const TOLERANCE: f64 = 0.10;
+/// The share of the machine other programs may keep working while a benchmark is timed before its
+/// times are called into question, and approving them refused: with a fifth of the processors
+/// busy elsewhere, runs here came out 1.6x as long and the ratios moved by a quarter.
+const BUSY: f64 = 0.20;
+/// How long the machine is watched, with nothing of this run's going, before each benchmark.
+const WATCH: Duration = Duration::from_millis(300);
 
 /// How one version runs: a program and the arguments it takes before the benchmark's own.
 struct Runner {
@@ -244,6 +250,8 @@ struct Measured {
     ratios: Vec<(&'static str, f64)>,
     /// Each language's verdict: whether Anvil was clearly faster, slower, or neither.
     verdicts: Vec<(&'static str, &'static str)>,
+    /// The share of the machine other programs kept working just before the timing (`others_busy`).
+    busy: Option<f64>,
 }
 
 /// Each benchmark and what measuring it gave.
@@ -257,6 +265,8 @@ struct Options {
     langs: Vec<&'static str>,
     named: bool,
     tools: Vec<(&'static str, Result<Tool, String>)>,
+    /// Approve even on a busy machine (`--busy`).
+    busy_ok: bool,
 }
 
 fn measure_one(project: &Project, bench: &Bench, opt: &Options, scratch: &Path) -> Result<Measured, String> {
@@ -306,6 +316,7 @@ fn measure_one(project: &Project, bench: &Bench, opt: &Options, scratch: &Path) 
     }
     let stdin = work.join("stdin");
     std::fs::write(&stdin, &input.stdin).map_err(|e| format!("cannot write the input: {e}"))?;
+    let busy = compare::others_busy(WATCH);
     let place = os::place();
     let _idle = place.and_then(|p| p.sibling).map(Idle::on);
     let mut pinned = true;
@@ -436,8 +447,9 @@ fn measure_one(project: &Project, bench: &Bench, opt: &Options, scratch: &Path) 
         "no_version": absent,
         "not_run": missing,
         "pinned": pinned,
+        "busy": busy,
     });
-    Ok(Measured { json, text, ok, ratios, verdicts })
+    Ok(Measured { json, text, ok, ratios, verdicts, busy })
 }
 
 /// Parses `--langs` into languages in the usual order; none given means all.
@@ -453,6 +465,7 @@ fn chosen_langs(langs: Option<&str>) -> Result<(Vec<&'static str>, bool), Report
     Ok((LANGS.iter().map(|(l, _)| *l).filter(|l| names.contains(l)).collect(), true))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn measure_all(
     root: &Path,
     file: Option<&str>,
@@ -460,6 +473,8 @@ fn measure_all(
     rounds: Option<u64>,
     langs: Option<&str>,
     limit: Option<u64>,
+    approving: bool,
+    busy_ok: bool,
 ) -> Result<(Project, Results, Options), Report> {
     let project = Project::discover(root).map_err(Report::usage)?;
     if project.benches.is_empty() {
@@ -490,8 +505,18 @@ fn measure_all(
         return Err(Report::usage("--limit must be at least 1 second"));
     }
     let (langs, named) = chosen_langs(langs)?;
+    // Approving on a busy machine would store its noise: say so before timing anything.
+    if approving && !busy_ok {
+        if let Some(b) = compare::others_busy(WATCH).filter(|b| *b > BUSY) {
+            return Err(Report::failed(
+                json!({ "ok": false, "busy": b, "busy_note": busy_note(b, true), "approved": [] }),
+                format!("{}\nnothing approved\n", busy_note(b, true)),
+                EXIT_FAILED,
+            ));
+        }
+    }
     let tools = langs.iter().map(|l| (*l, find_tool(l))).collect();
-    let opt = Options { rounds, limit, quick, langs, named, tools };
+    let opt = Options { rounds, limit, quick, langs, named, tools, busy_ok };
     let scratch = std::env::temp_dir().join(format!("anvil_bench_{}_{}", std::process::id(), crate::unique()));
     let mut out = Vec::new();
     for b in benches {
@@ -542,16 +567,33 @@ pub fn bench(
     langs: Option<&str>,
     limit: Option<u64>,
 ) -> Report {
-    let (_, results, opt) = match measure_all(root, file, quick, rounds, langs, limit) {
+    let (_, results, opt) = match measure_all(root, file, quick, rounds, langs, limit, false, false) {
         Ok(r) => r,
         Err(r) => return r,
     };
     finish(results, &opt, None)
 }
 
-/// Times as `bench` does, then stores Anvil's time over each language's as approved.
-pub fn bench_approve(root: &Path, file: Option<&str>, rounds: Option<u64>, limit: Option<u64>) -> Report {
-    let (project, results, opt) = match measure_all(root, file, false, rounds, None, limit) {
+/// What other programs kept the machine doing, and what it means for the times (or an approval).
+fn busy_note(busy: f64, approving: bool) -> String {
+    let said = format!("the machine was busy: other programs kept {:.0}% of its processors working", busy * 100.0);
+    if approving {
+        format!("{said}, so times taken now would store their noise; approve when it is quieter, or with --busy to approve anyway")
+    } else {
+        format!("{said} just before timing, so these times may mislead")
+    }
+}
+
+/// Times as `bench` does, then stores Anvil's time over each language's as approved; not on a
+/// busy machine unless `busy_ok`.
+pub fn bench_approve(
+    root: &Path,
+    file: Option<&str>,
+    rounds: Option<u64>,
+    limit: Option<u64>,
+    busy_ok: bool,
+) -> Report {
+    let (project, results, opt) = match measure_all(root, file, false, rounds, None, limit, true, busy_ok) {
         Ok(r) => r,
         Err(r) => return r,
     };
@@ -582,8 +624,18 @@ fn finish(results: Results, opt: &Options, approve: Option<&Project>) -> Report 
     if !measured.is_empty() {
         text.push_str(&said);
     }
+    let busiest =
+        measured.iter().filter_map(|m| m.busy).fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));
+    let busy = busiest.filter(|b| *b > BUSY);
+    if let Some(b) = busy {
+        text.push_str(&busy_note(b, approve.is_some() && !opt.busy_ok));
+        text.push('\n');
+    }
     let mut approved = Vec::new();
-    if let (Some(project), true) = (approve, ok) {
+    if approve.is_some() && busy.is_some() && !opt.busy_ok {
+        ok = false;
+        text.push_str("nothing approved\n");
+    } else if let (Some(project), true) = (approve, ok) {
         for ((b, _), m) in results.iter().zip(all.iter()) {
             let ratios: Map<String, Value> = m["langs"]
                 .as_object()
@@ -627,6 +679,8 @@ fn finish(results: Results, opt: &Options, approve: Option<&Project>) -> Report 
         "benches": all,
         "summary": summary,
         "approved": approved,
+        "busy": busiest,
+        "busy_note": busy.map(|b| busy_note(b, approve.is_some() && !opt.busy_ok)),
     });
     if ok {
         Report::ok(v, text)

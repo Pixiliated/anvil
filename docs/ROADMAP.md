@@ -431,6 +431,17 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M83: Fewer counts, honest timings (v0.84)
+- [x] Elements passed to functions that only read them take no count (binary trees 1.06x to
+  1.16x as fast)
+- [x] `bench` watches the machine before each benchmark; `bench approve` refuses on a busy one
+  unless given `--busy`
+- [x] Measured and left: Fibonacci with one call made a loop (the overflow of its sums kept exact,
+  as checked arithmetic needs): no faster with MSVC, whose calls cost little; releasing an
+  object's last child by looping instead of calling: no faster
+- [ ] Left for next: approve the twelve again on a quiet machine; Java on binary trees and C++ on
+  parsing, as in M82
+
 ## M82: More of what programs do (v0.83)
 - [x] Three more benchmarks in all five languages: binary trees, Fibonacci, comma-separated numbers
 - [x] Over the twelve: 0.99x Rust's time, 0.77x C++'s, 0.45x Java's, 0.03x Python's

@@ -300,8 +300,9 @@ pub const COMMANDS: &[Command] = &[
         options: &[
             ("rounds", "N", "how many times to time each version, at least 3 (default 3)"),
             ("limit", "SECONDS", "stop a run that takes longer than this, as an error (default 600)"),
+            ("busy", "", "approve even when other programs keep more than a fifth of the machine working (refused otherwise)"),
         ],
-        summary: "time as `bench` does, then store Anvil's time over each language's as approved (golden/FILE.bench)",
+        summary: "time as `bench` does, then store Anvil's time over each language's as approved (golden/FILE.bench); not on a busy machine",
     },
     Command {
         name: "golden check",

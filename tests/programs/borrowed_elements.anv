@@ -1,0 +1,71 @@
+// An element of an array a local holds, passed to a function that only reads it, natively passed
+// with no count of its own: trees walked through their children, struct and nested elements, and
+// calls whose other argument pops the very element (so that one is counted after all, or the pop
+// would hand on the one reference, and what takes it change it under the call).
+
+struct Tree {
+    kids: [Tree],
+    label: str,
+}
+
+struct Box {
+    items: [[i64]],
+}
+
+fn make(depth: i64) -> Tree {
+    if depth == 0 {
+        return Tree { kids: [], label: "leaf" };
+    }
+    return Tree { kids: [make(depth - 1), make(depth - 1)], label: "node{depth}" };
+}
+
+fn size(t: Tree) -> i64 {
+    var n: i64 = 1;
+    for k in 0..t.kids.len() {
+        n = n + size(t.kids[k]);
+    }
+    return n;
+}
+
+fn labels(t: Tree) -> str {
+    if t.kids.len() == 0 {
+        return t.label;
+    }
+    return "{t.label}({labels(t.kids[0])},{labels(t.kids[1])})";
+}
+
+fn pair(a: [i64], b: [i64]) -> i64 {
+    return a.len() * 10 + b.len();
+}
+
+fn total(xs: [i64]) -> i64 {
+    var t: i64 = 0;
+    for x in xs {
+        t = t + x;
+    }
+    return t;
+}
+
+fn sizes(a: [i64], b: [i64]) -> i64 {
+    return a.len() * 100 + b.len();
+}
+
+fn grow(a: [i64], b: [i64]) -> [i64] {
+    return a + b;
+}
+
+fn main() uses io {
+    let t: Tree = make(10);
+    print("{size(t)} {labels(make(2))}");
+    var xs: [[i64]] = [[1, 2, 3], [4]];
+    print(pair(a: xs[0], b: xs[1]));
+    print(pair(a: xs[1], b: xs.pop()));
+    print("{xs.len()} {total(xs[0])}");
+    // The pop hands the element on to `grow`, which appends to it: counted here, it stays [2, 3].
+    var ys: [[i64]] = [[1], [2, 3]];
+    print(sizes(a: ys[1], b: grow(a: ys.pop(), b: ys.pop())));
+    let b: Box = Box { items: [[5, 6], [7, 8, 9]] };
+    print("{total(b.items[1])} {pair(a: b.items[0], b: b.items[1])}");
+    let grid: [[[i64]]] = [[[1], [2, 3]], [[4, 5, 6]]];
+    print("{total(grid[1][0])} {pair(a: grid[0][1], b: grid[1][0])}");
+}

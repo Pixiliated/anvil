@@ -1279,7 +1279,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 }
                 vals[k] = if !borrows[k] {
                     self.expr(a)
-                } else if mine(a) || quiet && local_place(a) {
+                } else if mine(a) || quiet && (local_place(a) || self.borrowed_element(a)) {
                     self.borrow(a).0
                 } else {
                     let v = self.expr(a);
@@ -3140,6 +3140,12 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             _ => (self.expr(e), true),
         }
+    }
+
+    /// An element `borrow` reads in place, of an array a local holds (`check(t.kids[0])`): with no
+    /// argument changing anything, the array keeps it alive through the call, which only reads it.
+    fn borrowed_element(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::Index { plain: true, .. }) && self.is_borrowed_index(e)
     }
 
     fn is_borrowed_index(&self, e: &Expr) -> bool {
