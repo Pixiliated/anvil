@@ -984,6 +984,24 @@ fn leaves_round(stmts: &[Stmt], nested: bool) -> bool {
     })
 }
 
+/// Whether `e` is a test that cannot fail or change anything: comparisons of `i64`, `f64` and
+/// `bool` locals (read, or read for the last time) and literals, joined by `&&`, `||` and `!`.
+fn plain_test(e: &Expr) -> bool {
+    let scalar = |x: &Expr| {
+        matches!(x.ty, Ty::I64 | Ty::F64(_) | Ty::Bool)
+            && matches!(
+                x.kind,
+                ExprKind::Local(_) | ExprKind::Move(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
+            )
+    };
+    match &e.kind {
+        ExprKind::Cmp(_, a, b) => scalar(a) && scalar(b),
+        ExprKind::And(a, b) | ExprKind::Or(a, b) => plain_test(a) && plain_test(b),
+        ExprKind::Not(a) => plain_test(a),
+        _ => e.ty == Ty::Bool && scalar(e),
+    }
+}
+
 /// Whether `e` reads nothing but locals other than `l` and literals, with arithmetic: in a loop
 /// over `l` that only sets array elements, the same in every round, and free to work out once a
 /// pair of rounds.
@@ -4170,6 +4188,15 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.b.seal_block(merge);
                 out
             }
+            // A right side that only compares numbers and flags already at hand cannot fail or
+            // change anything, so working it out when the left decides alone is the same: both
+            // sides and one `&` or `|`, with no branch on data nothing predicts (a sort's
+            // `ka < kb || (ka == kb && ia > ib)`).
+            ExprKind::And(l, r) | ExprKind::Or(l, r) if plain_test(r) => {
+                let a = self.expr(l)[0];
+                let c = self.expr(r)[0];
+                vec![if matches!(e.kind, ExprKind::And(..)) { self.b.ins().band(a, c) } else { self.b.ins().bor(a, c) }]
+            }
             ExprKind::And(l, r) | ExprKind::Or(l, r) => {
                 let is_and = matches!(e.kind, ExprKind::And(..));
                 let a = self.expr(l)[0];
@@ -4410,6 +4437,25 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
         let mut parts = Vec::new();
         leaves(self.program, ty, &mut parts);
+        // Numbers and flags only: no branch. From the last part back, each is before when it is
+        // strictly so or equal with the rest before; a NaN is neither, so it decides `false` as
+        // the first difference would.
+        if parts.iter().all(|t| matches!(t, Ty::I64 | Ty::F64(_) | Ty::Bool)) {
+            let strict = match op {
+                CmpOp::Lt | CmpOp::Le => CmpOp::Lt,
+                CmpOp::Gt | CmpOp::Ge => CmpOp::Gt,
+                CmpOp::Eq | CmpOp::Ne => unreachable!("tuples are equal by `eq`"),
+            };
+            let last = parts.len() - 1;
+            let mut acc = self.scalar_cmp(op, &parts[last], a[last], c[last]);
+            for k in (0..last).rev() {
+                let before = self.scalar_cmp(strict, &parts[k], a[k], c[k]);
+                let same = self.scalar_cmp(CmpOp::Eq, &parts[k], a[k], c[k]);
+                let rest = self.b.ins().band(same, acc);
+                acc = self.b.ins().bor(before, rest);
+            }
+            return acc;
+        }
         let done = self.b.create_block();
         let out = self.b.append_block_param(done, types::I8);
         for (k, t) in parts.iter().enumerate() {

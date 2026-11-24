@@ -1,0 +1,31 @@
+// Records sorted by a comparison passed as a function: N (key, id) pairs from the shared generator,
+// by key ascending and, for equal keys, id descending; then a hash of the order. A stable sort and
+// a function called inside it, nothing else.
+import std.list.{sort_by};
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is how many records");
+    };
+    var xs: [(i64, i64)] = [];
+    var x: i64 = 5;
+    for i in 0..n {
+        x = next(x);
+        xs.push((x.unsigned_shr(40), i));
+    }
+    let ys: [(i64, i64)] = sort_by(xs: xs, before: fn(a: (i64, i64), b: (i64, i64)) -> bool {
+        let (ka, ia): (i64, i64) = a;
+        let (kb, ib): (i64, i64) = b;
+        return ka < kb || (ka == kb && ia > ib);
+    });
+    var h: i64 = 0;
+    for k in 0..ys.len() {
+        let (key, id): (i64, i64) = ys[k];
+        h = (h * 31 + key + id) % 1000000007;
+    }
+    print(h);
+}

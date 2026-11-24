@@ -877,6 +877,18 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M88 (v0.89)
+
+- **Only tests that cannot fail are worked out whole.** `&&` and `||` skip their right side; one
+  that only compares numbers and flags already at hand has nothing to skip, so computing it is
+  the same program. An index or a call there keeps the branch.
+- **`sort_by` stays a merge sort.** Stable, the same answers for any comparison that orders, and
+  blocks of 4096 merged while in cache took most of what was left (a pass over 2 million records
+  reads and writes 64 MB).
+- **The heap kept its sink.** Taking the gap to the bottom and the value back up, as Rust's
+  BinaryHeap does, was 4% faster on Dijkstra but 88% more steps for a queue of equal priorities,
+  where the old sink stops at once; branchless tuple order took most of the gain anyway.
+
 ## M87 (v0.88)
 
 - **A copy per literal, not inlining by hand.** The copy keeps the function's own code and

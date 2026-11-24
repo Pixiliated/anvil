@@ -1,0 +1,49 @@
+// std.heap over (i64, i64) tuples, which a release build orders with no branch, so the lesser
+// child is picked with none: values added and removed in turn, and a heap made at once, must
+// still come out least first, with ties broken by the rest of the tuple.
+import std.heap.{Heap, heap_of};
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn main() uses io {
+    var h: Heap[(i64, i64)] = Heap { items: [] };
+    var x: i64 = 3;
+    var out: [(i64, i64)] = [];
+    for i in 0..5000 {
+        x = next(x);
+        h = h.add((x.unsigned_shr(54), i));
+        if i % 3 == 2 {
+            let least: (i64, i64) = h.least() else {
+                panic("not empty");
+            };
+            out.push(least);
+            h = h.remove_least();
+        }
+    }
+    let rest: [(i64, i64)] = h.sorted();
+    var bad: i64 = 0;
+    for k in 1..rest.len() {
+        if rest[k] < rest[k - 1] {
+            bad = bad + 1;
+        }
+    }
+    let (k0, i0): (i64, i64) = out[0];
+    let (k1, i1): (i64, i64) = rest[0];
+    let (k2, i2): (i64, i64) = rest[rest.len() - 1];
+    print("{out.len()} {rest.len()} {bad} {k0}/{i0} {k1}/{i1} {k2}/{i2}");
+    var ys: [i64] = [];
+    for _ in 0..1001 {
+        x = next(x);
+        ys.push(x.unsigned_shr(40) % 97);
+    }
+    let made: [i64] = heap_of(ys).sorted();
+    var wrong: i64 = 0;
+    for k in 1..made.len() {
+        if made[k] < made[k - 1] {
+            wrong = wrong + 1;
+        }
+    }
+    print("{made.len()} {wrong} {made[0]} {made[500]} {made[1000]}");
+}

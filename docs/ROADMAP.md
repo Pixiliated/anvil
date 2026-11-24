@@ -431,13 +431,20 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M88: Comparisons without branches (v0.89)
+- [x] Probes of code the benchmarks did not cover: a machine over enums (0.86x Rust's time), a sort
+  by a comparison (4.9x), Dijkstra with a heap (1.3x)
+- [x] Plain `&&`/`||` and number tuples' order with no branch; `sort_by` by runs and blocks
+- [x] `bench/records` and `bench/routes` in five languages: 1.22x and 1.21x Rust's time
+- [ ] Left for next: approve the fifteen on a quiet machine; Rust's Fibonacci; the maps 1.1x
+  Rust's; the pipeline's checked sums; `sort_by_key`'s key called through its value
+
 ## M87: Functions as values (v0.88)
 - [x] A pipeline benchmark in five languages: `map`, `keep`, `fold`, `count` with closures
 - [x] Copies of a function for the literals it is handed, calling them directly
 - [x] Branchless `if c { n = n + k; }`; room for `[]` before a push loop; `keep` in place
 - [x] The pipeline from 2.97x Rust's time to 1.22x (0.95x C++'s)
-- [ ] Left for next: approve the thirteen on a quiet machine; Rust's Fibonacci; the maps 1.1x
-  Rust's; the pipeline's checked sums
+- [x] Left for next: moved to M88
 
 ## M86: Lines where they lie (v0.87)
 - [x] A split loop's line only measured, parsed or split into views makes no text; its fields are

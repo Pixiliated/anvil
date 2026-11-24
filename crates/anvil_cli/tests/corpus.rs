@@ -6042,6 +6042,9 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/counted_steps.anv",
         "tests/programs/kept_in_place.anv",
         "tests/programs/pushed_to_empty.anv",
+        "tests/programs/sorted_by_runs.anv",
+        "tests/programs/plain_tests.anv",
+        "tests/programs/heap_sinks.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(
@@ -6104,6 +6107,30 @@ fn elements_passed_to_readers_take_no_count() {
     let at = c.find("_size(uint64_t a0) {").expect("size");
     let size = &c[at..at + c[at..].find("\n}\n").unwrap()];
     assert!(!size.contains("anvil_retain(") && !size.contains("anvil_release("), "{size}");
+    assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
+}
+
+/// Tuples of numbers are ordered, and `&&` and `||` whose right side only compares numbers at hand
+/// are worked out, with no branch: a sort's comparison of random keys would mispredict half the
+/// time. What the program prints is what the interpreter gives.
+#[test]
+fn number_tuples_and_plain_tests_take_no_branch() {
+    let p = hello_project("plain_tests");
+    p.write(
+        "src/cmp.anv",
+        "fn later(a: (f64, f64), b: (f64, f64)) -> bool {\n    return a < b;\n}\n\nfn either(x: f64, y: f64, z: f64) -> bool {\n    return x < y || (x == y && z > 0.0);\n}\n\nfn main() uses io {\n    print(\"{later(a: (1.0, 2.0), b: (1.0, 3.0))} {either(x: 2.0, y: 2.0, z: 1.0)}\");\n}\n",
+    );
+    let run = p.anvil(&["run", "src/cmp.anv"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "true true\n");
+    let exe = p.0.join(format!("cmp{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/cmp.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    for name in ["_later(", "_either("] {
+        let at = c.match_indices(name).map(|(i, _)| i).find(|i| c[*i..].split('\n').next().unwrap().ends_with(") {"));
+        let at = at.unwrap_or_else(|| panic!("{name}: {c}"));
+        let f = &c[at..at + c[at..].find("\n}\n").unwrap()];
+        assert!(!f.contains("if ("), "{f}");
+    }
     assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
 }
 

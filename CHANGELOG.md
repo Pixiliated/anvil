@@ -3,6 +3,16 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.89.0
+- `&&` and `||` whose right side only compares numbers and flags at hand are worked out whole,
+  with no branch; so is `<` (and `<=`, `>`, `>=`) on tuples of numbers.
+- `std.list.sort_by`: runs of 16 by insertion, then merges between two arrays, within blocks of
+  4096 first; no branch on the comparison while merging. 3.2x as fast on 2 million records.
+- Two more benchmarks in five languages: `bench/records` (a sort by a comparison: 1.22x Rust's
+  time, 0.78x C++'s, 0.13x Java's, 0.02x Python's) and `bench/routes` (Dijkstra with
+  `std.heap`: 1.21x Rust's, 0.80x C++'s, 0.29x Java's, 0.05x Python's). Not approved: other
+  programs kept this machine busy.
+
 ## 0.88.0
 - Known literals: a function literal handed to a function that calls that parameter (or hands it
   on to one that does) goes to a copy of the function that calls the literal's code directly, so

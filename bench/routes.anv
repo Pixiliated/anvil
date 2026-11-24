@@ -1,0 +1,58 @@
+// Shortest routes: Dijkstra over an N by N grid whose cells cost 1 to 16 to enter (from the shared
+// generator), from one corner; the cost to the other. A heap of (distance, cell) pairs, nothing else.
+import std.heap.{Heap};
+import std.list.{filled};
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn main() uses io {
+    let side: i64 = args()[0].parse_i64() else {
+        panic("the argument is the side of the grid");
+    };
+    let cells: i64 = side * side;
+    var cost: [i64] = [];
+    var x: i64 = 9;
+    for _ in 0..cells {
+        x = next(x);
+        cost.push(x.unsigned_shr(60) + 1);
+    }
+    var dist: [i64] = filled(x: 9223372036854775807, n: cells);
+    dist[0] = 0;
+    var todo: Heap[(i64, i64)] = Heap { items: [] };
+    todo = todo.add((0, 0));
+    while todo.len() > 0 {
+        let (d, at): (i64, i64) = todo.least() else {
+            panic("a heap with values has a least one");
+        };
+        todo = todo.remove_least();
+        if d > dist[at] {
+            continue;
+        }
+        let r: i64 = at / side;
+        let c: i64 = at % side;
+        for k in 0..4 {
+            var nr: i64 = r;
+            var nc: i64 = c;
+            if k == 0 {
+                nr = r - 1;
+            } else if k == 1 {
+                nr = r + 1;
+            } else if k == 2 {
+                nc = c - 1;
+            } else {
+                nc = c + 1;
+            }
+            if nr >= 0 && nr < side && nc >= 0 && nc < side {
+                let to: i64 = nr * side + nc;
+                let nd: i64 = d + cost[to];
+                if nd < dist[to] {
+                    dist[to] = nd;
+                    todo = todo.add((nd, to));
+                }
+            }
+        }
+    }
+    print(dist[cells - 1]);
+}

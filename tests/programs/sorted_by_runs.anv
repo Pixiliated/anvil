@@ -1,0 +1,69 @@
+// std.list.sort_by sorts runs of 16 by insertion and merges them, within blocks of 4096 and then
+// across them, with a copying pass when a block took an odd number of merges. Every length that
+// takes each of those ways must come out sorted and stable: equal keys keep their order.
+import std.list.{sort_by};
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+// Sorts n pairs by key only; how many are out of order or out of their first order among equals.
+fn check(n: i64, keys: i64) -> i64 {
+    var xs: [(i64, i64)] = [];
+    var x: i64 = n + 3;
+    for i in 0..n {
+        x = next(x);
+        xs.push((x.unsigned_shr(33) % keys, i));
+    }
+    let ys: [(i64, i64)] = sort_by(xs: xs, before: fn(a: (i64, i64), b: (i64, i64)) -> bool {
+        let (ka, _): (i64, i64) = a;
+        let (kb, _): (i64, i64) = b;
+        return ka < kb;
+    });
+    var bad: i64 = 0;
+    if ys.len() != n {
+        bad = bad + 1;
+    }
+    for k in 1..ys.len() {
+        let (ka, ia): (i64, i64) = ys[k - 1];
+        let (kb, ib): (i64, i64) = ys[k];
+        if ka > kb || (ka == kb && ia > ib) {
+            bad = bad + 1;
+        }
+    }
+    var total: i64 = 0;
+    for k in 0..ys.len() {
+        let (_, id): (i64, i64) = ys[k];
+        total = total + id;
+    }
+    // Every index once: their sum is 0 + 1 + ... + (n - 1).
+    if total != n * (n - 1) / 2 {
+        bad = bad + 1;
+    }
+    return bad;
+}
+
+fn main() uses io {
+    var line: str = "";
+    for n in [0, 1, 2, 15, 16, 17, 33, 100, 4095, 4096, 4097, 4116, 5000, 9000] {
+        line = line + " {n}:{check(n: n, keys: 7)}";
+    }
+    print(line.trim());
+    print(check(n: 20000, keys: 1000000));
+    // Text, so moving elements between the two arrays counts them right.
+    var words: [str] = [];
+    var x: i64 = 1;
+    for i in 0..300 {
+        x = next(x);
+        words.push("w{x.unsigned_shr(58)}-{i}");
+    }
+    let sorted: [str] = sort_by(xs: words, before: fn(a: str, b: str) -> bool {
+        return a.len() < b.len();
+    });
+    print("{sorted.len()} {sorted[0]} {sorted[1]} {sorted[299]} {words[0]}");
+    // Nothing before anything: the order stays as it was.
+    let same: [i64] = sort_by(xs: [5, 3, 9, 1, 7, 2, 8, 6, 4, 0, 11, 13, 12, 10, 15, 14, 19, 18, 17, 16], before: fn(_a: i64, _b: i64) -> bool {
+        return false;
+    });
+    print("{same[0]} {same[1]} {same[16]} {same[19]}");
+}

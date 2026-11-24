@@ -67,3 +67,11 @@ args = ["1000000"]
 [[bench]]
 file = "bench/pipeline.anv"
 args = ["2000000"]
+
+[[bench]]
+file = "bench/records.anv"
+args = ["1000000"]
+
+[[bench]]
+file = "bench/routes.anv"
+args = ["1000"]

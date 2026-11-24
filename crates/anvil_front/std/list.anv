@@ -102,36 +102,124 @@ pub fn contains[T](xs: [T], x: T) -> bool {
     return index_of(xs: xs, x: x) != None;
 }
 
-// Stable: elements that are not `before` each other keep their order. A merge sort, so
-// n log n calls of `before`.
+// Stable: elements that are not `before` each other keep their order. Runs of 16 sorted by
+// insertion, then merged in pairs, so about n log n calls of `before`; in place when the array is
+// handed over at its last use.
 pub fn sort_by[T](xs: [T], before: fn(T, T) -> bool) -> [T] {
-    if xs.len() < 2 {
-        return xs;
-    }
-    let half: i64 = xs.len() / 2;
-    let a: [T] = sort_by(xs: xs[0..half], before: before);
-    let b: [T] = sort_by(xs: xs[half..xs.len()], before: before);
-    var out: [T] = [];
-    var i: i64 = 0;
-    var j: i64 = 0;
-    while i < a.len() && j < b.len() {
-        if before(b[j], a[i]) {
-            out.push(b[j]);
-            j = j + 1;
-        } else {
-            out.push(a[i]);
-            i = i + 1;
+    let n: i64 = xs.len();
+    var a: [T] = xs;
+    // Runs of 16 by insertion: each element moves down past those it is strictly before, so
+    // equal ones keep their order.
+    var start: i64 = 0;
+    while start < n {
+        var end: i64 = start + 16;
+        if end > n {
+            end = n;
         }
+        for i in start + 1..end {
+            let x: T = a[i];
+            var j: i64 = i;
+            while j > start && before(x, a[j - 1]) {
+                a[j] = a[j - 1];
+                j = j - 1;
+            }
+            a[j] = x;
+        }
+        start = end;
     }
-    while i < a.len() {
-        out.push(a[i]);
-        i = i + 1;
+    if n <= 16 {
+        return a;
     }
-    while j < b.len() {
-        out.push(b[j]);
-        j = j + 1;
+    // Then runs merged in pairs, from one array into the other, twice as long each pass: first
+    // within blocks of 4096, a block at a time while it is in cache, each ending in `a` (an even
+    // number of passes, one more copying when it took an odd one), then over the whole array.
+    var b: [T] = a;
+    var from: i64 = 0;
+    while from < n {
+        var to: i64 = from + 4096;
+        if to > n {
+            to = n;
+        }
+        var width: i64 = 16;
+        var passes: i64 = 0;
+        while width < to - from {
+            b = merge_runs(a: a, into: b, from: from, to: to, width: width, before: before);
+            let t: [T] = a;
+            a = b;
+            b = t;
+            width = width * 2;
+            passes = passes + 1;
+        }
+        if passes % 2 == 1 {
+            b = merge_runs(a: a, into: b, from: from, to: to, width: to - from, before: before);
+            let t: [T] = a;
+            a = b;
+            b = t;
+        }
+        from = to;
     }
-    return out;
+    var width: i64 = 4096;
+    while width < n {
+        b = merge_runs(a: a, into: b, from: 0, to: n, width: width, before: before);
+        let t: [T] = a;
+        a = b;
+        b = t;
+        width = width * 2;
+    }
+    return a;
+}
+
+// The runs of `width` in a[from..to] merged in pairs into the same places of `into`: of two
+// equal elements the first run's goes first. Each step takes one side by the test, with no
+// branch on it to mispredict.
+fn merge_runs[T](
+    a: [T],
+    into: [T],
+    from: i64,
+    to: i64,
+    width: i64,
+    before: fn(T, T) -> bool,
+) -> [T] {
+    var b: [T] = into;
+    var lo: i64 = from;
+    while lo < to {
+        var mid: i64 = lo + width;
+        if mid > to {
+            mid = to;
+        }
+        var hi: i64 = mid + width;
+        if hi > to {
+            hi = to;
+        }
+        var i: i64 = lo;
+        var j: i64 = mid;
+        var k: i64 = lo;
+        while i < mid && j < hi {
+            let x: T = a[i];
+            let y: T = a[j];
+            let later: bool = before(y, x);
+            b[k] = if later { y } else { x };
+            if later {
+                j = j + 1;
+            }
+            if !later {
+                i = i + 1;
+            }
+            k = k + 1;
+        }
+        while i < mid {
+            b[k] = a[i];
+            i = i + 1;
+            k = k + 1;
+        }
+        while j < hi {
+            b[k] = a[j];
+            j = j + 1;
+            k = k + 1;
+        }
+        lo = hi;
+    }
+    return b;
 }
 
 // Sorted by what `key` gives, ascending and stable.
