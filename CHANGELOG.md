@@ -3,6 +3,15 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.90.0
+- A loop over an array literal of constants goes over one static array; over at most four with a
+  short body, the body is written out once for each constant.
+- A `for` loop that leaves with `return` or `break` has its bounds tested once, before it: the
+  drops on the way out no longer count as changing what it indexes.
+- A sixteenth benchmark, `bench/life` (the Game of Life on nested arrays) in five languages: 1.31x
+  Rust's time, 0.81x C++'s, 0.41x Java's, 0.05x Python's. Not approved: other programs kept this
+  machine busy.
+
 ## 0.89.0
 - `&&` and `||` whose right side only compares numbers and flags at hand are worked out whole,
   with no branch; so is `<` (and `<=`, `>`, `>=`) on tuples of numbers.

@@ -1268,6 +1268,12 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   insertion and merges them in pairs between two arrays, first within blocks of 4096 while they
   are in cache, each merge step taking a side with no branch (2 million records by a comparison:
   3.2x as fast, 1.22x Rust's time, 0.78x C++'s `stable_sort`).
+- `for d in [-1, 0, 1]`, a loop over an array literal of number or flag constants, goes over one
+  static array, never made or freed; over at most four with a body of at most twelve statements,
+  the body is written out once for each, the variable a constant (the Game of Life's neighbour
+  count 1.7x as fast). A `for` loop that leaves with `return` or `break` has its bounds tested
+  once before it, as one that runs to its end does (a search returning `Some(k)` 1.4x as fast, as
+  fast as Rust's).
 - `anvil bench` times programs against their Rust, C++, Python and Java versions (see Tooling): the
   Anvil repository's first twelve run in 0.94x Rust's time over all, 0.75x C++'s, 0.44x Java's and
   0.03x Python's (geometric means, on one fast core of one Windows machine).
@@ -1588,7 +1594,7 @@ and says so, and `bench approve` refuses before timing anything unless given `--
 twelve such programs: n-body, spectral norm, pancake flips, Mandelbrot, a sieve, sorting, word
 counts, a map of numbers, matrix multiplication, binary trees, Fibonacci by recursion,
 comma-separated numbers parsed, a pipeline of functions passed as values, records sorted by a
-comparison and shortest routes through a grid with a heap.
+comparison, shortest routes through a grid with a heap and the Game of Life on nested arrays.
 
 `anvil measure` builds a program (or every project file with a main) and runs it natively under
 its golden's input, or under the `--input` and `-- ARGS` it is given, with one `parallel_map`

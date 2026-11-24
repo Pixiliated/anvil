@@ -6045,6 +6045,8 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/sorted_by_runs.anv",
         "tests/programs/plain_tests.anv",
         "tests/programs/heap_sinks.anv",
+        "tests/programs/constant_loops.anv",
+        "tests/programs/search_loops.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(
@@ -6107,6 +6109,29 @@ fn elements_passed_to_readers_take_no_count() {
     let at = c.find("_size(uint64_t a0) {").expect("size");
     let size = &c[at..at + c[at..].find("\n}\n").unwrap()];
     assert!(!size.contains("anvil_retain(") && !size.contains("anvil_release("), "{size}");
+    assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
+}
+
+/// A loop over constants makes no array: three are written out, five are one static array. A
+/// search that returns from inside its loop tests its bounds once, before it. What the program
+/// prints is what the interpreter gives.
+#[test]
+fn constant_loops_make_no_array_and_searches_are_cleared() {
+    let p = hello_project("constant_loops");
+    p.write(
+        "src/scan.anv",
+        "fn find(xs: [i64], want: i64) -> i64 {\n    for k in 0..xs.len() {\n        if xs[k] == want {\n            return k;\n        }\n    }\n    return -1;\n}\n\nfn spread(x: i64) -> i64 {\n    var n: i64 = 0;\n    for d in [-1, 0, 1] {\n        n = n + (x + d) * d;\n    }\n    for d in [1, 2, 3, 4, 5] {\n        n = n + d;\n    }\n    return n;\n}\n\nfn main() uses io {\n    print(\"{find(xs: [5, 6, 7], want: 7)} {spread(10)}\");\n}\n",
+    );
+    let run = p.anvil(&["run", "src/scan.anv"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "2 17\n");
+    let exe = p.0.join(format!("scan{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/scan.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    assert!(c.contains("/* cleared loops: 1 */"), "{c}");
+    let at = c.match_indices("_spread(").map(|(i, _)| i).find(|i| c[*i..].split('\n').next().unwrap().ends_with(") {"));
+    let at = at.unwrap_or_else(|| panic!("spread: {c}"));
+    let spread = &c[at..at + c[at..].find("\n}\n").unwrap()];
+    assert!(!spread.contains("anvil_arr_new(") && spread.contains("anvil_const_"), "{spread}");
     assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
 }
 

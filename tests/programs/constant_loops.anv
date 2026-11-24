@@ -1,0 +1,97 @@
+// A loop over an array literal of constants goes over one static array, made once; over at most
+// four with a short body, the body is written out once for each, the variable a constant. Either
+// way it must do what the loop does: `continue` goes on to the next constant, `break` and
+// `return` leave, nested loops each run, and each value is the one written, -0.0 and flags too.
+
+fn first_over(limit: i64) -> i64 {
+    for x in [3, 7, 11, 19] {
+        if x > limit {
+            return x;
+        }
+    }
+    return -1;
+}
+
+fn neighbours(cells: [bool], side: i64, r: i64, c: i64) -> i64 {
+    var n: i64 = 0;
+    for dr in [-1, 0, 1] {
+        for dc in [-1, 0, 1] {
+            if dr == 0 && dc == 0 {
+                continue;
+            }
+            let rr: i64 = (r + dr + side) % side;
+            let cc: i64 = (c + dc + side) % side;
+            if cells[rr * side + cc] {
+                n = n + 1;
+            }
+        }
+    }
+    return n;
+}
+
+fn main() uses io {
+    print("{first_over(0)} {first_over(7)} {first_over(18)} {first_over(19)}");
+    var seen: str = "";
+    for x in [1, 2, 3, 4] {
+        if x == 1 {
+            continue;
+        }
+        if x == 3 {
+            break;
+        }
+        seen = seen + "{x}";
+    }
+    print(seen);
+    var floats: str = "";
+    for f in [-0.0, 1.5, -2.25] {
+        floats = floats + " {f}";
+    }
+    print(floats.trim());
+    var flags: i64 = 0;
+    for on in [true, false, true] {
+        if on {
+            flags = flags + 1;
+        }
+    }
+    print(flags);
+    // Five constants: one static array, not written out.
+    var five: i64 = 0;
+    for x in [10, 20, 30, 40, 50] {
+        five = five + x;
+    }
+    // A body too long to write out four times.
+    var long: [i64] = [];
+    for x in [1, 2, 3, 4] {
+        let a: i64 = x * 2;
+        let b: i64 = a + 1;
+        let c: i64 = b * 3;
+        let d: i64 = c - x;
+        let e: i64 = d + a;
+        let f: i64 = e * 2;
+        let g: i64 = f - b;
+        let h: i64 = g + c;
+        let i: i64 = h - d;
+        let j: i64 = i + e;
+        let k: i64 = j * 2;
+        long.push(k + f + g);
+    }
+    print("{five} {long[0]} {long[3]}");
+    var pairs: str = "";
+    for y in [3, 4] {
+        for x in [1, 2] {
+            pairs = pairs + " {y}{x}";
+        }
+    }
+    print(pairs.trim());
+    var cells: [bool] = [];
+    for i in 0..25 {
+        cells.push(i % 3 == 0);
+    }
+    print("{neighbours(cells: cells, side: 5, r: 0, c: 2)} {neighbours(cells: cells, side: 5, r: 3, c: 2)}");
+    // A constant at the edge of i64: the sum overflows, and must panic as it would.
+    var big: i64 = 0;
+    for x in [1, 9223372036854775807] {
+        big = big + x;
+    }
+    print(big);
+}

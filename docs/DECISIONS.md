@@ -877,6 +877,15 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M89 (v0.90)
+
+- **Static only where nothing writes.** A literal elsewhere is fresh, and code writes into it in
+  place; the array a `for` goes over is only read, so there it can be static data.
+- **Each written-out copy starts from what was known before the loop.** A `continue` reaches the
+  next copy from inside this one, so what a copy learns cannot carry into the next.
+- **A drop before `return` or `break` leaves no later round.** The function's locals are dropped
+  on the way out; only a drop the loop goes on after can change what a later round indexes.
+
 ## M88 (v0.89)
 
 - **Only tests that cannot fail are worked out whole.** `&&` and `||` skip their right side; one

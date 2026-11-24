@@ -1,0 +1,55 @@
+// The Game of Life: an N by N grid of flags (from the shared generator), wrapped at its edges,
+// twenty generations, each a new grid counting the eight neighbours of every cell; how many live.
+// Nested arrays, a loop over constant offsets and remainders.
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn main() uses io {
+    let side: i64 = args()[0].parse_i64() else {
+        panic("the argument is the side of the grid");
+    };
+    var grid: [[bool]] = [];
+    var x: i64 = 17;
+    for _ in 0..side {
+        var row: [bool] = [];
+        for _c in 0..side {
+            x = next(x);
+            row.push(x.unsigned_shr(62) == 0);
+        }
+        grid.push(row);
+    }
+    for _ in 0..20 {
+        var fresh: [[bool]] = [];
+        for r in 0..side {
+            var row: [bool] = [];
+            for c in 0..side {
+                var n: i64 = 0;
+                for dr in [-1, 0, 1] {
+                    for dc in [-1, 0, 1] {
+                        if dr != 0 || dc != 0 {
+                            let rr: i64 = (r + dr + side) % side;
+                            let cc: i64 = (c + dc + side) % side;
+                            if grid[rr][cc] {
+                                n = n + 1;
+                            }
+                        }
+                    }
+                }
+                row.push(n == 3 || (n == 2 && grid[r][c]));
+            }
+            fresh.push(row);
+        }
+        grid = fresh;
+    }
+    var alive: i64 = 0;
+    for r in 0..side {
+        for c in 0..side {
+            if grid[r][c] {
+                alive = alive + 1;
+            }
+        }
+    }
+    print(alive);
+}

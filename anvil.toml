@@ -75,3 +75,7 @@ args = ["1000000"]
 [[bench]]
 file = "bench/routes.anv"
 args = ["1000"]
+
+[[bench]]
+file = "bench/life.anv"
+args = ["250"]

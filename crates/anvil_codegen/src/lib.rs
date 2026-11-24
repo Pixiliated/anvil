@@ -324,6 +324,8 @@ struct Backend {
     fn_objects: HashMap<ClFuncId, DataId>,
     /// The static empty array of each element type (see `empty_array`).
     empty_arrays: HashMap<String, DataId>,
+    /// Static arrays of constants by element type and bytes (see `constant_array`).
+    constant_arrays: HashMap<String, DataId>,
     /// parallel_map's workers by (element, result) type, and those declared but not yet generated.
     workers: HashMap<String, ClFuncId>,
     pending_workers: Vec<(ClFuncId, Ty, Ty)>,
@@ -397,6 +399,7 @@ fn compile(
         pending_thunks: Vec::new(),
         fn_objects: HashMap::new(),
         empty_arrays: HashMap::new(),
+        constant_arrays: HashMap::new(),
         workers: HashMap::new(),
         pending_workers: Vec::new(),
         c: release.then(c::CProgram::default),
@@ -959,6 +962,53 @@ fn split_by_literal(e: &Expr) -> Option<(&Expr, &str)> {
     (!sep.is_empty()).then_some((&args[0], sep.as_str()))
 }
 
+/// A loop over at most this many constants is unrolled, when its body has at most `UNROLL_BODY`
+/// statements in all.
+const UNROLL_MOST: usize = 4;
+const UNROLL_BODY: usize = 12;
+
+/// How many statements `stmts` hold, counting those inside others.
+fn statements(stmts: &[Stmt]) -> usize {
+    stmts
+        .iter()
+        .map(|s| {
+            1 + match s {
+                Stmt::If(_, a, b) => statements(a) + statements(b),
+                Stmt::While(_, b) | Stmt::For(_, _, _, b) | Stmt::ForEach { body: b, .. } => statements(b),
+                Stmt::Match { arms, .. } => arms.iter().map(|a| statements(&a.body)).sum(),
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
+/// An array literal of number and flag constants (`[-1, 0, 1]`): how many, and their bytes as the
+/// array holds them.
+fn constant_elements(e: &Expr) -> Option<(usize, Vec<u8>)> {
+    let ExprKind::ArrayLit(es) = &e.kind else { return None };
+    if es.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for x in es {
+        match &x.kind {
+            ExprKind::Int(v) => out.extend(v.to_le_bytes()),
+            ExprKind::INeg { e, .. } => match e.kind {
+                ExprKind::Int(v) if v != i64::MIN => out.extend((-v).to_le_bytes()),
+                _ => return None,
+            },
+            ExprKind::Float(v) => out.extend(v.to_bits().to_le_bytes()),
+            ExprKind::FNeg(e) => match e.kind {
+                ExprKind::Float(v) => out.extend((-v).to_bits().to_le_bytes()),
+                _ => return None,
+            },
+            ExprKind::Bool(b) => out.push(*b as u8),
+            _ => return None,
+        }
+    }
+    Some((es.len(), out))
+}
+
 /// `n = n + k` with `k` a number above 0, alone in a branch (beside the marks of where it is): the
 /// local and the sum.
 fn counted_step(t: &[Stmt]) -> Option<(LocalId, &Expr)> {
@@ -1142,6 +1192,37 @@ impl Backend {
         desc.write_data_addr(32, gv, 0);
         self.define_data(id, &desc);
         self.empty_arrays.insert(key, id);
+        id
+    }
+
+    /// A static array (refcount -1, never freed) of `len` elements of `elem` given as `bytes`,
+    /// which follow its header as a small array's do: what a loop over `[-1, 0, 1]` goes over,
+    /// so no array is made and freed each time the loop starts.
+    fn constant_array(&mut self, program: &Program, elem: &Ty, len: usize, bytes: &[u8]) -> DataId {
+        let key = format!("{elem:?} {bytes:?}");
+        if let Some(id) = self.constant_arrays.get(&key) {
+            return *id;
+        }
+        let ti = self.type_info(program, elem);
+        let name = format!("anvil_const_{}", self.constant_arrays.len());
+        let id = self.module.declare_data(&name, Linkage::Local, true, false).expect("declare constant array");
+        let mut data = Vec::new();
+        data.extend((-1i64).to_le_bytes());
+        data.extend(KIND_ARR.to_le_bytes());
+        data.extend((len as i64).to_le_bytes());
+        data.extend((len as i64).to_le_bytes());
+        data.extend([0u8; 16]);
+        data.extend(bytes);
+        data.resize(data.len().div_ceil(8) * 8, 0);
+        let mut desc = DataDescription::new();
+        desc.set_align(8);
+        desc.define(data.into_boxed_slice());
+        let gv = self.module.declare_data_in_data(ti, &mut desc);
+        desc.write_data_addr(32, gv, 0);
+        let me = self.module.declare_data_in_data(id, &mut desc);
+        desc.write_data_addr(ARR_DATA as u32, me, 48);
+        self.define_data(id, &desc);
+        self.constant_arrays.insert(key, id);
         id
     }
 
@@ -2539,8 +2620,59 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let (text, sep) = split_by_literal(iter).unwrap();
                 self.split_loop(*var, *held, text, sep, body);
             }
+            // A few constants with a short body: the body once for each, the variable a constant
+            // (Rust unrolls `for dr in [-1, 0, 1]`, so a neighbour count folds each offset in).
+            Stmt::ForEach { var, held, iter, body }
+                if constant_elements(iter).is_some_and(|(n, _)| n <= UNROLL_MOST)
+                    && statements(body) <= UNROLL_BODY =>
+            {
+                let (len, bytes) = constant_elements(iter).unwrap();
+                let Ty::Array(elem) = &iter.ty else { unreachable!("for over {:?}", iter.ty) };
+                let id = self.be.constant_array(self.program, elem, len, &bytes);
+                let arr = self.data_ptr(id);
+                self.store_local(*held, 0, &[arr]);
+                let size = elem_bytes(self.program, elem) as usize;
+                let exit = self.b.create_block();
+                // A `continue` reaches the next copy from inside this one, so each copy starts
+                // from what was known before the loop, which nothing in it changes.
+                let start = self.known.clone();
+                for k in 0..len {
+                    let raw = &bytes[k * size..(k + 1) * size];
+                    let v = match **elem {
+                        Ty::Bool => self.b.ins().iconst(types::I8, raw[0] as i64),
+                        Ty::F64(_) => self.b.ins().f64const(f64::from_le_bytes(raw.try_into().unwrap())),
+                        _ => self.b.ins().iconst(I, i64::from_le_bytes(raw.try_into().unwrap())),
+                    };
+                    self.known = start.clone();
+                    self.store_local(*var, 0, &[v]);
+                    if **elem == Ty::I64 {
+                        let n = i64::from_le_bytes(raw.try_into().unwrap()) as i128;
+                        self.known.ranges.insert(*var, (n, n));
+                    }
+                    let next = self.b.create_block();
+                    self.loops.push((next, exit));
+                    self.loop_ifs.push(self.in_if);
+                    self.block(body);
+                    self.loop_ifs.pop();
+                    self.loops.pop();
+                    self.b.ins().jump(next, &[]);
+                    self.b.switch_to_block(next);
+                    self.b.seal_block(next);
+                }
+                self.b.ins().jump(exit, &[]);
+                self.b.switch_to_block(exit);
+                self.b.seal_block(exit);
+                self.known = start;
+            }
             Stmt::ForEach { var, held, iter, body } => {
-                let arr = self.expr(iter);
+                // A literal of constants is only read here: one static array, made once.
+                let arr = match (constant_elements(iter), &iter.ty) {
+                    (Some((len, bytes)), Ty::Array(elem)) => {
+                        let id = self.be.constant_array(self.program, elem, len, &bytes);
+                        vec![self.data_ptr(id)]
+                    }
+                    _ => self.expr(iter),
+                };
                 self.store_local(*held, 0, &arr);
                 let arr = arr[0];
                 let len = self.b.ins().load(I, self.header, arr, OBJ_LEN);

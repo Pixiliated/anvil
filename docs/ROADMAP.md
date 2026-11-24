@@ -431,13 +431,21 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M89: Loops over constants, searches that return (v0.90)
+- [x] Probes: Game of Life on nested arrays (2.44x Rust's time), a search returning `Some(k)`
+  (1.45x), text work (0.64x), a tuple-keyed map (1.2x), particles, a tokenizer and a table of
+  sums (all about even)
+- [x] Static arrays of constants for loops, written out when short; early-leaving loops cleared
+- [x] `bench/life` in five languages: 1.31x Rust's time, 0.81x C++'s
+- [ ] Left for next: approve the sixteen on a quiet machine; Rust's Fibonacci; the maps 1.1x
+  Rust's; the remainders the Game of Life works out again in each written-out copy
+
 ## M88: Comparisons without branches (v0.89)
 - [x] Probes of code the benchmarks did not cover: a machine over enums (0.86x Rust's time), a sort
   by a comparison (4.9x), Dijkstra with a heap (1.3x)
 - [x] Plain `&&`/`||` and number tuples' order with no branch; `sort_by` by runs and blocks
 - [x] `bench/records` and `bench/routes` in five languages: 1.22x and 1.21x Rust's time
-- [ ] Left for next: approve the fifteen on a quiet machine; Rust's Fibonacci; the maps 1.1x
-  Rust's; the pipeline's checked sums; `sort_by_key`'s key called through its value
+- [x] Left for next: moved to M89
 
 ## M87: Functions as values (v0.88)
 - [x] A pipeline benchmark in five languages: `map`, `keep`, `fold`, `count` with closures

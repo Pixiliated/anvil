@@ -1,0 +1,10 @@
+exit: 101
+panic: integer overflow in `+` at tests/programs/constant_loops.anv:94:15
+---
+3 11 19 -1
+2
+-0.0 1.5 -2.25
+2
+150 93 291
+31 32 41 42
+3 3

@@ -1,0 +1,39 @@
+// A `for` loop that leaves with `return` or `break` drops what the function holds on its way out,
+// which leaves no later round to see it gone: its bounds are tested once, before the loop, at the
+// first and last round. A search must find what it found before, and one that starts out of
+// bounds must still panic at the first round, as each round's own check did.
+
+fn find(xs: [i64], from: i64, want: i64) -> Option[i64] {
+    for k in from..xs.len() {
+        if xs[k] == want {
+            return Some(k);
+        }
+    }
+    return None;
+}
+
+fn last_below(xs: [str], limit: i64) -> i64 {
+    var at: i64 = -1;
+    for k in 0..xs.len() {
+        if xs[k].len() >= limit {
+            break;
+        }
+        at = k;
+    }
+    return at;
+}
+
+fn show(o: Option[i64]) -> str {
+    match o {
+        Some(k) => { return "{k}"; }
+        None => { return "none"; }
+    }
+}
+
+fn main() uses io {
+    let xs: [i64] = [4, 8, 15, 16, 23, 42];
+    print("{show(find(xs: xs, from: 0, want: 15))} {show(find(xs: xs, from: 3, want: 15))} {show(find(xs: xs, from: 5, want: 42))} {show(find(xs: xs, from: 6, want: 42))}");
+    let words: [str] = ["a", "bb", "ccc", "dddd"];
+    print("{last_below(xs: words, limit: 3)} {last_below(xs: words, limit: 9)} {last_below(xs: words, limit: 1)}");
+    print(show(find(xs: xs, from: -1, want: 42)));
+}

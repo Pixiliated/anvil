@@ -397,8 +397,15 @@ fn not_held(body: &[Stmt]) -> HashSet<LocalId> {
             expr(c, out);
         }
     }
+    // Drops on the way out of the round, before a `return` or `break`, leave no later round to
+    // see the local gone (a search's `return Some(k)` drops what the function holds).
+    fn leaving(rest: &[Stmt]) -> bool {
+        rest.iter()
+            .all(|s| matches!(s, Stmt::Drop(_) | Stmt::Line(_) | Stmt::Reached(_) | Stmt::Return(_) | Stmt::Break))
+            && rest.iter().any(|s| matches!(s, Stmt::Return(_) | Stmt::Break))
+    }
     fn block(b: &[Stmt], out: &mut HashSet<LocalId>) {
-        for s in b {
+        for (k, s) in b.iter().enumerate() {
             match s {
                 Stmt::Let(_, e) | Stmt::Expr(e) | Stmt::Return(Some(e)) => expr(e, out),
                 Stmt::Assign(_, path, e, _) => {
@@ -420,6 +427,7 @@ fn not_held(body: &[Stmt]) -> HashSet<LocalId> {
                         block(&arm.body, out);
                     }
                 }
+                Stmt::Drop(_) if leaving(&b[k + 1..]) => {}
                 Stmt::Drop(l) => {
                     out.insert(*l);
                 }
