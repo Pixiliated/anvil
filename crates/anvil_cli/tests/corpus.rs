@@ -6038,6 +6038,10 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/empty_arrays.anv",
         "tests/programs/split_views.anv",
         "tests/programs/line_views.anv",
+        "tests/programs/known_closures.anv",
+        "tests/programs/counted_steps.anv",
+        "tests/programs/kept_in_place.anv",
+        "tests/programs/pushed_to_empty.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(
@@ -6101,6 +6105,48 @@ fn elements_passed_to_readers_take_no_count() {
     let size = &c[at..at + c[at..].find("\n}\n").unwrap()];
     assert!(!size.contains("anvil_retain(") && !size.contains("anvil_release("), "{size}");
     assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
+}
+
+/// A function literal handed to a function that only calls it goes to a copy of that function
+/// which calls the literal's code itself, with no call through a pointer, so the C compiler can
+/// inline it; a count in a branch adds its condition with no branch; and a loop pushing to `[]`
+/// makes its room once, so the array never grows by doubling. What the programs print is what
+/// the interpreter gives.
+#[test]
+fn literals_are_called_where_known_counts_take_no_branch_and_empty_arrays_get_room() {
+    let p = hello_project("known_literals");
+    p.write(
+        "src/pipe.anv",
+        "import std.list.{count, map};\n\nfn main() uses io {\n    let k: i64 = 3;\n    let ys: [i64] = map(xs: [1, 2, 3, 4], f: fn(v: i64) -> i64 {\n        return v * k;\n    });\n    print(count(xs: ys, holds: fn(v: i64) -> bool {\n        return v % 2 == 0;\n    }));\n}\n",
+    );
+    let run = p.anvil(&["run", "src/pipe.anv"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "2\n");
+    let exe = p.0.join(format!("pipe{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/pipe.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    // A copy's definition: its name runs on from `name` to the `(`.
+    let copy = |name: &str| {
+        let at = c.find(name).unwrap_or_else(|| panic!("no copy {name}: {c}"));
+        let full = &c[at..at + c[at..].find('(').unwrap()];
+        let at = c.find(&format!("{full}(uint64_t a0, uint64_t a1) {{")).unwrap_or_else(|| panic!("{full}: {c}"));
+        c[at..at + c[at..].find("\n}\n").unwrap()].to_string()
+    };
+    let (map, count) = (copy("_std_list_map_i64__i64__with_1f"), copy("_std_list_count_i64__with_1f"));
+    for f in [&map, &count] {
+        assert!(!f.contains("(*)(") && f.contains("_main_fn_"), "{f}");
+    }
+    // The count's step is the condition's 1 or 0.
+    assert!(count.contains(" ? "), "{count}");
+    assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
+    // 100,000 numbers pushed to `[]` in a loop over an array ask for their 800,000 bytes once,
+    // not each size doubling reaches on the way to 1,048,576 (and so do the 100,000 before them).
+    p.write(
+        "src/room.anv",
+        "fn main() uses io {\n    var ns: [i64] = [];\n    for i in 0..100000 {\n        ns.push(i);\n    }\n    var xs: [i64] = [];\n    for n in ns {\n        xs.push(n * 2);\n    }\n    print(xs.len());\n}\n",
+    );
+    let v = p.json(&["measure", "src/room.anv", "--native-only"]);
+    let asked = v["programs"][0]["native"]["allocated"].as_u64().unwrap();
+    assert!((1600000..1700000).contains(&asked), "{v}");
 }
 
 /// Compiled code appends a borrowed piece onto text in place itself, with no reference count and

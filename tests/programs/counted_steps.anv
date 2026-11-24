@@ -1,0 +1,33 @@
+// `if c { n = n + k; }` with nothing else in the branch: a release build adds `c ? k : 0` with no
+// branch. The count must be the branch's, and a step that would overflow must panic exactly when
+// the branch would run it: not for a false condition, and at the last step for a true one.
+
+fn evens(xs: [i64]) -> i64 {
+    var n: i64 = 0;
+    for x in xs {
+        if x % 2 == 0 {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+fn by_three(xs: [i64], from: i64) -> i64 {
+    var n: i64 = from;
+    for x in xs {
+        if x > 2 && x < 9 {
+            n = n + 3;
+        }
+    }
+    return n;
+}
+
+fn main() uses io {
+    let xs: [i64] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    print("{evens(xs)} {by_three(xs: xs, from: 0)}");
+    // False every time: nothing is added, so nothing overflows.
+    print(by_three(xs: [1, 2, 9, 10], from: 9223372036854775807));
+    // 9223372036854775804 + 3 fits; the second step does not.
+    print(by_three(xs: [3], from: 9223372036854775804));
+    print(by_three(xs: [3, 1, 4], from: 9223372036854775804));
+}

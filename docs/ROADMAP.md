@@ -431,11 +431,18 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M87: Functions as values (v0.88)
+- [x] A pipeline benchmark in five languages: `map`, `keep`, `fold`, `count` with closures
+- [x] Copies of a function for the literals it is handed, calling them directly
+- [x] Branchless `if c { n = n + k; }`; room for `[]` before a push loop; `keep` in place
+- [x] The pipeline from 2.97x Rust's time to 1.22x (0.95x C++'s)
+- [ ] Left for next: approve the thirteen on a quiet machine; Rust's Fibonacci; the maps 1.1x
+  Rust's; the pipeline's checked sums
+
 ## M86: Lines where they lie (v0.87)
 - [x] A split loop's line only measured, parsed or split into views makes no text; its fields are
   views of the whole text (comma-separated numbers 1.05x as fast)
-- [ ] Left for next: approve the twelve again on a quiet machine; Rust's Fibonacci; the maps 1.1x
-  Rust's
+- [x] Left for next: moved to M87
 
 ## M85: Read where it lies (v0.86)
 - [x] Split views: a split only indexed and parsed or measured makes no pieces; comma-separated

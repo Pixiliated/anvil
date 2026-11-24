@@ -877,6 +877,16 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M87 (v0.88)
+
+- **A copy per literal, not inlining by hand.** The copy keeps the function's own code and
+  signature and only turns `f(x)` on a known parameter into a direct call; the C compiler then
+  inlines the literal. The closure object is still made and passed, so captures read as before.
+- **Reserve copies what the first push would.** Copying a shared array before the loop instead
+  of at its first push changes nothing a program can see, and gives the copy all the room.
+- **`keep` writes only what moves.** `if n != i` keeps an array whose elements all hold from
+  being copied when another local still holds it.
+
 ## M86 (v0.87)
 
 - **A line view keeps nothing in its local.** The loop's `held` local already holds the text; the

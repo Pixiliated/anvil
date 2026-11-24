@@ -1251,10 +1251,20 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   fast). A `for` loop that pushes onto an array once a round, and cannot `break`, `continue` or
   `return`, gives it room for every round first, as `Vec::with_capacity` would. `&&`, `||` and `!`
   in an `if` or `while` test are jumps, with no truth value made between them (a Mandelbrot loop
-  ran 6% faster, as fast as Rust's).
+  ran 6% faster, as fast as Rust's). That room is made for `[]` and for an array another local
+  still holds too, by the copy the first push would make, so the array never grows by doubling.
+- A function literal handed to a function that only calls that parameter (`map`, `keep`, `fold`
+  and `count` in `std.list`, or your own) goes to a copy of the function that calls the literal's
+  code directly, which the C compiler inlines into the loop; a parameter handed on to another
+  such function, or to the function itself, stays known, and a function that only hands one on
+  gets a copy too. `if c { n = n + k; }` with nothing else
+  in the branch adds `c ? k : 0`, with no branch to mispredict on data nothing predicts.
+  `std.list.keep` works in place on an array handed over at its last use, as Rust's `filter`
+  into a `Vec` does. Together: a pipeline of `map`, `keep`, `fold` and `count` 2.6x as fast,
+  1.22x Rust's time and as fast as C++'s.
 - `anvil bench` times programs against their Rust, C++, Python and Java versions (see Tooling): the
-  Anvil repository's twelve run in 0.94x Rust's time over all, 0.75x C++'s, 0.44x Java's and 0.03x
-  Python's (geometric means, on one fast core of one Windows machine).
+  Anvil repository's first twelve run in 0.94x Rust's time over all, 0.75x C++'s, 0.44x Java's and
+  0.03x Python's (geometric means, on one fast core of one Windows machine).
 - Measure with `anvil compare A.anv B.anv --release`, which charges CPU time on one core; a wall clock on a
   busy machine moves several times over. `anvil hot FILE --release` says where the time goes. Do not
   time a run by sending its output through a shell: PowerShell's `>` re-encodes what it writes, and
@@ -1570,8 +1580,8 @@ and ratios moved by a quarter), so `bench` watches the machine for a moment befo
 and says so, and `bench approve` refuses before timing anything unless given `--busy`;
 `ANVIL_BUSY`, a share from 0 to 1, stands in for what it sees. The Anvil repository's `bench/` holds
 twelve such programs: n-body, spectral norm, pancake flips, Mandelbrot, a sieve, sorting, word
-counts, a map of numbers, matrix multiplication, binary trees, Fibonacci by recursion and
-comma-separated numbers parsed.
+counts, a map of numbers, matrix multiplication, binary trees, Fibonacci by recursion,
+comma-separated numbers parsed, and a pipeline of functions passed as values.
 
 `anvil measure` builds a program (or every project file with a main) and runs it natively under
 its golden's input, or under the `--input` and `-- ARGS` it is given, with one `parallel_map`

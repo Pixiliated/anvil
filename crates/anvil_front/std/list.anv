@@ -14,11 +14,20 @@ pub fn map[T, U](xs: [T], f: fn(T) -> U) -> [U] {
 // The elements that hold, in order.
 // example: keep(xs: [1, 2, 3, 4], holds: fn(x: i64) -> bool { return x % 2 == 0; }) == [2, 4]
 pub fn keep[T](xs: [T], holds: fn(T) -> bool) -> [T] {
-    var out: [T] = [];
-    for x in xs {
-        if holds(x) {
-            out.push(x);
+    // In place: an array handed over at its last use keeps its storage, as Rust's `filter` into
+    // a `Vec` does, and one whose elements all hold comes back as it is.
+    var out: [T] = xs;
+    var n: i64 = 0;
+    for i in 0..out.len() {
+        if holds(out[i]) {
+            if n != i {
+                out[n] = out[i];
+            }
+            n = n + 1;
         }
+    }
+    if n < out.len() {
+        out.truncate(n);
     }
     return out;
 }

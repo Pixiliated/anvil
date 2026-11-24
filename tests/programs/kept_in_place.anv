@@ -1,0 +1,36 @@
+// std.list.keep works in place on an array handed over at its last use and returns one whose
+// elements all hold as it is; an array still held elsewhere stays as it was.
+import std.list.{keep, map};
+
+fn main() uses io {
+    let xs: [i64] = [5, 1, 8, 2, 9, 3];
+    let big: [i64] = keep(xs: xs, holds: fn(v: i64) -> bool {
+        return v > 4;
+    });
+    print("{xs.len()} {xs[0]} {xs[1]} {big.len()} {big[0]} {big[1]} {big[2]}");
+    let all: [i64] = keep(xs: xs, holds: fn(v: i64) -> bool {
+        return v > 0;
+    });
+    print("{all.len()} {all[5]}");
+    let none: [i64] = keep(xs: xs, holds: fn(v: i64) -> bool {
+        return v > 100;
+    });
+    print(none.len());
+    let empty: [i64] = [];
+    print(keep(xs: empty, holds: fn(v: i64) -> bool {
+        return v > 0;
+    }).len());
+    // Text elements moved down over the dropped ones, the last moved and dropped.
+    let made: [str] = map(xs: [1, 22, 3, 44, 5], f: fn(v: i64) -> str {
+        return "n{v}";
+    });
+    let long: [str] = keep(xs: made, holds: fn(s: str) -> bool {
+        return s.len() > 2;
+    });
+    print("{long.len()} {long[0]} {long[1]}");
+    let words: [str] = ["one", "", "two", ""];
+    let full: [str] = keep(xs: words, holds: fn(s: str) -> bool {
+        return s.len() > 0;
+    });
+    print("{full.len()} {full[0]} {full[1]} {words.len()} {words[2]}");
+}

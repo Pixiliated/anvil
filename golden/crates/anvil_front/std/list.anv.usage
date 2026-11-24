@@ -1,5 +1,5 @@
 inputs: 2
-test "map, keep and fold": 51 steps, 132 bytes, 0 copied
+test "map, keep and fold": 58 steps, 148 bytes, 32 copied
 test "any, all, count and first_where": 62 steps, 112 bytes, 0 copied
 test "index_of, contains and unique": 71 steps, 152 bytes, 0 copied
 test "sorting is stable": 171 steps, 408 bytes, 0 copied
@@ -8,7 +8,7 @@ test "sort_order sorts, ties by index": 1407998 steps, 2667120 bytes, 0 copied
 test "min and max by key": 94 steps, 136 bytes, 0 copied
 test "sum, range, concat, flatten and chunks": 72 steps, 360 bytes, 0 copied
 test "example 1 of map": 10 steps, 48 bytes, 0 copied
-test "example 1 of keep": 18 steps, 64 bytes, 0 copied
+test "example 1 of keep": 25 steps, 48 bytes, 0 copied
 test "example 1 of fold": 13 steps, 24 bytes, 0 copied
 test "example 1 of any": 9 steps, 16 bytes, 0 copied
 test "example 1 of all": 9 steps, 16 bytes, 0 copied

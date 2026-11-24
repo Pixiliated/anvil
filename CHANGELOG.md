@@ -3,6 +3,18 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.88.0
+- Known literals: a function literal handed to a function that calls that parameter (or hands it
+  on to one that does) goes to a copy of the function that calls the literal's code directly, so
+  the C compiler inlines it.
+- `if c { n = n + k; }` alone in its branch adds `c ? k : 0` with no branch.
+- Room before a push loop is made for `[]` and shared arrays too (since 0.86 `[]` got none, and
+  such arrays grew by doubling).
+- `std.list.keep` works in place on an array handed over at its last use.
+- A thirteenth benchmark, `bench/pipeline`: `map`, `keep`, `fold` and `count` with closures, 2.6x
+  as fast as in 0.87; 1.22x Rust's time, 0.95x C++'s, 0.16x Java's, 0.02x Python's. Not approved:
+  other programs kept this machine busy.
+
 ## 0.87.0
 - Line views: `for line in text.split(sep)` whose line is only measured by `len`, parsed by
   `parse_i64` or split into a split view makes no line, and the fields' views are of the text

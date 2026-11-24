@@ -1,0 +1,82 @@
+// Function literals handed to functions that call them: a release build calls a copy of the
+// function that calls the literal's code directly. Whatever the copy does must be what calling
+// through the value does: captured numbers and text, no captures, a literal passed on to a
+// helper and to the function itself, a parameter called and also kept, two literals at once, and
+// a named function as the value (no copy for that).
+import std.list.{count, fold, keep, map};
+
+fn twice(f: fn(i64) -> i64, x: i64) -> i64 {
+    return f(f(x));
+}
+
+fn apply_all(xs: [i64], f: fn(i64) -> i64) -> [i64] {
+    return map(xs: xs, f: f);
+}
+
+fn down(n: i64, f: fn(i64) -> i64, acc: i64) -> i64 {
+    if n == 0 {
+        return acc;
+    }
+    return down(n: n - 1, f: f, acc: f(acc));
+}
+
+fn kept(f: fn(i64) -> i64) -> [fn(i64) -> i64] {
+    let once: i64 = f(1);
+    return [f, fn(v: i64) -> i64 {
+        return v + once;
+    }];
+}
+
+fn both(xs: [i64], keep_it: fn(i64) -> bool, change: fn(i64) -> i64) -> i64 {
+    var total: i64 = 0;
+    for x in xs {
+        if keep_it(x) {
+            total = total + change(x);
+        }
+    }
+    return total;
+}
+
+fn negate(v: i64) -> i64 {
+    return -v;
+}
+
+fn main() uses io {
+    let base: i64 = 10;
+    let name: str = "ab";
+    print(twice(f: fn(v: i64) -> i64 {
+        return v * 2 + base;
+    }, x: 1));
+    let lens: [i64] = map(xs: ["x", "yyy", ""], f: fn(s: str) -> i64 {
+        return s.len() + name.len();
+    });
+    print("{lens[0]} {lens[1]} {lens[2]}");
+    let ys: [i64] = apply_all(xs: [1, 2, 3], f: fn(v: i64) -> i64 {
+        return v * v;
+    });
+    print("{ys[0]} {ys[1]} {ys[2]}");
+    print(down(n: 5, f: fn(v: i64) -> i64 {
+        return v * 3 + base;
+    }, acc: 1));
+    let fs: [fn(i64) -> i64] = kept(fn(v: i64) -> i64 {
+        return v + base;
+    });
+    let (f0, f1): (fn(i64) -> i64, fn(i64) -> i64) = (fs[0], fs[1]);
+    print("{f0(5)} {f1(5)}");
+    print(both(xs: [1, 2, 3, 4, 5, 6], keep_it: fn(v: i64) -> bool {
+        return v % 2 == 0;
+    }, change: fn(v: i64) -> i64 {
+        return v * base;
+    }));
+    let words: [str] = keep(xs: ["a", "bb", "ccc", "dd"], holds: fn(s: str) -> bool {
+        return s.len() != name.len();
+    });
+    print("{words.len()} {words[0]} {words[1]}");
+    print(fold(xs: [1, 2, 3], start: "", f: fn(a: str, v: i64) -> str {
+        return a + name + "{v}";
+    }));
+    print(count(xs: [3, 6, 9, 10], holds: fn(v: i64) -> bool {
+        return v % 3 == 0;
+    }));
+    print(twice(f: negate, x: 7));
+}

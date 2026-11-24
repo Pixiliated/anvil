@@ -1232,12 +1232,23 @@ AnvArr *anvil_arr_filled(const AnvTypeInfo *ti, int64_t n, uint64_t bits) {
 }
 
 /* Room for `more` elements past the end, exactly, before a loop that pushes them one a round
- * (compiled code's reserve_pushes): an array only this holds, as a push would need, and nothing
- * for anything else (null, shared, text, a map), which the pushes then handle as ever. */
-void anvil_arr_reserve(AnvArr *a, int64_t more) {
-    if (!a || more <= 0 || a->rc != 1 || KIND_OF(a) != KIND_ARR || more > INT64_MAX - a->len) return;
+ * (compiled code's reserve_pushes), taking the reference to `a` and returning the array to push
+ * to. One that others hold too, or static data's (`[]`), the first push would copy: the copy is
+ * made here, with the room (a map's results pushed to `[]` grew by doubling, touching twice the
+ * memory). Nothing for anything else (null, text, a map), which the pushes then handle as ever. */
+AnvArr *anvil_arr_reserve(AnvArr *a, int64_t more) {
+    if (!a || more <= 0 || KIND_OF(a) != KIND_ARR || more > INT64_MAX - a->len) return a;
     int64_t need = a->len + more, size = a->ti->elem_size;
-    if (need <= a->cap || size == 0 || need > INT64_MAX / size) return;
+    if (size == 0 || need > INT64_MAX / size) return a;
+    if (a->rc != 1) {
+        AnvArr *b = anvil_arr_new(a->ti, need);
+        b->len = a->len;
+        if (a->len) memcpy(b->data, a->data, (size_t)(a->len * size));
+        retain_elements(b);
+        anvil_release((AnvObj *)a);
+        return b;
+    }
+    if (need <= a->cap) return a;
     mem_note(need * size, (need - a->cap) * size);
     if (a->data == (char *)(a + 1)) {
         char *data = pool_alloc((size_t)(need * size));
@@ -1247,6 +1258,7 @@ void anvil_arr_reserve(AnvArr *a, int64_t more) {
         a->data = pool_resize(a->data, (size_t)(a->cap * size), (size_t)(need * size));
     }
     a->cap = need;
+    return a;
 }
 
 /* Appends an uninitialised slot to a uniquely owned array and returns its address. */

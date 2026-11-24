@@ -187,7 +187,7 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_str_fill", &[I, I, I], &[I]),
     ("anvil_str_append", &[I, I], &[I]),
     ("anvil_str_append_borrowed", &[I, I], &[I]),
-    ("anvil_arr_reserve", &[I, I], &[]),
+    ("anvil_arr_reserve", &[I, I], &[I]),
     ("anvil_arr_filled", &[I, I, I], &[I]),
     ("anvil_split_find", &[I, I, I], &[I]),
     ("anvil_str_piece", &[I, I, I], &[I]),
@@ -338,7 +338,17 @@ struct Backend {
     small: HashMap<usize, (ClFuncId, ClFuncId, i128)>,
     /// With the program's lines: `anvil_hot_line`, which each statement sets to its line's index.
     hot_line: Option<DataId>,
+    /// For each function, the parameters it calls as function values and never sets (see
+    /// `called_params`): a call handing one a function literal can call a copy that knows it.
+    called: Vec<Vec<bool>>,
+    /// Those copies by function and (parameter, function literal) pairs, and those declared but
+    /// not yet generated.
+    specials: HashMap<(FuncId, Literals), ClFuncId>,
+    pending_specials: Vec<(FuncId, Literals, ClFuncId)>,
 }
+
+/// The function literals a copy of a function knows: (parameter index, the literal).
+type Literals = Vec<(usize, FuncId)>;
 
 pub fn compile_object(program: &Program, asm: bool) -> Result<(Vec<u8>, String), String> {
     let (object, listing, _) = compile(program, asm, Entry::Main, false, false)?;
@@ -393,6 +403,9 @@ fn compile(
         borrowed: borrowed_params(program),
         small: HashMap::new(),
         hot_line: None,
+        called: called_params(program),
+        specials: HashMap::new(),
+        pending_specials: Vec::new(),
     };
     if lines {
         let id = be.module.declare_data("anvil_hot_line", Linkage::Import, true, false).map_err(|e| e.to_string())?;
@@ -473,6 +486,21 @@ fn compile(
         }
         bodies.insert(id.as_u32(), ctx.func);
     }
+    // A copy can ask for more (`map` handing its literal on to a helper), so until none is left.
+    while let Some((i, known, id)) = be.pending_specials.pop() {
+        let f = &program.funcs[i];
+        let mut ctx = Context::new();
+        ctx.func.signature = be.func_signature(program, f);
+        ctx.func.name = UserFuncName::user(0, id.as_u32());
+        {
+            let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+            let mut g = Gen::new(&mut be, program, b, &f.locals);
+            g.version = true;
+            g.known_fns = known.iter().map(|(k, lit)| (f.params[*k], *lit)).collect();
+            g.function(f);
+        }
+        bodies.insert(id.as_u32(), ctx.func);
+    }
     share_names(&mut bodies);
     let (mut seen, mut order) = (HashSet::new(), Vec::new());
     for (i, _) in program.funcs.iter().enumerate().filter(|(_, f)| f.external.is_none()) {
@@ -491,6 +519,7 @@ fn compile(
                 .flat_map(|(i, (a, b, _))| [(a.as_u32(), &program.funcs[*i]), (b.as_u32(), &program.funcs[*i])])
                 .map(|(id, f)| (id, f.name.as_str())),
         )
+        .chain(be.specials.iter().map(|((i, _), id)| (id.as_u32(), program.funcs[*i].name.as_str())))
         .collect();
     for id in order {
         let mut ctx = Context::new();
@@ -930,6 +959,18 @@ fn split_by_literal(e: &Expr) -> Option<(&Expr, &str)> {
     (!sep.is_empty()).then_some((&args[0], sep.as_str()))
 }
 
+/// `n = n + k` with `k` a number above 0, alone in a branch (beside the marks of where it is): the
+/// local and the sum.
+fn counted_step(t: &[Stmt]) -> Option<(LocalId, &Expr)> {
+    let mut real = t.iter().filter(|s| !matches!(s, Stmt::Line(_) | Stmt::Reached(_)));
+    let (Some(Stmt::Assign(n, path, add, _)), None) = (real.next(), real.next()) else { return None };
+    let ExprKind::IArith { op: IOp::Add, l, r, .. } = &add.kind else { return None };
+    (path.is_empty()
+        && matches!(l.kind, ExprKind::Local(x) | ExprKind::Move(x) if x == *n)
+        && matches!(r.kind, ExprKind::Int(k) if k > 0))
+    .then_some((*n, add))
+}
+
 /// Whether `stmts`, a loop's body (`nested`: a loop's inside it), can leave the loop before its
 /// last round or a round before its end: a `break` or `continue` of that loop, or a `return`.
 fn leaves_round(stmts: &[Stmt], nested: bool) -> bool {
@@ -1020,6 +1061,23 @@ impl Backend {
         let id = self.module.declare_function(&name, Linkage::Local, &sig).expect("declare thunk");
         self.thunks.insert(fid, id);
         self.pending_thunks.push((fid, id));
+        id
+    }
+
+    /// The copy of `fid` that knows which function literal each of the `known` parameters holds,
+    /// and calls it directly: generated once all functions are.
+    fn special(&mut self, program: &Program, fid: FuncId, known: Vec<(usize, FuncId)>) -> ClFuncId {
+        let key = (fid, known);
+        if let Some(id) = self.specials.get(&key) {
+            return *id;
+        }
+        let f = &program.funcs[fid];
+        let sig = self.func_signature(program, f);
+        let tag: String = key.1.iter().map(|(k, lit)| format!("_{k}f{lit}")).collect();
+        let name = format!("anv{fid}_{}_with{tag}", symbol_part(&f.name));
+        let id = self.module.declare_function(&name, Linkage::Local, &sig).expect("declare a copy");
+        self.pending_specials.push((key.0, key.1.clone(), id));
+        self.specials.insert(key, id);
         id
     }
 
@@ -1285,6 +1343,9 @@ struct Gen<'a, 'b> {
     assume_small: Option<i128>,
     /// Generating one of the versions of a function that has them, not the choice between them.
     version: bool,
+    /// Generating a copy for function literals (see `Backend::special`): the parameters known to
+    /// hold one, and which.
+    known_fns: HashMap<LocalId, FuncId>,
 }
 
 /// A value a caller made for a call and lets go of after it: its layout and its values.
@@ -1348,6 +1409,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             borrowed_here: Vec::new(),
             assume_small: None,
             version: false,
+            known_fns: HashMap::new(),
         }
     }
 
@@ -2331,6 +2393,27 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let lay = self.layout(&e.ty);
                 self.release(&lay, &vals);
             }
+            // `if c { n = n + k; }`: n + (c ? k : 0), with no branch on `c`, which a count over
+            // data nothing predicts (a filter's `count`) mispredicts half the time. Adding 0
+            // never overflows, so the check fails exactly when the branch's would.
+            Stmt::If(c, t, e) if e.is_empty() && counted_step(t).is_some() => {
+                let (n, add) = counted_step(t).unwrap();
+                let ExprKind::IArith { l, r, overflow, .. } = &add.kind else { unreachable!("a sum") };
+                let ExprKind::Int(k) = r.kind else { unreachable!("a number") };
+                let holds = self.expr(c)[0];
+                let (k, zero) = (self.b.ins().iconst(I, k), self.b.ins().iconst(I, 0));
+                let step = self.b.ins().select(holds, k, zero);
+                let was = self.use_local(n)[0];
+                let sum = self.b.ins().iadd(was, step);
+                if self.surely_fits(IOp::Add, l, r) {
+                    self.note_check(add, false);
+                } else {
+                    self.note_check(add, true);
+                    let wrapped = self.b.ins().icmp(IntCC::SignedLessThan, sum, was);
+                    self.panic_if(wrapped, overflow);
+                }
+                self.b.def_var(self.vars[n][0], sum);
+            }
             Stmt::If(c, t, e) => {
                 let then_b = self.b.create_block();
                 let else_b = self.b.create_block();
@@ -2852,8 +2935,10 @@ impl<'a, 'b> Gen<'a, 'b> {
         pushed.sort();
         pushed.dedup();
         for l in pushed {
+            // The local's reference goes to the runtime, which hands back the array to push to.
             let arr = self.use_local(l)[0];
-            self.call_rt("anvil_arr_reserve", &[arr, rounds]);
+            let room = self.call_rt("anvil_arr_reserve", &[arr, rounds]).unwrap();
+            self.b.def_var(self.vars[l][0], room);
         }
     }
 
@@ -3114,6 +3199,21 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.require(alone, checked);
             }
         }
+    }
+
+    /// The arguments of a call of `fid` that are function literals (or parameters known to hold
+    /// one) going to parameters it only calls: the call can go to a copy that calls them directly.
+    fn known_args(&self, fid: FuncId, args: &[Expr]) -> Vec<(usize, FuncId)> {
+        let called = &self.be.called[fid];
+        args.iter()
+            .enumerate()
+            .filter(|(k, _)| called[*k])
+            .filter_map(|(k, a)| match &a.kind {
+                ExprKind::Closure { func, .. } => Some((k, *func)),
+                ExprKind::Local(l) | ExprKind::Move(l) => self.known_fns.get(l).map(|lit| (k, *lit)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether a call of `fid` with these arguments can call its small-argument version itself:
@@ -3483,8 +3583,12 @@ impl<'a, 'b> Gen<'a, 'b> {
                 vec![self.call_rt("anvil_arr_filled", &[ti, n, bits]).unwrap()]
             }
             ExprKind::Call(fid, call_args, _) => {
+                let known = self.known_args(*fid, call_args);
                 let (vals, owned) = self.direct_args(*fid, call_args);
-                let f = if self.direct_small.contains(&(e as *const Expr)) || self.surely_small(*fid, call_args) {
+                let f = if !known.is_empty() {
+                    let id = self.be.special(self.program, *fid, known);
+                    self.be.module.declare_func_in_func(id, self.b.func)
+                } else if self.direct_small.contains(&(e as *const Expr)) || self.surely_small(*fid, call_args) {
                     let small = self.be.small[fid].0;
                     self.be.module.declare_func_in_func(small, self.b.func)
                 } else {
@@ -3536,12 +3640,22 @@ impl<'a, 'b> Gen<'a, 'b> {
                 };
                 let mut vals = vec![c[0]];
                 vals.extend(self.call_args(call_args));
-                let Ty::Fn(ft) = &callee.ty else { unreachable!() };
-                let mut sig = self.be.signature(self.program, ft.params.iter(), &ft.ret);
-                sig.params.insert(0, AbiParam::new(I));
-                let sig = self.b.import_signature(sig);
-                let code = self.b.ins().load(I, self.trusted, c[0], FN_CODE);
-                let call = self.b.ins().call_indirect(sig, code, &vals);
+                let known = match &callee.kind {
+                    ExprKind::Local(l) | ExprKind::Move(l) => self.known_fns.get(l).copied(),
+                    _ => None,
+                };
+                let call = if let Some(lit) = known {
+                    // The literal's code takes its closure first, as every function value's does.
+                    let f = self.func_ref(lit);
+                    self.b.ins().call(f, &vals)
+                } else {
+                    let Ty::Fn(ft) = &callee.ty else { unreachable!() };
+                    let mut sig = self.be.signature(self.program, ft.params.iter(), &ft.ret);
+                    sig.params.insert(0, AbiParam::new(I));
+                    let sig = self.b.import_signature(sig);
+                    let code = self.b.ins().load(I, self.trusted, c[0], FN_CODE);
+                    self.b.ins().call_indirect(sig, code, &vals)
+                };
                 let results = self.b.inst_results(call).to_vec();
                 if owned {
                     self.release_one(c[0]);
@@ -5458,6 +5572,109 @@ fn local_place(e: &Expr) -> bool {
         ExprKind::Local(_) => true,
         ExprKind::Field(base, _) => local_place(base),
         _ => false,
+    }
+}
+
+/// For each function, the parameters holding function values that it calls, or hands on to a
+/// parameter another function calls, and never sets: a function of the program's own, not a
+/// literal. A copy of it handed a literal there calls the literal's code directly (or hands it on
+/// to a copy of its own), which the C compiler can inline into the loop that calls it.
+fn called_params(program: &Program) -> Vec<Vec<bool>> {
+    fn calls(e: &Expr, p: LocalId, called: &[Vec<bool>]) -> bool {
+        let names_p = |x: &Expr| matches!(x.kind, ExprKind::Local(l) | ExprKind::Move(l) if l == p);
+        match &e.kind {
+            ExprKind::CallValue(callee, _, _) if names_p(callee) => return true,
+            ExprKind::Call(fid, args, _) if args.iter().zip(&called[*fid]).any(|(a, c)| *c && names_p(a)) => {
+                return true;
+            }
+            _ => {}
+        }
+        children(e).into_iter().any(|c| calls(c, p, called))
+    }
+    /// Whether `stmts` call `p` (`.0`) and set it (`.1`).
+    fn scan(stmts: &[Stmt], p: LocalId, known: &[Vec<bool>]) -> (bool, bool) {
+        let (mut called, mut set) = (false, false);
+        let mut expr = |e: &Expr| called |= calls(e, p, known);
+        let mut blocks: Vec<&[Stmt]> = Vec::new();
+        for s in stmts {
+            match s {
+                Stmt::Let(l, e) => {
+                    set |= *l == p;
+                    expr(e);
+                }
+                Stmt::Assign(l, path, e, _) => {
+                    set |= *l == p;
+                    for step in path {
+                        if let Step::Index { index, .. } = step {
+                            expr(index);
+                        }
+                    }
+                    expr(e);
+                }
+                Stmt::Expr(e) | Stmt::Return(Some(e)) => expr(e),
+                Stmt::If(c, a, b) => {
+                    expr(c);
+                    blocks.push(a);
+                    blocks.push(b);
+                }
+                Stmt::While(c, b) => {
+                    expr(c);
+                    blocks.push(b);
+                }
+                Stmt::For(l, a, b, inner) => {
+                    set |= *l == p;
+                    expr(a);
+                    expr(b);
+                    blocks.push(inner);
+                }
+                Stmt::ForEach { var, held, iter, body } => {
+                    set |= *var == p || *held == p;
+                    expr(iter);
+                    blocks.push(body);
+                }
+                Stmt::Match { held, scrutinee, arms } => {
+                    set |= *held == p || arms.iter().any(|a| a.bindings.iter().any(|(_, l)| *l == p));
+                    expr(scrutinee);
+                    for a in arms {
+                        blocks.push(&a.body);
+                    }
+                }
+                Stmt::Return(None)
+                | Stmt::Break
+                | Stmt::Continue
+                | Stmt::Reached(_)
+                | Stmt::Line(_)
+                | Stmt::Drop(_) => {}
+            }
+        }
+        for b in blocks {
+            let (c, w) = scan(b, p, known);
+            called |= c;
+            set |= w;
+        }
+        (called, set)
+    }
+    // None first; then, until nothing changes, those called or handed on to one found so far.
+    let mut called: Vec<Vec<bool>> = program.funcs.iter().map(|f| vec![false; f.params.len()]).collect();
+    loop {
+        let mut changed = false;
+        for (fid, f) in program.funcs.iter().enumerate() {
+            if f.external.is_some() || f.captures.is_some() {
+                continue;
+            }
+            for (k, p) in f.params.iter().enumerate() {
+                if called[fid][k] || !matches!(f.locals[*p].ty, Ty::Fn(_)) {
+                    continue;
+                }
+                if let (true, false) = scan(&f.body, *p, &called) {
+                    called[fid][k] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return called;
+        }
     }
 }
 

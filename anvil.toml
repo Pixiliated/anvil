@@ -63,3 +63,7 @@ args = ["38"]
 [[bench]]
 file = "bench/csvsum.anv"
 args = ["1000000"]
+
+[[bench]]
+file = "bench/pipeline.anv"
+args = ["2000000"]

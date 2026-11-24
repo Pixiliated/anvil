@@ -1,0 +1,40 @@
+// A loop that pushes once a round to `[]`, the static empty array, or to an array another local
+// still holds: the room is made before the loop, by copying, and the other holder keeps what it
+// had. The loops go over arrays (`for x in xs`), where the room is made before anything else.
+
+fn main() uses io {
+    var ns: [i64] = [];
+    for i in 0..1000 {
+        ns.push(i);
+    }
+    var xs: [i64] = [];
+    for n in ns {
+        xs.push(n * 2);
+    }
+    let first: [i64] = xs;
+    var more: [i64] = first;
+    for n in [1, 2, 3] {
+        more.push(n);
+    }
+    print("{xs.len()} {xs[999]} {first.len()} {more.len()} {more[1000]} {more[1002]}");
+    // Text made as the program runs, so a copy that took no reference of its own would free it.
+    var names: [str] = [];
+    for n in [7, 8] {
+        names.push("name {n}");
+    }
+    let held: [str] = names;
+    for n in [9, 10, 11] {
+        names.push("name {n}");
+    }
+    names = [];
+    var noise: [str] = [];
+    for n in ns {
+        noise.push("noise {n}");
+    }
+    print("{names.len()} {held.len()} {held[0]} {held[1]} {noise.len()}");
+    var none: [i64] = [];
+    for x in none {
+        none.push(x);
+    }
+    print(none.len());
+}

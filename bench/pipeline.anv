@@ -1,0 +1,36 @@
+// A pipeline of functions passed as values: N numbers from the shared generator mapped, kept or
+// dropped, folded and counted with closures, five times over. Higher-order functions, nothing else.
+import std.list.{count, fold, keep, map};
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn main() uses io {
+    let n: i64 = args()[0].parse_i64() else {
+        panic("the argument is how many numbers");
+    };
+    var xs: [i64] = [];
+    var x: i64 = 11;
+    for _ in 0..n {
+        x = next(x);
+        xs.push(x.unsigned_shr(33));
+    }
+    var total: i64 = 0;
+    var evens: i64 = 0;
+    for round in 0..5 {
+        let ys: [i64] = map(xs: xs, f: fn(v: i64) -> i64 {
+            return v * 3 + round;
+        });
+        let zs: [i64] = keep(xs: ys, holds: fn(v: i64) -> bool {
+            return v % 7 != 0;
+        });
+        total = total + fold(xs: zs, start: 0, f: fn(a: i64, v: i64) -> i64 {
+            return a + v % 1000;
+        });
+        evens = evens + count(xs: zs, holds: fn(v: i64) -> bool {
+            return v % 2 == 0;
+        });
+    }
+    print("{total} {evens}");
+}
