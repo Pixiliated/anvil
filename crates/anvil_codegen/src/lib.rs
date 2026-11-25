@@ -967,6 +967,54 @@ fn split_by_literal(e: &Expr) -> Option<(&Expr, &str)> {
 const UNROLL_MOST: usize = 4;
 const UNROLL_BODY: usize = 12;
 
+/// The `let`s in the body of a loop over constants, outside any loop inside it, whose value has a
+/// division or remainder and reads only numbers that nothing in the body changes, nor the loop's
+/// variable: each copy of the body written out works out the same value (the Game of Life's row
+/// `(r + dr + side) % side`, the same for each `dc`).
+fn same_in_every_copy<'s>(program: &Program, var: LocalId, body: &'s [Stmt]) -> Vec<&'s Stmt> {
+    fn steady(e: &Expr, still: &dyn Fn(LocalId) -> bool) -> bool {
+        match &e.kind {
+            ExprKind::Local(l) => still(*l),
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+            ExprKind::IArith { l, r, .. } | ExprKind::FArith(_, l, r) | ExprKind::Cmp(_, l, r) => {
+                steady(l, still) && steady(r, still)
+            }
+            ExprKind::Bits { l, r, .. } => steady(l, still) && steady(r, still),
+            ExprKind::INeg { e, .. } | ExprKind::FNeg(e) | ExprKind::Not(e) => steady(e, still),
+            _ => false,
+        }
+    }
+    fn divides(e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::IArith { op: IOp::Div | IOp::Rem, .. }) || children(e).into_iter().any(divides)
+    }
+    fn lets<'s>(stmts: &'s [Stmt], out: &mut Vec<&'s Stmt>) {
+        for st in stmts {
+            match st {
+                Stmt::Let(..) => out.push(st),
+                Stmt::If(_, t, f) => {
+                    lets(t, out);
+                    lets(f, out);
+                }
+                Stmt::Match { arms, .. } => arms.iter().for_each(|a| lets(&a.body, out)),
+                _ => {}
+            }
+        }
+    }
+    let mut changed = unique::Changes::default();
+    for st in body {
+        changed.merge(unique::changes(program, st));
+    }
+    let still = |l: LocalId| l != var && !changed.touched.contains(&l);
+    let mut all = Vec::new();
+    lets(body, &mut all);
+    all.into_iter()
+        .filter(|st| {
+            let Stmt::Let(_, e) = st else { return false };
+            matches!(e.ty, Ty::I64 | Ty::F64(_) | Ty::Bool) && divides(e) && steady(e, &still)
+        })
+        .collect()
+}
+
 /// How many statements `stmts` hold, counting those inside others.
 fn statements(stmts: &[Stmt]) -> usize {
     stmts
@@ -1445,6 +1493,10 @@ struct Gen<'a, 'b> {
     /// Generating a copy for function literals (see `Backend::special`): the parameters known to
     /// hold one, and which.
     known_fns: HashMap<LocalId, FuncId>,
+    /// In a loop written out once for each constant: the `let`s whose division or remainder
+    /// gives every copy the same value, with whether a copy has worked it out yet and the value
+    /// (see `same_in_every_copy`).
+    once: HashMap<*const Stmt, (Variable, Variable)>,
 }
 
 /// A value a caller made for a call and lets go of after it: its layout and its values.
@@ -1509,6 +1561,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             assume_small: None,
             version: false,
             known_fns: HashMap::new(),
+            once: HashMap::new(),
         }
     }
 
@@ -2458,6 +2511,28 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let arr = self.split_views(e);
                 self.store_local(*l, 0, &[arr]);
             }
+            // The same value as an earlier copy of the loop worked out: taken, not worked out again.
+            // The first copy to reach it works it out, so a panic comes where it came before.
+            Stmt::Let(l, e) if self.once.contains_key(&(s as *const Stmt)) => {
+                let (have, value) = self.once[&(s as *const Stmt)];
+                let (work, take, join) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                let done = self.b.use_var(have);
+                self.b.ins().brif(done, take, &[], work, &[]);
+                self.b.switch_to_block(work);
+                self.b.seal_block(work);
+                let v = self.expr(e)[0];
+                self.b.def_var(value, v);
+                let one = self.b.ins().iconst(types::I8, 1);
+                self.b.def_var(have, one);
+                self.b.ins().jump(join, &[]);
+                self.b.switch_to_block(take);
+                self.b.seal_block(take);
+                self.b.ins().jump(join, &[]);
+                self.b.switch_to_block(join);
+                self.b.seal_block(join);
+                let v = self.b.use_var(value);
+                self.store_local(*l, 0, &[v]);
+            }
             Stmt::Let(l, e) => {
                 let vals = self.expr(e);
                 self.store_local(*l, 0, &vals);
@@ -2636,6 +2711,21 @@ impl<'a, 'b> Gen<'a, 'b> {
                 // A `continue` reaches the next copy from inside this one, so each copy starts
                 // from what was known before the loop, which nothing in it changes.
                 let start = self.known.clone();
+                let outer_once = self.once.clone();
+                for st in same_in_every_copy(self.program, *var, body) {
+                    let have = self.b.declare_var(types::I8);
+                    let zero = self.b.ins().iconst(types::I8, 0);
+                    self.b.def_var(have, zero);
+                    let Stmt::Let(l, _) = st else { unreachable!("a let") };
+                    let ty = self.layouts[*l][0].ty;
+                    let value = self.b.declare_var(ty);
+                    let blank = if ty == types::F64 { self.b.ins().f64const(0.0) } else { self.b.ins().iconst(ty, 0) };
+                    self.b.def_var(value, blank);
+                    self.once.insert(st as *const Stmt, (have, value));
+                    if let Some(c) = self.be.c.as_mut() {
+                        c.once_lets += 1;
+                    }
+                }
                 for k in 0..len {
                     let raw = &bytes[k * size..(k + 1) * size];
                     let v = match **elem {
@@ -2663,6 +2753,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.b.switch_to_block(exit);
                 self.b.seal_block(exit);
                 self.known = start;
+                self.once = outer_once;
             }
             Stmt::ForEach { var, held, iter, body } => {
                 // A literal of constants is only read here: one static array, made once.

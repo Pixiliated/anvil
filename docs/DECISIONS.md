@@ -877,6 +877,14 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M90 (v0.91)
+
+- **Worked out once means by whichever copy gets there first.** Taking the `let` out of the loop
+  would divide even when no copy reaches it, and panic where the program did not; a flag per
+  `let`, set by the copy that works it out, keeps the panic where it was and costs a test the
+  processor predicts.
+- **Only divisions and remainders.** Anything cheaper costs less to work out again than the test.
+
 ## M89 (v0.90)
 
 - **Static only where nothing writes.** A literal elsewhere is fresh, and code writes into it in

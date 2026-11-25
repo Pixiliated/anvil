@@ -3,6 +3,14 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.91.0
+- In a loop over constants written out once for each, a `let` whose division or remainder reads
+  only what the loop leaves alone is worked out by the first copy to reach it and taken by the
+  others, so a panic comes where it did: the Game of Life 1.36x as fast, 1.1x Rust's time. The
+  release build's C says how many (`lets worked out once for a written-out loop`).
+- Probes of breadth-first search, three-way recursion, text-keyed counting and bit work: all as
+  fast as Rust's or faster, so no change for them.
+
 ## 0.90.0
 - A loop over an array literal of constants goes over one static array; over at most four with a
   short body, the body is written out once for each constant.

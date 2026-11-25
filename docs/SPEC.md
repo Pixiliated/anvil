@@ -1271,7 +1271,11 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
 - `for d in [-1, 0, 1]`, a loop over an array literal of number or flag constants, goes over one
   static array, never made or freed; over at most four with a body of at most twelve statements,
   the body is written out once for each, the variable a constant (the Game of Life's neighbour
-  count 1.7x as fast). A `for` loop that leaves with `return` or `break` has its bounds tested
+  count 1.7x as fast). In such a written-out loop, a `let` whose division or remainder reads
+  only numbers the loop does not change, nor its variable, is worked out by the first copy that
+  reaches it and taken by the rest (the row `(r + dr + side) % side`, the same for each `dc`:
+  the Game of Life 1.36x as fast again, 1.1x Rust's time). A `for` loop that leaves with
+  `return` or `break` has its bounds tested
   once before it, as one that runs to its end does (a search returning `Some(k)` 1.4x as fast, as
   fast as Rust's).
 - `anvil bench` times programs against their Rust, C++, Python and Java versions (see Tooling): the

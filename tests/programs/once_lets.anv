@@ -1,0 +1,59 @@
+// In a loop over a few constants, written out once for each, a `let` whose division or remainder
+// reads only numbers the loop does not change is worked out by the first copy to reach it and
+// taken by the copies after: the value is the same, and a zero divisor panics where it did.
+
+fn rows(r: i64, side: i64) -> i64 {
+    var n: i64 = 0;
+    for dr in [-1, 0, 1] {
+        for dc in [-1, 0, 1] {
+            if dr != 0 || dc != 0 {
+                let rr: i64 = (r + dr + side) % side;
+                let cc: i64 = (r * 7 + dc + side) % side;
+                // `dc` is read again after the `let`, so the `let` reads it, not moves it.
+                n = n * 31 + rr * 10 + cc + dc;
+            }
+        }
+    }
+    return n;
+}
+
+// The first copy does not reach it, the second works it out and the third takes it.
+fn later(x: i64, m: i64) -> i64 {
+    var t: i64 = 0;
+    for k in [0, 1, 2] {
+        if k > 0 {
+            let q: i64 = x / m;
+            t = t + q * k;
+        }
+    }
+    return t;
+}
+
+// No copy reaches it, so it never divides.
+fn never(m: i64) -> i64 {
+    var t: i64 = 0;
+    for k in [1, 2, 3] {
+        if k > 5 {
+            let q: i64 = 100 / m;
+            t = t + q;
+        }
+    }
+    return t;
+}
+
+// It reads what the body changes: each copy works it out.
+fn changing(m: i64) -> i64 {
+    var a: i64 = 10;
+    var t: i64 = 0;
+    for k in [1, 2, 3] {
+        a = a + k;
+        let q: i64 = a % m;
+        t = t * 10 + q;
+    }
+    return t;
+}
+
+fn main() uses io {
+    print("{rows(r: 0, side: 5)} {rows(r: 4, side: 5)} {later(x: 100, m: 7)} {never(0)} {changing(4)}");
+    print(later(x: 100, m: 0));
+}

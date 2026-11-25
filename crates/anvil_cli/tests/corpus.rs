@@ -6047,6 +6047,7 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/heap_sinks.anv",
         "tests/programs/constant_loops.anv",
         "tests/programs/search_loops.anv",
+        "tests/programs/once_lets.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(
@@ -6110,6 +6111,36 @@ fn elements_passed_to_readers_take_no_count() {
     let size = &c[at..at + c[at..].find("\n}\n").unwrap()];
     assert!(!size.contains("anvil_retain(") && !size.contains("anvil_release("), "{size}");
     assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
+}
+
+/// In a loop over constants written out once for each, a `let` whose remainder every copy works
+/// out the same is worked out once and taken by the other copies; one that reads what the body
+/// changes is not. What the program prints is what the interpreter gives.
+#[test]
+fn remainders_are_worked_out_once_in_written_out_loops() {
+    let p = hello_project("once_lets");
+    let count = |p: &Scratch, src: &str| {
+        p.write("src/near.anv", src);
+        let run = p.anvil(&["run", "src/near.anv"]);
+        let exe = p.0.join(format!("near{}", std::env::consts::EXE_SUFFIX));
+        let v =
+            json_of(&p.anvil(&["build", "src/near.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+        let c = v["asm"].as_str().unwrap().to_string();
+        assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout, "{c}");
+        let at = c.find("/* lets worked out once for a written-out loop: ").unwrap_or_else(|| panic!("{c}"));
+        let n: usize = c[at..].split(": ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        (String::from_utf8_lossy(&run.stdout).to_string(), n)
+    };
+    let (out, n) = count(
+        &p,
+        "fn near(r: f64, side: i64) -> i64 {\n    var n: i64 = 0;\n    let base: i64 = to_i64(r);\n    for d in [-1, 0, 1] {\n        let row: i64 = (base + side) % side;\n        n = n + row * d + d;\n    }\n    return n;\n}\n\nfn main() uses io {\n    print(near(r: 7.0, side: 5));\n}\n",
+    );
+    assert_eq!((out.as_str(), n), ("0\n", 1));
+    let (out, n) = count(
+        &p,
+        "fn near(r: f64, side: i64) -> i64 {\n    var n: i64 = 0;\n    var at: i64 = to_i64(r);\n    for d in [-1, 0, 1] {\n        at = at + 1;\n        let row: i64 = (at + side) % side;\n        n = n + row * d;\n    }\n    return n;\n}\n\nfn main() uses io {\n    print(near(r: 7.0, side: 5));\n}\n",
+    );
+    assert_eq!((out.as_str(), n), ("-3\n", 0));
 }
 
 /// A loop over constants makes no array: three are written out, five are one static array. A

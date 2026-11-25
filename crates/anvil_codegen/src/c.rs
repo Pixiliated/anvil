@@ -31,6 +31,8 @@ pub(crate) struct CProgram {
     pub cleared_loops: usize,
     /// Sums, differences and products sure to fit, so left unchecked.
     pub proved_sums: usize,
+    /// `let`s in a loop written out once for each constant that one copy works out for all.
+    pub once_lets: usize,
     /// Where each cleared loop indexes its arrays (`file:line:col`), one entry per loop.
     pub cleared_at: Vec<Vec<String>>,
     /// Integer operators in loops: those left with their overflow check, and those without one
@@ -221,6 +223,7 @@ pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<Str
         writeln!(out, "/*   the loop indexing at {} */", sites.join(", ")).unwrap();
     }
     writeln!(out, "/* sums proved to fit: {} */", program.proved_sums).unwrap();
+    writeln!(out, "/* lets worked out once for a written-out loop: {} */", program.once_lets).unwrap();
     let mut kept: Vec<&(String, String)> =
         program.checked_in_loops.iter().filter(|k| !program.unchecked.contains(*k)).collect();
     // In source order: by file, then line and column as numbers.
