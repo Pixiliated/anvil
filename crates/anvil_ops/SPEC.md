@@ -1281,6 +1281,10 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   `return` or `break` has its bounds tested
   once before it, as one that runs to its end does (a search returning `Some(k)` 1.4x as fast, as
   fast as Rust's).
+- A local given a number that was a good index when it got it is known to be one, at the top of
+  the next round of its loop too, so a heap's `2 * i + 1` and `child + 1` there need no overflow
+  check; nor do `r - 1` and `c + 1` of `r = at / side` and `c = at % side` for a checked `at`
+  (Dijkstra over a grid 1.12x as fast, 1.19x Rust's time).
 - `anvil bench` times programs against their Rust, C++, Python and Java versions (see Tooling): the
   Anvil repository's first twelve run in 0.94x Rust's time over all, 0.75x C++'s, 0.44x Java's and
   0.03x Python's (geometric means, on one fast core of one Windows machine).
@@ -1766,7 +1770,10 @@ the line it holds, if nothing in the loop assigns it). If none could, it runs wi
 which lets the C compiler vectorize it; if one could, it runs as written and stops at the same round
 with the same message. A sum, difference or product also goes unchecked where what its operands can
 be, from comparisons just passed, indices just checked, lengths, bytes and masks, shows it fits; a sum
-that could overflow is still checked and still stops the program. `--asm` with `--release` gives the
+that could overflow is still checked and still stops the program. A local given a number that was
+surely a good index when it got it (checked before, and not only right of `||` or in one branch)
+is 0 or more and below a length wherever it is read, at the top of a loop's next round too, and a
+quotient or remainder is no larger than what it divides, whatever the divisor. `--asm` with `--release` gives the
 C, which begins by saying which loops were cleared (by where each indexes its arrays), how many sums
 were proved to fit, and each `+`, `-` or `*` in a loop that is still checked for overflow, by place: where
 to look when a loop is slower than it should be.

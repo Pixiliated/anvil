@@ -877,6 +877,13 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M92 (v0.93)
+
+- **A checked index bounds the local given it, not the place it was read.** The fact "0 or more
+  and below a length" is about a number, so it survives whatever happens to the array after;
+  only giving the local a new value ends it. Facts from a test's right side of `||`, or from
+  one branch, are not taken: that part may not have run.
+
 ## M91 (v0.92)
 
 - **MSVC stays the release compiler on Windows.** clang-cl (LLVM 23) on the same C was faster

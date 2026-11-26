@@ -1,0 +1,7 @@
+exit: 101
+panic: integer overflow in `*` at tests/programs/index_ranges.anv:61:17
+---
+1329456 83145276
+-292397 -9241
+7
+-33

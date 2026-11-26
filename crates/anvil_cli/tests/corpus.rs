@@ -6048,6 +6048,7 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/constant_loops.anv",
         "tests/programs/search_loops.anv",
         "tests/programs/once_lets.anv",
+        "tests/programs/index_ranges.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(
@@ -6269,4 +6270,101 @@ fn compiled_code_appends_reserves_and_branches_itself() {
     let native = p.0.join(format!("own_native{}", std::env::consts::EXE_SUFFIX));
     p.anvil(&["build", "src/own.anv", "-o", native.to_str().unwrap()]);
     assert_eq!(Command::new(&native).output().unwrap().stdout, run.stdout);
+}
+
+/// A local given a number that was a good index when it got it is 0 or more and below a length,
+/// at the top of the next round too: a heap's sink keeps no overflow check, nor the neighbours of
+/// a place divided by any number of columns. One that may have skipped its index, right of `||`,
+/// keeps its checks, inside the `if` and after it. What the program prints is the interpreter's.
+#[test]
+fn indices_bound_the_locals_given_them() {
+    let p = hello_project("index_ranges");
+    let src = "fn sink(xs: [i64], at: i64) -> [i64] {
+    var ys: [i64] = xs;
+    let n: i64 = ys.len();
+    let x: i64 = ys[at];
+    var i: i64 = at;
+    while 2 * i + 1 < n {
+        var child: i64 = 2 * i + 1;
+        if child + 1 < n && ys[child + 1] < ys[child] {
+            child = child + 1;
+        }
+        if !(ys[child] < x) {
+            break;
+        }
+        ys[i] = ys[child];
+        i = child;
+    }
+    ys[i] = x;
+    return ys;
+}
+
+fn near(xs: [i64], places: [i64], side: i64) -> i64 {
+    var t: i64 = 0;
+    for at in places {
+        if xs[at] > 0 {
+            let r: i64 = at / side;
+            let c: i64 = at % side;
+            t = t + r - 1 + (c + 1);
+        }
+    }
+    return t;
+}
+
+fn skipped(xs: [i64], start: i64) -> i64 {
+    var k: i64 = start;
+    var t: i64 = 0;
+    while t < 3 {
+        if k < 0 || xs[k] > 0 {
+            t = t + 1;
+            k = k + 1;
+        }
+        k = k * 2;
+    }
+    return k;
+}
+
+fn main() uses io {
+    let h: [i64] = sink(xs: [9, 1, 2, 3, 4, 5, 6], at: 0);
+    print(\"{h[0]} {h[1]} {h[2]} {near(xs: [1, 2, 3, 4, 5, 6], places: [0, 5, 3], side: -4)} {skipped(xs: [1, 1, 1, 1, 1, 1, 1, 1], start: 0)}\");
+}
+";
+    p.write("src/h.anv", src);
+    let run = p.anvil(&["run", "src/h.anv"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "1 3 2 3 14\n");
+    let exe = p.0.join(format!("h{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/h.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap().to_string();
+    assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
+    let kept: Vec<&str> = c.lines().filter(|l| l.starts_with("/*   `") && l.contains("src/h.anv")).collect();
+    // The sum into `t` can overflow (its `c + 1` cannot); nothing of `sink` can; `skipped`'s
+    // `k + 1` and `k * 2` can.
+    let want = [
+        "/*   `+` at src/h.anv:27:17 */",
+        "/*   `-` at src/h.anv:27:17 */",
+        "/*   `+` at src/h.anv:39:17 */",
+        "/*   `*` at src/h.anv:41:13 */",
+    ];
+    assert_eq!(kept, want, "{c}");
+    // A local given something else is no longer a good index; nor, in a loop, is one the loop
+    // changes, at the start of the next round. `y * 4` overflows, and the build stops there too.
+    for (name, body) in [
+        ("after", "    var i: i64 = 0;\n    let t: i64 = xs[i];\n    i = big;\n    let y: i64 = i + 1;\n    return t + y * 4;"),
+        (
+            "later",
+            "    var i: i64 = 0;\n    var t: i64 = xs[i];\n    var n: i64 = 0;\n    while n < 2 {\n        let y: i64 = i + 1;\n        t = t + y * 4;\n        i = big;\n        n = n + 1;\n    }\n    return t;",
+        ),
+    ] {
+        let file = format!("src/{name}.anv");
+        p.write(
+            &file,
+            &format!("fn {name}(xs: [i64], big: i64) -> i64 {{\n{body}\n}}\n\nfn main() uses io {{\n    print({name}(xs: [5], big: 4000000000000000000));\n}}\n"),
+        );
+        let run = p.anvil(&["run", &file]);
+        assert!(String::from_utf8_lossy(&run.stderr).contains("integer overflow in `*`"), "{name}");
+        let exe = p.0.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        p.anvil(&["build", &file, "--release", "-o", exe.to_str().unwrap()]);
+        let native = Command::new(&exe).output().unwrap();
+        assert_eq!((native.status.code(), native.stderr), (run.status.code(), run.stderr), "{name}");
+    }
 }

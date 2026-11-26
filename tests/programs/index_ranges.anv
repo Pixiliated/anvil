@@ -1,0 +1,83 @@
+// A number that was a good index of an array when a local was given it is 0 or more and below a
+// length, so arithmetic on that local, at the top of the next round too, needs no overflow check.
+// A number that may not have been one keeps its check, and still panics where it did.
+
+// xs with the value at `at` moved down below any lesser value under it, as a heap does.
+fn sink(xs: [i64], at: i64) -> [i64] {
+    var ys: [i64] = xs;
+    let n: i64 = ys.len();
+    let x: i64 = ys[at];
+    var i: i64 = at;
+    while 2 * i + 1 < n {
+        var child: i64 = 2 * i + 1;
+        // When this holds, both sides ran: `child` was a good index.
+        if child + 1 < n && ys[child + 1] < ys[child] {
+            child = child + 1;
+        }
+        if !(ys[child] < x) {
+            break;
+        }
+        ys[i] = ys[child];
+        i = child;
+    }
+    ys[i] = x;
+    return ys;
+}
+
+// The neighbours' rows and columns of each place, by any number of columns (a negative one too):
+// a quotient or a remainder is no larger than what is divided.
+fn around(xs: [i64], places: [i64], side: i64) -> i64 {
+    var t: i64 = 0;
+    for at in places {
+        if xs[at] < 0 {
+            continue;
+        }
+        let r: i64 = at / side;
+        let c: i64 = at % side;
+        t = t % 1000003 * 7 + (r - 1) * 1000 + (r + 1) * 100 + (c - 1) * 10 + c + 1;
+    }
+    return t;
+}
+
+// `k` is an index only while the left side fails, so `k * 2` keeps its check, after the `if` and
+// in it: in `doubled_in` it overflows, once the left side holds and nothing looks at `k`.
+fn doubled(xs: [i64], start: i64) -> i64 {
+    var k: i64 = start;
+    var t: i64 = 0;
+    while t < 3 {
+        if k < 0 || xs[k] > 0 {
+            t = t + 1;
+        }
+        k = k * 2 + 1;
+    }
+    return k;
+}
+
+fn doubled_in(xs: [i64]) -> i64 {
+    var k: i64 = 1;
+    var t: i64 = 0;
+    while t < 70 {
+        if t > 2 || xs[k] > 0 {
+            k = k * 2;
+        }
+        t = t + 1;
+    }
+    return k;
+}
+
+fn digits(xs: [i64]) -> i64 {
+    var n: i64 = 0;
+    for x in xs {
+        n = n * 10 + x;
+    }
+    return n;
+}
+
+fn main() uses io {
+    print("{digits(sink(xs: [9, 1, 2, 3, 4, 5, 6], at: 0))} {digits(sink(xs: [8, 3, 1, 4, 5, 2, 7, 6], at: 1))}");
+    let grid: [i64] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    print("{around(xs: grid, places: [0, 5, 11, 7], side: 4)} {around(xs: grid, places: [3, 10], side: -5)}");
+    print("{doubled(xs: [1, 2, 3, 4, 5, 6, 7, 8], start: 0)}");
+    print("{doubled(xs: [1], start: -5)}");
+    print(doubled_in([1, 2, 3, 4, 5, 6]));
+}

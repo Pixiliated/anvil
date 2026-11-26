@@ -78,6 +78,16 @@ pub(crate) fn eval(e: &Expr, local: &dyn Fn(LocalId) -> Range) -> Range {
                 (0, most.min(a.1))
             }
         }
+        // Whatever the divisor (0 stops the program), a quotient is no larger than what is divided,
+        // and a remainder no larger either, with its sign: both round toward zero.
+        ExprKind::IArith { op: IOp::Div, l, .. } => {
+            let a = of(l);
+            narrow((a.0.min(-a.1).min(0), a.1.max(-a.0).max(0)), ANY)
+        }
+        ExprKind::IArith { op: IOp::Rem, l, .. } => {
+            let a = of(l);
+            (a.0.min(0), a.1.max(0))
+        }
         ExprKind::Bits { op, l, r, .. } => {
             let (a, b) = (of(l), of(r));
             match op {
@@ -96,7 +106,9 @@ pub(crate) fn eval(e: &Expr, local: &dyn Fn(LocalId) -> Range) -> Range {
 }
 
 enum Def<'e> {
-    Value(&'e Expr),
+    /// An assignment, with the locals that were surely good indices of some array or text when it
+    /// ran: each was 0 or more and below a length, or the program would have stopped first.
+    Value(&'e Expr, Vec<LocalId>),
     /// The counter of `for l in start..end`.
     Counter(&'e Expr, &'e Expr),
 }
@@ -117,16 +129,122 @@ fn exprs<'e>(e: &'e Expr, found: &mut Found<'e>) {
     }
 }
 
-fn block<'e>(b: &'e [Stmt], found: &mut Found<'e>) {
+/// The locals evaluating `e` surely indexes an array or text with: not those right of `&&` or
+/// `||`, or in one branch of an `if`, which it may skip.
+fn indexed(e: &Expr, out: &mut HashSet<LocalId>) {
+    let index = |i: &Expr, out: &mut HashSet<LocalId>| {
+        if let ExprKind::Local(l) | ExprKind::Move(l) = i.kind {
+            out.insert(l);
+        }
+    };
+    match &e.kind {
+        ExprKind::And(l, _) | ExprKind::Or(l, _) => return indexed(l, out),
+        ExprKind::Cond { cond, .. } => return indexed(cond, out),
+        ExprKind::Index { index: i, .. } => index(i, out),
+        ExprKind::Take { path, .. } => {
+            for step in path {
+                if let Step::Index { index: i, .. } = step {
+                    index(i, out);
+                }
+            }
+        }
+        _ => {}
+    }
+    for c in children(e) {
+        indexed(c, out);
+    }
+}
+
+/// The locals a test `c` surely indexed with when it holds: both sides of a `&&` ran then.
+fn indexed_when_true(c: &Expr, out: &mut HashSet<LocalId>) {
+    match &c.kind {
+        ExprKind::And(l, r) => {
+            indexed_when_true(l, out);
+            indexed_when_true(r, out);
+        }
+        _ => indexed(c, out),
+    }
+}
+
+/// Every local the statements of `b` can give a value to, in what they hold too.
+fn given(b: &[Stmt], out: &mut HashSet<LocalId>) {
+    fn held(e: &Expr, out: &mut HashSet<LocalId>) {
+        if let ExprKind::Try { held: h, .. } = &e.kind {
+            out.insert(*h);
+        }
+        for c in children(e) {
+            held(c, out);
+        }
+    }
+    let mut roots = Vec::new();
+    self::roots(b, &mut roots);
+    for e in roots {
+        held(e, out);
+    }
+    for s in b {
+        match s {
+            Stmt::Let(l, _) => {
+                out.insert(*l);
+            }
+            Stmt::Assign(l, path, _, _) if path.is_empty() => {
+                out.insert(*l);
+            }
+            Stmt::If(_, t, f) => {
+                given(t, out);
+                given(f, out);
+            }
+            Stmt::While(_, body) => given(body, out),
+            Stmt::For(l, _, _, body) => {
+                out.insert(*l);
+                given(body, out);
+            }
+            Stmt::ForEach { var, held, body, .. } => {
+                out.extend([*var, *held]);
+                given(body, out);
+            }
+            Stmt::Match { held, arms, .. } => {
+                out.insert(*held);
+                for arm in arms {
+                    out.extend(arm.bindings.iter().map(|(_, l)| *l));
+                    given(&arm.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The assignments of `b`, each with what was surely a good index when it ran: `checked` on the way
+/// in, what `b` indexes with on the way out (a local leaves it when it is given a new value).
+fn block<'e>(b: &'e [Stmt], found: &mut Found<'e>, checked: &mut HashSet<LocalId>) {
+    // What holds inside a statement that may run its parts any number of times, or skip them:
+    // what held before it, less what it changes.
+    let inside = |s: &Stmt, checked: &HashSet<LocalId>| {
+        let mut changed = HashSet::new();
+        given(std::slice::from_ref(s), &mut changed);
+        checked.difference(&changed).copied().collect::<HashSet<LocalId>>()
+    };
     for s in b {
         match s {
             Stmt::Let(l, e) => {
-                found.defs.push((*l, Def::Value(e)));
+                indexed(e, checked);
+                found.defs.push((*l, Def::Value(e, checked.iter().copied().collect())));
                 exprs(e, found);
+                checked.remove(l);
             }
             Stmt::Assign(l, path, e, _) => {
+                for step in path {
+                    if let Step::Index { index, .. } = step {
+                        indexed(index, checked);
+                        if let ExprKind::Local(i) | ExprKind::Move(i) = index.kind {
+                            checked.insert(i);
+                        }
+                    }
+                }
+                indexed(e, checked);
                 if path.is_empty() {
-                    found.defs.push((*l, Def::Value(e)));
+                    found.defs.push((*l, Def::Value(e, checked.iter().copied().collect())));
+                    checked.remove(l);
                 }
                 for step in path {
                     if let Step::Index { index, .. } = step {
@@ -135,34 +253,56 @@ fn block<'e>(b: &'e [Stmt], found: &mut Found<'e>) {
                 }
                 exprs(e, found);
             }
-            Stmt::Expr(e) | Stmt::Return(Some(e)) => exprs(e, found),
+            Stmt::Expr(e) | Stmt::Return(Some(e)) => {
+                indexed(e, checked);
+                exprs(e, found);
+            }
             Stmt::If(c, t, f) => {
+                indexed(c, checked);
                 exprs(c, found);
-                block(t, found);
-                block(f, found);
+                let after = inside(s, checked);
+                let mut holds = checked.clone();
+                indexed_when_true(c, &mut holds);
+                block(t, found, &mut holds);
+                block(f, found, &mut checked.clone());
+                *checked = after;
             }
             Stmt::While(c, body) => {
                 exprs(c, found);
-                block(body, found);
+                let mut round = inside(s, checked);
+                let after = round.clone();
+                indexed_when_true(c, &mut round);
+                block(body, found, &mut round);
+                *checked = after;
             }
             Stmt::For(l, start, end, body) => {
                 found.defs.push((*l, Def::Counter(start, end)));
+                indexed(start, checked);
+                indexed(end, checked);
                 exprs(start, found);
                 exprs(end, found);
-                block(body, found);
+                let after = inside(s, checked);
+                block(body, found, &mut after.clone());
+                *checked = after;
             }
             Stmt::ForEach { var, held, iter, body } => {
                 found.opaque.extend([*var, *held]);
+                indexed(iter, checked);
                 exprs(iter, found);
-                block(body, found);
+                let after = inside(s, checked);
+                block(body, found, &mut after.clone());
+                *checked = after;
             }
             Stmt::Match { held, scrutinee, arms } => {
                 found.opaque.insert(*held);
+                indexed(scrutinee, checked);
                 exprs(scrutinee, found);
+                let after = inside(s, checked);
                 for arm in arms {
                     found.opaque.extend(arm.bindings.iter().map(|(_, l)| *l));
-                    block(&arm.body, found);
+                    block(&arm.body, found, &mut after.clone());
                 }
+                *checked = after;
             }
             Stmt::Drop(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::Reached(_) | Stmt::Line(_) => {}
         }
@@ -177,7 +317,7 @@ pub(crate) fn of_locals(types: &[Ty], f: &Func, seeds: &HashMap<LocalId, Range>)
     let mut found = Found::default();
     found.opaque.extend(f.params.iter().copied());
     found.opaque.extend(f.result_local);
-    block(&f.body, &mut found);
+    block(&f.body, &mut found, &mut HashSet::new());
     let assigned: HashSet<LocalId> = found.defs.iter().map(|(l, _)| *l).collect();
     let seeds: HashMap<LocalId, Range> =
         seeds.iter().filter(|(l, _)| f.params.contains(l) && !assigned.contains(l)).map(|(l, r)| (*l, *r)).collect();
@@ -191,7 +331,17 @@ pub(crate) fn of_locals(types: &[Ty], f: &Func, seeds: &HashMap<LocalId, Range>)
                 continue;
             }
             let r = match def {
-                Def::Value(e) => eval(e, &look),
+                Def::Value(e, checked) => {
+                    let good = |l: LocalId| {
+                        let r = look(l);
+                        if checked.contains(&l) {
+                            narrow(r, (0, LONGEST))
+                        } else {
+                            r
+                        }
+                    };
+                    eval(e, &good)
+                }
                 Def::Counter(start, end) => {
                     let (first, limit) = (eval(start, &look), eval(end, &look));
                     (first.0, first.0.max(limit.1 - 1))
@@ -300,4 +450,47 @@ pub(crate) fn small_bound(types: &[Ty], f: &Func) -> Option<i128> {
         }
     }
     best.map(|(_, b)| b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arith(op: IOp, l: Expr, r: Expr) -> Expr {
+        let (l, r) = (Box::new(l), Box::new(r));
+        Expr { kind: ExprKind::IArith { op, l, r, overflow: String::new(), div_zero: String::new() }, ty: Ty::I64 }
+    }
+
+    fn local(l: LocalId) -> Expr {
+        Expr { kind: ExprKind::Local(l), ty: Ty::I64 }
+    }
+
+    /// Every quotient and remainder of numbers in their ranges lies in what `eval` says, whatever
+    /// the divisor's sign: the ranges are the true ones, and none says more than holds.
+    #[test]
+    fn quotients_and_remainders_lie_in_their_ranges() {
+        let spans = [(-9, 9), (0, 9), (-9, -1), (3, 7), (-7, -3), (0, 0)];
+        for op in [IOp::Div, IOp::Rem] {
+            for a in spans {
+                for b in spans {
+                    let ranges = [a, b];
+                    let got = eval(&arith(op, local(0), local(1)), &|l| ranges[l]);
+                    for x in a.0..=a.1 {
+                        for y in b.0..=b.1 {
+                            if y == 0 {
+                                continue;
+                            }
+                            let (x, y) = (x as i64, y as i64);
+                            let v = if op == IOp::Div { x / y } else { x % y } as i128;
+                            assert!(got.0 <= v && v <= got.1, "{x} {op:?} {y} = {v} is not in {got:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // The widest: the program stops on the one quotient that does not fit, so it is any i64.
+        assert_eq!(eval(&arith(IOp::Div, local(0), local(1)), &|_| ANY), ANY);
+        let some = eval(&arith(IOp::Div, local(0), local(1)), &|l| if l == 0 { (0, LONGEST) } else { ANY });
+        assert_eq!(some, (-LONGEST, LONGEST));
+    }
 }

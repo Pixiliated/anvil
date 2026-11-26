@@ -3,6 +3,16 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.93.0
+- A local given a number that was surely a good index of an array when it got it is 0 or more
+  and below a length: arithmetic on it needs no overflow check, at the top of its loop's next
+  round too. When an `if` or `while` test holds, both sides of its `&&` ran. A quotient or a
+  remainder is no larger than what it divides, whatever the divisor. A heap's sink keeps no
+  overflow check, nor a grid's neighbours of a checked place: Dijkstra 1.12x as fast,
+  1.19x Rust's time.
+- Measured and not taken: a sort's merge from both ends at once (two independent steps a round,
+  as Rust's): no faster here, each round's work, not its wait, being what costs.
+
 ## 0.92.0
 - A `let` worked out once may sit in a loop inside a written-out loop and read that inner loop's
   variable: it is worked out once for each of its constants, and the outer copies share it. The
