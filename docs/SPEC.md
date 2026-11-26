@@ -1274,7 +1274,10 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   count 1.7x as fast). In such a written-out loop, a `let` whose division or remainder reads
   only numbers the loop does not change, nor its variable, is worked out by the first copy that
   reaches it and taken by the rest (the row `(r + dr + side) % side`, the same for each `dc`:
-  the Game of Life 1.36x as fast again, 1.1x Rust's time). A `for` loop that leaves with
+  the Game of Life 1.36x as fast again). One in a loop inside that is written out too may read
+  that loop's variable: it is worked out once for each of that loop's constants and shared by
+  the outer copies (the column `(c + dc + side) % side`, the same for each `dr`: 1.37x as fast
+  again, 0.78x Rust's time). A `for` loop that leaves with
   `return` or `break` has its bounds tested
   once before it, as one that runs to its end does (a search returning `Some(k)` 1.4x as fast, as
   fast as Rust's).

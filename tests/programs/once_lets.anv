@@ -17,6 +17,19 @@ fn rows(r: i64, side: i64) -> i64 {
     return n;
 }
 
+// The column is the same in each `dr` copy for each `dc`: worked out once for each `dc`, the
+// copies of the outer loop sharing it. `dc` is read last in the `let`.
+fn columns(c: i64, side: i64) -> i64 {
+    var n: i64 = 0;
+    for dr in [-1, 0, 1] {
+        for dc in [-1, 0, 1] {
+            let cc: i64 = (c + dc + side) % side;
+            n = n * 7 + cc + dr;
+        }
+    }
+    return n;
+}
+
 // The first copy does not reach it, the second works it out and the third takes it.
 fn later(x: i64, m: i64) -> i64 {
     var t: i64 = 0;
@@ -55,5 +68,6 @@ fn changing(m: i64) -> i64 {
 
 fn main() uses io {
     print("{rows(r: 0, side: 5)} {rows(r: 4, side: 5)} {later(x: 100, m: 7)} {never(0)} {changing(4)}");
+    print("{columns(c: 0, side: 5)} {columns(c: 4, side: 5)} {columns(c: 2, side: 3)}");
     print(later(x: 100, m: 0));
 }

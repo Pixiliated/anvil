@@ -431,13 +431,20 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M91: Shared across copies (v0.92)
+- [x] matmul against v0.85 build for build: within 4% (no regression; the machine moves Rust)
+- [x] clang-cl measured against MSVC on the sixteen: about even, so MSVC stays
+- [x] A `let` reading an inner written-out loop's variable: worked out once per constant and
+  shared by the outer copies; the Game of Life from 1.1x Rust's time to 0.78x
+- [ ] Left for next: approve the sixteen on a quiet machine; Rust's Fibonacci; the maps 1.1x
+  Rust's; the heap's sink, which stops on a test nothing predicts (Dijkstra 1.3x)
+
 ## M90: Worked out once (v0.91)
 - [x] Probes: breadth-first search (1.05x Rust's time), three-way recursion (1.1x), text-keyed
   counting (0.46x), bit work (0.79x)
 - [x] A `let` that every written-out copy works out the same: worked out once, so a panic comes
   where it did; the Game of Life from 1.49x Rust's time to 1.1x
-- [ ] Left for next: approve the sixteen on a quiet machine; Rust's Fibonacci; the maps 1.1x
-  Rust's; the heap's sink, which stops on a test nothing predicts (Dijkstra 1.3x)
+- [x] Left for next: moved to M91
 
 ## M89: Loops over constants, searches that return (v0.90)
 - [x] Probes: Game of Life on nested arrays (2.44x Rust's time), a search returning `Some(k)`

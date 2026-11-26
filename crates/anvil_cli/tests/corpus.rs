@@ -6141,6 +6141,13 @@ fn remainders_are_worked_out_once_in_written_out_loops() {
         "fn near(r: f64, side: i64) -> i64 {\n    var n: i64 = 0;\n    var at: i64 = to_i64(r);\n    for d in [-1, 0, 1] {\n        at = at + 1;\n        let row: i64 = (at + side) % side;\n        n = n + row * d;\n    }\n    return n;\n}\n\nfn main() uses io {\n    print(near(r: 7.0, side: 5));\n}\n",
     );
     assert_eq!((out.as_str(), n), ("-3\n", 0));
+    // The column, read with the inner constant, is shared by the outer copies for each constant.
+    let (out, n) = count(
+        &p,
+        "fn near(r: f64, side: i64) -> i64 {\n    var n: i64 = 0;\n    let base: i64 = to_i64(r);\n    for dr in [-1, 0, 1] {\n        for dc in [-1, 0, 1] {\n            let row: i64 = (base + dr + side) % side;\n            let col: i64 = (base + dc + side) % side;\n            n = n * 3 + row + col;\n        }\n    }\n    return n;\n}\n\nfn main() uses io {\n    print(near(r: 7.0, side: 5));\n}\n",
+    );
+    assert_eq!(n, 4, "a row for each `dr`, a column shared by them all");
+    assert_eq!(out, "23844\n");
 }
 
 /// A loop over constants makes no array: three are written out, five are one static array. A

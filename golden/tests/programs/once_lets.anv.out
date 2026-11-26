@@ -1,4 +1,5 @@
 exit: 101
-panic: division by zero at tests/programs/once_lets.anv:25:26
+panic: division by zero at tests/programs/once_lets.anv:38:26
 ---
 1219747821315 883219885214 42 0 310
+16538685 13942839 727623

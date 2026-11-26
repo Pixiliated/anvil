@@ -967,35 +967,66 @@ fn split_by_literal(e: &Expr) -> Option<(&Expr, &str)> {
 const UNROLL_MOST: usize = 4;
 const UNROLL_BODY: usize = 12;
 
-/// The `let`s in the body of a loop over constants, outside any loop inside it, whose value has a
-/// division or remainder and reads only numbers that nothing in the body changes, nor the loop's
-/// variable: each copy of the body written out works out the same value (the Game of Life's row
-/// `(r + dr + side) % side`, the same for each `dc`).
-fn same_in_every_copy<'s>(program: &Program, var: LocalId, body: &'s [Stmt]) -> Vec<&'s Stmt> {
-    fn steady(e: &Expr, still: &dyn Fn(LocalId) -> bool) -> bool {
+/// The variable of a loop inside another that is written out too, and its constants as bits.
+type Written = (LocalId, Vec<u64>);
+
+/// Whether a `for` over `iter` is written out once for each constant (see `Gen::emit_one`).
+fn written_out(iter: &Expr, body: &[Stmt]) -> bool {
+    constant_elements(iter).is_some_and(|(n, _)| n <= UNROLL_MOST) && statements(body) <= UNROLL_BODY
+}
+
+/// The `let`s in the body of a loop over constants whose value has a division or remainder and
+/// reads only numbers that nothing in the body changes, nor the loop's variable: each copy of the
+/// body written out works out the same value (the Game of Life's row `(r + dr + side) % side`, the
+/// same for each `dc`). A `let` in a loop inside that is written out too may read that loop's
+/// variable: it is then the same in each copy for each of that loop's constants (the column
+/// `(c + dc + side) % side`, the same for each `dr`), and those variables come with it.
+fn same_in_every_copy<'s>(program: &Program, var: LocalId, body: &'s [Stmt]) -> Vec<(&'s Stmt, Vec<Written>)> {
+    fn steady(e: &Expr, still: &dyn Fn(LocalId) -> bool, inner: &[Written], used: &mut Vec<LocalId>) -> bool {
         match &e.kind {
+            // An inner loop's variable is a number set each copy: its last read is still a read.
+            ExprKind::Local(l) | ExprKind::Move(l) if inner.iter().any(|(v, _)| v == l) => {
+                if !used.contains(l) {
+                    used.push(*l);
+                }
+                true
+            }
             ExprKind::Local(l) => still(*l),
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
             ExprKind::IArith { l, r, .. } | ExprKind::FArith(_, l, r) | ExprKind::Cmp(_, l, r) => {
-                steady(l, still) && steady(r, still)
+                steady(l, still, inner, used) && steady(r, still, inner, used)
             }
-            ExprKind::Bits { l, r, .. } => steady(l, still) && steady(r, still),
-            ExprKind::INeg { e, .. } | ExprKind::FNeg(e) | ExprKind::Not(e) => steady(e, still),
+            ExprKind::Bits { l, r, .. } => steady(l, still, inner, used) && steady(r, still, inner, used),
+            ExprKind::INeg { e, .. } | ExprKind::FNeg(e) | ExprKind::Not(e) => steady(e, still, inner, used),
             _ => false,
         }
     }
     fn divides(e: &Expr) -> bool {
         matches!(e.kind, ExprKind::IArith { op: IOp::Div | IOp::Rem, .. }) || children(e).into_iter().any(divides)
     }
-    fn lets<'s>(stmts: &'s [Stmt], out: &mut Vec<&'s Stmt>) {
+    fn lets<'s>(stmts: &'s [Stmt], inner: &mut Vec<Written>, out: &mut Vec<(&'s Stmt, Vec<Written>)>) {
         for st in stmts {
             match st {
-                Stmt::Let(..) => out.push(st),
+                Stmt::Let(..) => out.push((st, inner.clone())),
                 Stmt::If(_, t, f) => {
-                    lets(t, out);
-                    lets(f, out);
+                    lets(t, inner, out);
+                    lets(f, inner, out);
                 }
-                Stmt::Match { arms, .. } => arms.iter().for_each(|a| lets(&a.body, out)),
+                Stmt::Match { arms, .. } => arms.iter().for_each(|a| lets(&a.body, inner, out)),
+                Stmt::ForEach { var, iter, body, .. } if written_out(iter, body) => {
+                    let (len, bytes) = constant_elements(iter).unwrap();
+                    let size = bytes.len() / len;
+                    let values = (0..len)
+                        .map(|k| {
+                            let mut word = [0u8; 8];
+                            word[..size].copy_from_slice(&bytes[k * size..(k + 1) * size]);
+                            u64::from_le_bytes(word)
+                        })
+                        .collect();
+                    inner.push((*var, values));
+                    lets(body, inner, out);
+                    inner.pop();
+                }
                 _ => {}
             }
         }
@@ -1006,11 +1037,14 @@ fn same_in_every_copy<'s>(program: &Program, var: LocalId, body: &'s [Stmt]) -> 
     }
     let still = |l: LocalId| l != var && !changed.touched.contains(&l);
     let mut all = Vec::new();
-    lets(body, &mut all);
+    lets(body, &mut Vec::new(), &mut all);
     all.into_iter()
-        .filter(|st| {
-            let Stmt::Let(_, e) = st else { return false };
-            matches!(e.ty, Ty::I64 | Ty::F64(_) | Ty::Bool) && divides(e) && steady(e, &still)
+        .filter_map(|(st, inner)| {
+            let Stmt::Let(_, e) = st else { return None };
+            let mut used = Vec::new();
+            let fits =
+                matches!(e.ty, Ty::I64 | Ty::F64(_) | Ty::Bool) && divides(e) && steady(e, &still, &inner, &mut used);
+            fits.then(|| (st, inner.into_iter().filter(|(v, _)| used.contains(v)).collect()))
         })
         .collect()
 }
@@ -1494,9 +1528,12 @@ struct Gen<'a, 'b> {
     /// hold one, and which.
     known_fns: HashMap<LocalId, FuncId>,
     /// In a loop written out once for each constant: the `let`s whose division or remainder
-    /// gives every copy the same value, with whether a copy has worked it out yet and the value
-    /// (see `same_in_every_copy`).
-    once: HashMap<*const Stmt, (Variable, Variable)>,
+    /// gives every copy the same value, by the constants of the loops inside it that they read,
+    /// with whether a copy has worked it out yet and the value (see `same_in_every_copy`); the
+    /// variables of those loops each `let` reads; and the constant of each loop being written out.
+    once: HashMap<(*const Stmt, Vec<u64>), (Variable, Variable)>,
+    once_reads: HashMap<*const Stmt, Vec<LocalId>>,
+    written: Vec<(LocalId, u64)>,
 }
 
 /// A value a caller made for a call and lets go of after it: its layout and its values.
@@ -1562,6 +1599,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             version: false,
             known_fns: HashMap::new(),
             once: HashMap::new(),
+            once_reads: HashMap::new(),
+            written: Vec::new(),
         }
     }
 
@@ -2513,8 +2552,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             // The same value as an earlier copy of the loop worked out: taken, not worked out again.
             // The first copy to reach it works it out, so a panic comes where it came before.
-            Stmt::Let(l, e) if self.once.contains_key(&(s as *const Stmt)) => {
-                let (have, value) = self.once[&(s as *const Stmt)];
+            Stmt::Let(l, e) if self.once_for(s).is_some() => {
+                let (have, value) = self.once_for(s).unwrap();
                 let (work, take, join) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
                 let done = self.b.use_var(have);
                 self.b.ins().brif(done, take, &[], work, &[]);
@@ -2697,10 +2736,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             // A few constants with a short body: the body once for each, the variable a constant
             // (Rust unrolls `for dr in [-1, 0, 1]`, so a neighbour count folds each offset in).
-            Stmt::ForEach { var, held, iter, body }
-                if constant_elements(iter).is_some_and(|(n, _)| n <= UNROLL_MOST)
-                    && statements(body) <= UNROLL_BODY =>
-            {
+            Stmt::ForEach { var, held, iter, body } if written_out(iter, body) => {
                 let (len, bytes) = constant_elements(iter).unwrap();
                 let Ty::Array(elem) = &iter.ty else { unreachable!("for over {:?}", iter.ty) };
                 let id = self.be.constant_array(self.program, elem, len, &bytes);
@@ -2711,17 +2747,33 @@ impl<'a, 'b> Gen<'a, 'b> {
                 // A `continue` reaches the next copy from inside this one, so each copy starts
                 // from what was known before the loop, which nothing in it changes.
                 let start = self.known.clone();
-                let outer_once = self.once.clone();
-                for st in same_in_every_copy(self.program, *var, body) {
-                    let have = self.b.declare_var(types::I8);
-                    let zero = self.b.ins().iconst(types::I8, 0);
-                    self.b.def_var(have, zero);
+                let (outer_once, outer_reads) = (self.once.clone(), self.once_reads.clone());
+                for (st, reads) in same_in_every_copy(self.program, *var, body) {
+                    // A loop around this one already shares it more widely.
+                    if self.once_reads.contains_key(&(st as *const Stmt)) {
+                        continue;
+                    }
+                    // One flag and value for each choice of the constants it reads.
+                    let mut combos: Vec<Vec<u64>> = vec![Vec::new()];
+                    for (_, values) in &reads {
+                        combos = combos
+                            .iter()
+                            .flat_map(|c| values.iter().map(move |v| [c.clone(), vec![*v]].concat()))
+                            .collect();
+                    }
                     let Stmt::Let(l, _) = st else { unreachable!("a let") };
                     let ty = self.layouts[*l][0].ty;
-                    let value = self.b.declare_var(ty);
-                    let blank = if ty == types::F64 { self.b.ins().f64const(0.0) } else { self.b.ins().iconst(ty, 0) };
-                    self.b.def_var(value, blank);
-                    self.once.insert(st as *const Stmt, (have, value));
+                    for combo in combos {
+                        let have = self.b.declare_var(types::I8);
+                        let zero = self.b.ins().iconst(types::I8, 0);
+                        self.b.def_var(have, zero);
+                        let value = self.b.declare_var(ty);
+                        let blank =
+                            if ty == types::F64 { self.b.ins().f64const(0.0) } else { self.b.ins().iconst(ty, 0) };
+                        self.b.def_var(value, blank);
+                        self.once.insert((st as *const Stmt, combo), (have, value));
+                    }
+                    self.once_reads.insert(st as *const Stmt, reads.into_iter().map(|(v, _)| v).collect());
                     if let Some(c) = self.be.c.as_mut() {
                         c.once_lets += 1;
                     }
@@ -2740,11 +2792,15 @@ impl<'a, 'b> Gen<'a, 'b> {
                         self.known.ranges.insert(*var, (n, n));
                     }
                     let next = self.b.create_block();
+                    let mut word = [0u8; 8];
+                    word[..size].copy_from_slice(raw);
+                    self.written.push((*var, u64::from_le_bytes(word)));
                     self.loops.push((next, exit));
                     self.loop_ifs.push(self.in_if);
                     self.block(body);
                     self.loop_ifs.pop();
                     self.loops.pop();
+                    self.written.pop();
                     self.b.ins().jump(next, &[]);
                     self.b.switch_to_block(next);
                     self.b.seal_block(next);
@@ -2754,6 +2810,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.b.seal_block(exit);
                 self.known = start;
                 self.once = outer_once;
+                self.once_reads = outer_reads;
             }
             Stmt::ForEach { var, held, iter, body } => {
                 // A literal of constants is only read here: one static array, made once.
@@ -3293,6 +3350,17 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
         self.b.seal_block(done);
+    }
+
+    /// The flag and value a `let` worked out once shares in the copy being written out: by the
+    /// constants of the loops inside whose variables it reads (see `same_in_every_copy`).
+    fn once_for(&self, s: &Stmt) -> Option<(Variable, Variable)> {
+        let reads = self.once_reads.get(&(s as *const Stmt))?;
+        let mut key = Vec::new();
+        for v in reads {
+            key.push(self.written.iter().rev().find(|(w, _)| w == v)?.1);
+        }
+        self.once.get(&(s as *const Stmt, key)).copied()
     }
 
     /// Whether a cleared loop over `l` can run two rounds at once: each of its statements sets an

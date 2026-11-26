@@ -3,6 +3,17 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.92.0
+- A `let` worked out once may sit in a loop inside a written-out loop and read that inner loop's
+  variable: it is worked out once for each of its constants, and the outer copies share it. The
+  Game of Life 1.37x as fast again, 0.78x Rust's time.
+- Measured and not taken: the release C compiled by clang-cl (LLVM 23) instead of MSVC. Faster
+  on some programs (the Game of Life before this change, comma-separated numbers, the pipeline),
+  slower on others (binary trees, records, n-body, the map of numbers), about even over the
+  sixteen, and no faster on recursive Fibonacci: the checked sums stop LLVM's loop there too.
+- matmul's lost ground against its approved ratio is the busy machine: built by v0.85 and by
+  v0.91 it runs within 4%.
+
 ## 0.91.0
 - In a loop over constants written out once for each, a `let` whose division or remainder reads
   only what the loop leaves alone is worked out by the first copy to reach it and taken by the

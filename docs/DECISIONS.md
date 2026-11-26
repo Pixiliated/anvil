@@ -877,6 +877,16 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M91 (v0.92)
+
+- **MSVC stays the release compiler on Windows.** clang-cl (LLVM 23) on the same C was faster
+  on some programs and slower on others, about even over the sixteen; where it was far ahead
+  (the Game of Life) the difference was a remainder it shared across written-out copies, which
+  Anvil now shares itself.
+- **One flag per constant of the loop inside.** A `let` reading the inner loop's variable has a
+  value for each of that loop's constants; each gets its own flag and value, chosen by the
+  constant of the copy being written out.
+
 ## M90 (v0.91)
 
 - **Worked out once means by whichever copy gets there first.** Taking the `let` out of the loop
