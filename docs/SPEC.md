@@ -1289,6 +1289,15 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   the next round of its loop too, so a heap's `2 * i + 1` and `child + 1` there need no overflow
   check; nor do `r - 1` and `c + 1` of `r = at / side` and `c = at % side` for a checked `at`
   (Dijkstra over a grid 1.12x as fast, 1.19x Rust's time).
+- A pure function of numbers and flags that returns a part plus a call of itself (`return
+  fib(n - 1) + fib(n - 2);`, `return d + digits(n / 10);`) makes that call the next round of a
+  loop, its arguments now the parameters, and keeps the sum of the parts: one call a round
+  instead of two, and no stack for a chain of them. Each running sum must stay 0 or more, the
+  last with the value the last call returns; then every sum the calls as written would make
+  fits too, and the total is the same. If one does not, the call is worked out again as written,
+  so it gives what the calls would, and an overflow panics where theirs does. A difference, a
+  function that prints or one that holds an array keeps its calls (Fibonacci 1.5x as fast,
+  1.1x-1.3x Rust's time). The release C lists such functions.
 - `anvil bench` times programs against their Rust, C++, Python and Java versions (see Tooling): the
   Anvil repository's first twelve run in 0.94x Rust's time over all, 0.75x C++'s, 0.44x Java's and
   0.03x Python's (geometric means, on one fast core of one Windows machine).

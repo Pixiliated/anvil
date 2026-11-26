@@ -1,0 +1,5 @@
+exit: 101
+panic: integer overflow in `+` at tests/programs/summed_calls.anv:68:12
+---
+75025 1 -4 45 -5
+55 45 5 -13 500500000000000000 5000000000000000000 5

@@ -877,6 +877,20 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M94 (v0.95)
+
+- **Fibonacci's two calls become one a round after all.** M82 kept them because the order of the
+  sums decides which overflows. A running sum that stays 0 or more settles that: every sum the
+  calls would make is the total less a running sum, so fits whenever they all do; when one does
+  not, the call is worked out again as written. That costs nothing anyone can see only because
+  the function is pure, so a function that prints keeps its calls.
+- **The loop is entered at its top when only tests come before it.** M83 found such a loop no
+  faster in C. Entered past its first test, MSVC writes the first round out again, tested at the
+  loop's top: three taken jumps on the commonest call (n of 2 or 3) where the loop tested at its
+  end takes one, and only 1.1x as fast as two calls. Entering at the top runs again only tests
+  that cannot fail, which MSVC then drops. Other statements before the first sum are not run
+  twice: the first round goes on past them.
+
 ## M93 (v0.94)
 
 - **A merge's two ends, measured again on a quiet core.** v0.93 found the merge from both ends no

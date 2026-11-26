@@ -431,14 +431,22 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M94: Calls of themselves summed in a loop (v0.95)
+- [x] A pure function of numbers returning a part plus a call of itself loops instead, keeping the
+  sum; any running sum below 0 works the call out again as written (same value, same panic)
+- [x] Tests that only return go again at the loop's top: MSVC lays it out tested at its end;
+  Fibonacci 1.5x as fast, 1.1x-1.3x Rust's time
+- [ ] Left for next: approve the sixteen on a quiet machine; Fibonacci still 1.1x-1.3x Rust's time;
+  the maps 1.1x Rust's; runs of 16 by insertion, whose loop ends on a test nothing predicts; a
+  product of calls (`n * f(n - 1)`)
+
 ## M93: Merges from both ends (v0.94)
 - [x] `sort_by` merges two runs of a length from both ends at once; a pair whose ends do not meet
   (a comparison that does not order) merges forward again: records 1.13x as fast on an idle
   core, 1.17x Rust's time (no faster while the machine is busy)
 - [x] Measured: the merge's three bounds checks a step cost nothing measurable (taken out by hand
   in the C: within 1%), so they stay
-- [ ] Left for next: approve the sixteen on a quiet machine; Rust's Fibonacci; the maps 1.1x Rust's;
-  runs of 16 by insertion, whose loop ends on a test nothing predicts
+- [x] Left for next: moved to M94
 
 ## M92: Indices bound their locals (v0.93)
 - [x] A local given a checked index is 0 or more and below a length, at its loop's next round too;

@@ -6049,6 +6049,7 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/search_loops.anv",
         "tests/programs/once_lets.anv",
         "tests/programs/index_ranges.anv",
+        "tests/programs/summed_calls.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(
@@ -6367,4 +6368,79 @@ fn main() uses io {
         let native = Command::new(&exe).output().unwrap();
         assert_eq!((native.status.code(), native.stderr), (run.status.code(), run.stderr), "{name}");
     }
+}
+
+/// A pure function returning a part plus a call of itself, holding only numbers and flags, sums
+/// those calls in a loop in a release build; one that prints, holds an array or only sums inside
+/// a loop does not. A total that overflows only with the last value panics where the calls as
+/// written do.
+#[test]
+fn calls_of_themselves_are_summed_in_a_loop() {
+    let p = hello_project("summed");
+    let src = "fn count(n: i64) -> i64 {
+    if n == 0 {
+        return 0;
+    }
+    return 1 + count(n - 1);
+}
+
+fn said(n: i64) -> i64 uses io {
+    if n == 0 {
+        return 0;
+    }
+    print(n);
+    return n + said(n - 1);
+}
+
+fn held(xs: [i64], n: i64) -> i64 {
+    if n == 0 {
+        return 0;
+    }
+    return xs[0] + held(xs: xs, n: n - 1);
+}
+
+fn looped(n: i64) -> i64 {
+    var k: i64 = 0;
+    while k < 1 {
+        if n > 0 {
+            return 2 + looped(n - 1);
+        }
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn big(n: i64) -> i64 {
+    if n == 0 {
+        return 0;
+    }
+    return n * 1000000000000 + big(n - 1);
+}
+
+fn edge(n: i64) -> i64 {
+    if n == 0 {
+        return 9223372036854775000;
+    }
+    return n + edge(n - 1);
+}
+
+fn main() uses io {
+    print(\"{count(5000)} {said(2)} {held(xs: [3], n: 4)} {looped(5)} {big(4000)} {edge(39)}\");
+    print(edge(40));
+}
+";
+    p.write("src/s.anv", src);
+    let run = p.anvil(&["run", "src/s.anv"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "2\n1\n5000 3 12 10 8002000000000000000 9223372036854775780\n");
+    // Only the last value takes the sum past the largest `i64`.
+    assert!(String::from_utf8_lossy(&run.stderr).contains("integer overflow in `+` at src/s.anv:45:12"), "{run:?}");
+    let exe = p.0.join(format!("s{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/s.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap().to_string();
+    let native = Command::new(&exe).output().unwrap();
+    assert_eq!((native.status.code(), &native.stdout, &native.stderr), (run.status.code(), &run.stdout, &run.stderr));
+    let at = c.find("/* functions summing calls of themselves in a loop: ").expect("the note");
+    let summed: Vec<&str> = c[at..].lines().skip(1).take_while(|l| l.starts_with("/*   `")).collect();
+    assert_eq!(summed, ["/*   `count` */", "/*   `big` */", "/*   `edge` */"], "{c}");
+    assert!(c.contains("/* functions summing calls of themselves in a loop: 3 */"));
 }

@@ -3,6 +3,19 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.95.0
+- A pure function of numbers and flags that returns a part plus a call of itself makes that call
+  the next round of a loop and keeps the sum of the parts: one call a round where there were two
+  (Fibonacci), and none for a chain (`return d + digits(n / 10);`). The sum is checked as it
+  grows: while every running sum is 0 or more, every sum the calls as written would make fits
+  and the total is the same. Otherwise the call is worked out again as written, which gives its
+  value, or its overflow panic at the same `+`. Tests that only return, before the first such
+  call, are tested again at the top of the loop, so the C compiler lays it out tested at its end.
+  Fibonacci 1.5x as fast, 1.1x-1.3x Rust's time. The release C lists the functions that do it.
+- v0.84 built this loop in C and found it no faster under MSVC. Measured again: as fast as Rust's
+  when the loop is entered at its top, but only 1.1x as fast as two calls when entered past its
+  first test, where MSVC writes out the first round again, tested at the loop's top.
+
 ## 0.94.0
 - `std.list.sort_by` merges two runs of the same length from both ends at once: the smallest
   forward, the largest back, `width` steps each. The two halves wait on nothing of each other's,

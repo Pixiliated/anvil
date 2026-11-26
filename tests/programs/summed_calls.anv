@@ -1,0 +1,75 @@
+// Functions that return a value plus a call of themselves: a release build sums those calls in a
+// loop. Each must give what the calls as written give: the same total, the same overflow panic
+// where one comes, and parts or a last value below 0 as they are.
+
+fn fib(n: i64) -> i64 {
+    if n < 2 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+// A part worked out before the test: the first round goes on past it.
+fn digits(n: i64) -> i64 {
+    let d: i64 = n % 10;
+    if n < 10 {
+        return d;
+    }
+    return d + digits(n / 10);
+}
+
+// Parts below 0.
+fn wave(n: i64) -> i64 {
+    if n == 0 {
+        return 0;
+    }
+    if n % 2 == 0 {
+        return -n + wave(n - 1);
+    }
+    return n * 3 + wave(n - 1);
+}
+
+// A last value below 0 after parts above it.
+fn lower(n: i64) -> i64 {
+    if n < 2 {
+        return n - 10;
+    }
+    return n + lower(n - 1);
+}
+
+// Many rounds, the parts large: the total still fits.
+fn big(n: i64) -> i64 {
+    if n == 0 {
+        return 0;
+    }
+    return n * 1000000000000 + big(n - 1);
+}
+
+// A difference: not a sum, so the calls stay as written.
+fn alt(n: i64) -> i64 {
+    if n == 0 {
+        return 0;
+    }
+    return n - alt(n - 1);
+}
+
+// The calls as written add from the last: 5e18 + 5e18 overflows, though the running sum from
+// the first, 1 - 5e18 + 5e18 + 5e18, would not.
+fn tilt(n: i64) -> i64 {
+    if n == 0 {
+        return 0;
+    }
+    if n == 4 {
+        return 1 + tilt(n - 1);
+    }
+    if n == 3 {
+        return -5000000000000000000 + tilt(n - 1);
+    }
+    return 5000000000000000000 + tilt(n - 1);
+}
+
+fn main() uses io {
+    print("{fib(25)} {fib(1)} {fib(-4)} {digits(9876543210)} {digits(-75)}");
+    print("{wave(9)} {wave(10)} {lower(5)} {lower(-3)} {big(1000)} {tilt(1)} {alt(10)}");
+    print(tilt(4));
+}

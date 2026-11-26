@@ -338,6 +338,9 @@ struct Backend {
     /// function itself only picks one, by whether every `i64` argument is within the bound, so
     /// the C compiler can inline the choice into a caller's loop.
     small: HashMap<usize, (ClFuncId, ClFuncId, i128)>,
+    /// In a release build, for each function that sums calls of itself into a loop (see
+    /// `Summing`): a copy as written, which the loop calls when its sums could differ.
+    summed: HashMap<usize, ClFuncId>,
     /// With the program's lines: `anvil_hot_line`, which each statement sets to its line's index.
     hot_line: Option<DataId>,
     /// For each function, the parameters it calls as function values and never sets (see
@@ -405,6 +408,7 @@ fn compile(
         c: release.then(c::CProgram::default),
         borrowed: borrowed_params(program),
         small: HashMap::new(),
+        summed: HashMap::new(),
         hot_line: None,
         called: called_params(program),
         specials: HashMap::new(),
@@ -456,6 +460,16 @@ fn compile(
                     c.never_inline.insert(whole.as_u32());
                 }
             }
+            if sums_itself(i, f) {
+                let sig = be.func_signature(program, f);
+                let name = format!("anv{i}_{}_plain", symbol_part(&f.name));
+                let plain = be.module.declare_function(&name, Linkage::Local, &sig).map_err(|e| e.to_string())?;
+                be.summed.insert(i, plain);
+                if let Some(c) = &mut be.c {
+                    c.never_inline.insert(plain.as_u32());
+                    c.summed.push(f.name.clone());
+                }
+            }
         }
     }
 
@@ -485,6 +499,22 @@ fn compile(
             let mut g = Gen::new(&mut be, program, b, &f.locals);
             g.assume_small = bound;
             g.version = true;
+            g.function(f);
+        }
+        bodies.insert(id.as_u32(), ctx.func);
+    }
+    let mut plains: Vec<(usize, ClFuncId)> = be.summed.iter().map(|(i, id)| (*i, *id)).collect();
+    plains.sort_by_key(|p| p.0);
+    for (i, id) in plains {
+        let f = &program.funcs[i];
+        let mut ctx = Context::new();
+        ctx.func.signature = be.func_signature(program, f);
+        ctx.func.name = UserFuncName::user(0, id.as_u32());
+        {
+            let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+            let mut g = Gen::new(&mut be, program, b, &f.locals);
+            g.version = true;
+            g.plain = true;
             g.function(f);
         }
         bodies.insert(id.as_u32(), ctx.func);
@@ -523,6 +553,7 @@ fn compile(
                 .map(|(id, f)| (id, f.name.as_str())),
         )
         .chain(be.specials.iter().map(|((i, _), id)| (id.as_u32(), program.funcs[*i].name.as_str())))
+        .chain(be.summed.iter().map(|(i, id)| (id.as_u32(), program.funcs[*i].name.as_str())))
         .collect();
     for id in order {
         let mut ctx = Context::new();
@@ -1064,6 +1095,62 @@ fn statements(stmts: &[Stmt]) -> usize {
         .sum()
 }
 
+/// Functions with more statements than this are not summed into a loop: their body is written
+/// out twice (the first round, then the loop's).
+const SUMMED_LARGEST: usize = 40;
+
+/// For a release build: whether function `fid` sums calls of itself into a loop (see `Summing`).
+/// It must be pure, so working a call out again from its arguments changes nothing anyone can
+/// see; hold only numbers and flags, so leaving a round frees nothing; return an `i64`, with no
+/// contract to check at each call's end; and return `e + fid(args)` somewhere outside a loop.
+fn sums_itself(fid: FuncId, f: &Func) -> bool {
+    f.external.is_none()
+        && f.captures.is_none()
+        && f.ret == Ty::I64
+        && f.effects.is_pure()
+        && f.requires.is_empty()
+        && f.ensures.is_empty()
+        && f.result_local.is_none()
+        && f.locals.iter().all(|l| matches!(l.ty, Ty::I64 | Ty::Bool | Ty::F64(_)))
+        && statements(&f.body) <= SUMMED_LARGEST
+        && returns_sum_of_itself(&f.body, fid)
+}
+
+/// Whether a `return e + fid(args)` stands in `stmts` outside any loop.
+fn returns_sum_of_itself(stmts: &[Stmt], fid: FuncId) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Return(Some(e)) => sum_of_itself(e, fid).is_some(),
+        Stmt::If(_, a, b) => returns_sum_of_itself(a, fid) || returns_sum_of_itself(b, fid),
+        _ => false,
+    })
+}
+
+/// Whether `stmts` are only `if`s whose test cannot fail or change anything (`plain_test`) and
+/// whose branch returns: working them out again changes nothing, and costs only the tests.
+fn returning_tests(stmts: &[Stmt]) -> bool {
+    stmts.iter().all(|s| match s {
+        Stmt::Line(_) | Stmt::Reached(_) => true,
+        Stmt::If(c, then, other) => {
+            plain_test(c)
+                && other.is_empty()
+                && matches!(
+                    then.iter().rev().find(|t| !matches!(t, Stmt::Line(_) | Stmt::Reached(_))),
+                    Some(Stmt::Return(_))
+                )
+        }
+        _ => false,
+    })
+}
+
+/// `e + fid(args)`: `e` and the arguments.
+fn sum_of_itself(e: &Expr, fid: FuncId) -> Option<(&Expr, &[Expr])> {
+    let ExprKind::IArith { op: IOp::Add, l, r, .. } = &e.kind else { return None };
+    match &r.kind {
+        ExprKind::Call(callee, args, _) if *callee == fid => Some((l, args)),
+        _ => None,
+    }
+}
+
 /// An array literal of number and flag constants (`[-1, 0, 1]`): how many, and their bytes as the
 /// array holds them.
 fn constant_elements(e: &Expr) -> Option<(usize, Vec<u8>)> {
@@ -1524,6 +1611,10 @@ struct Gen<'a, 'b> {
     assume_small: Option<i128>,
     /// Generating one of the versions of a function that has them, not the choice between them.
     version: bool,
+    /// Generating the copy of a function that sums calls of itself as written, with no loop.
+    plain: bool,
+    /// Generating a function that sums calls of itself into a loop: what its returns need.
+    summing: Option<Summing>,
     /// Generating a copy for function literals (see `Backend::special`): the parameters known to
     /// hold one, and which.
     known_fns: HashMap<LocalId, FuncId>,
@@ -1538,6 +1629,28 @@ struct Gen<'a, 'b> {
 
 /// A value a caller made for a call and lets go of after it: its layout and its values.
 type Owned = (Vec<Scalar>, Vec<Value>);
+
+/// A function that returns `e + f(args)`, `f` being itself (see `sums_itself`), runs that call as
+/// the next round of a loop, its arguments now the parameters, and keeps the sum of every `e` so
+/// far in `acc`. Each running sum must be 0 or more, the last with the value the last call
+/// returns: then each is at most the total, and each sum the calls would have made, from the last
+/// call back, is the total less one of them, so lies between the total less the largest `i64`
+/// and the total. They all fit, and give the same total. Adding to a sum of 0 or more overflows
+/// only past the largest `i64`, which wraps below 0. On any doubt the round goes to
+/// `fallback`, which works the whole call out again with the copy as written (the function is
+/// pure, so nothing anyone sees happens twice) and gives what it gives, or panics where it
+/// panics. What comes before the first `return` that can sum is also written out for the call
+/// as given, its sum known to be 0, so a call that returns there does nothing more (see
+/// `summed_body`).
+#[derive(Clone)]
+struct Summing {
+    fid: FuncId,
+    params: Vec<LocalId>,
+    acc: Variable,
+    header: Block,
+    fallback: Block,
+    first: bool,
+}
 
 fn args(vals: &[Value]) -> Vec<BlockArg> {
     vals.iter().map(|v| BlockArg::Value(*v)).collect()
@@ -1597,6 +1710,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             borrowed_here: Vec::new(),
             assume_small: None,
             version: false,
+            plain: false,
+            summing: None,
             known_fns: HashMap::new(),
             once: HashMap::new(),
             once_reads: HashMap::new(),
@@ -1995,15 +2110,10 @@ impl<'a, 'b> Gen<'a, 'b> {
         for s in self.layout(&f.ret) {
             self.b.append_block_param(self.exit, s.ty);
         }
-        self.block(&f.body);
-        if f.ret == Ty::Void {
-            self.b.ins().jump(self.exit, &[]);
-        } else {
-            // The checker proved every path returns, so only a mutant gets here: a panic that says
-            // so, as in the interpreter.
-            let m = self.str_obj(&anvil_front::ir::end_without_return(&f.name));
-            self.call_rt("anvil_panic", &[m]);
-            self.b.ins().trap(TrapCode::user(2).unwrap());
+        let plain = fid.filter(|_| !self.plain).and_then(|i| self.be.summed.get(&i).map(|p| (i, *p)));
+        match plain {
+            Some((i, plain)) => self.summed_body(f, i, plain, &params),
+            None => self.body_to_end(f),
         }
         self.b.switch_to_block(self.exit);
         let results: Vec<Value> = self.b.block_params(self.exit).to_vec();
@@ -2031,6 +2141,123 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.seal_all_blocks();
         let config = self.be.module.isa().frontend_config();
         self.b.finalize(config);
+    }
+
+    /// The body, and what follows its last statement.
+    fn body_to_end(&mut self, f: &Func) {
+        self.block(&f.body);
+        if f.ret == Ty::Void {
+            self.b.ins().jump(self.exit, &[]);
+        } else {
+            // The checker proved every path returns, so only a mutant gets here: a panic that says
+            // so, as in the interpreter.
+            let m = self.str_obj(&anvil_front::ir::end_without_return(&f.name));
+            self.call_rt("anvil_panic", &[m]);
+            self.b.ins().trap(TrapCode::user(2).unwrap());
+        }
+    }
+
+    /// The body of function `fid` summing calls of itself into a loop (see `Summing`). The
+    /// statements before the first that can sum are written out twice: first for the call as
+    /// given, nothing summed (a call that returns there returns at once, as Fibonacci's leaves
+    /// do, half of all its calls), then at the top of the loop's rounds. If they are only tests
+    /// that return (see `returning_tests`), the first goes on to the top of the rounds, which
+    /// tests again what the C compiler then knows: it lays the loop out as one tested at its end,
+    /// so a call that returns after one round takes no jump (Fibonacci 1.4x as fast as going on
+    /// to the rest, where MSVC writes out the first round again and tests at the top). Then the
+    /// call of `plain`, the copy as written, with the arguments this call was given.
+    fn summed_body(&mut self, f: &Func, fid: FuncId, plain: ClFuncId, given: &[Value]) {
+        let acc = self.b.declare_var(I);
+        let zero = self.b.ins().iconst(I, 0);
+        self.b.def_var(acc, zero);
+        let (header, rest, fallback) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        let split = f.body.iter().position(|st| returns_sum_of_itself(std::slice::from_ref(st), fid));
+        let (before, after) = f.body.split_at(split.expect("checked by sums_itself"));
+        let start = self.known.clone();
+        let mut s = Summing { fid, params: f.params.clone(), acc, header, fallback, first: true };
+        self.summing = Some(s.clone());
+        self.block(before);
+        self.b.ins().jump(if returning_tests(before) { header } else { rest }, &[]);
+        // The rest, then the top of the rounds after it, so the C reads as a loop tested at its
+        // end and a call that returns at once there takes no jump back (MSVC keeps the order).
+        // The same statements from the same facts: both ways into the rest know the same.
+        self.b.switch_to_block(rest);
+        s.first = false;
+        self.summing = Some(s);
+        self.block(after);
+        let m = self.str_obj(&anvil_front::ir::end_without_return(&f.name));
+        self.call_rt("anvil_panic", &[m]);
+        self.b.ins().trap(TrapCode::user(2).unwrap());
+        self.b.switch_to_block(header);
+        self.known = start;
+        self.block(before);
+        self.b.ins().jump(rest, &[]);
+        self.summing = None;
+        self.b.switch_to_block(fallback);
+        let callee = self.be.module.declare_func_in_func(plain, self.b.func);
+        let call = self.b.ins().call(callee, given);
+        let results = self.b.inst_results(call).to_vec();
+        self.b.ins().jump(self.exit, &args(&results));
+    }
+
+    /// A `return e` in a function summing calls of itself (see `Summing`). `e + f(args)` outside
+    /// any loop adds `e` to the sum and goes on to the next round with `args` if the sum is 0 or
+    /// more (a sum that overflowed from two such numbers is below 0). In a small-argument version
+    /// the next round needs small arguments too, so ones not surely small are tested, and any
+    /// out of bounds go to the fallback as well (rare: the version was chosen for small ones).
+    /// Any other `e` is the last value, added the same way, or as it is where nothing can have
+    /// been summed.
+    fn summed_return(&mut self, s: Summing, e: &Expr) {
+        let looping = sum_of_itself(e, s.fid).filter(|_| self.loops.is_empty());
+        if let Some((part, next_args)) = looping {
+            let bound = self.assume_small.filter(|_| !self.surely_small(s.fid, next_args));
+            let v = self.expr(part)[0];
+            let (vals, owned) = self.direct_args(s.fid, next_args);
+            assert!(owned.is_empty(), "a summing function holds only numbers and flags");
+            let a = self.b.use_var(s.acc);
+            let sum = self.b.ins().iadd(a, v);
+            let mut bad = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, sum, 0);
+            if let Some(bound) = bound {
+                // -bound <= x <= bound as the choice between versions tests it: x + bound <= 2 * bound.
+                let ints: Vec<Value> = s
+                    .params
+                    .iter()
+                    .flat_map(|p| self.vars[*p].iter().map(move |_| *p))
+                    .zip(&vals)
+                    .filter(|(p, _)| self.local_types[*p] == Ty::I64)
+                    .map(|(_, v)| *v)
+                    .collect();
+                for x in ints {
+                    let shifted = self.b.ins().iadd_imm_s(x, bound as i64);
+                    let out = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, shifted, (2 * bound) as i64);
+                    bad = self.b.ins().bor(bad, out);
+                }
+            }
+            let go = self.b.create_block();
+            self.b.ins().brif(bad, s.fallback, &[], go, &[]);
+            self.b.switch_to_block(go);
+            self.b.seal_block(go);
+            self.b.def_var(s.acc, sum);
+            let vars: Vec<Variable> = s.params.iter().flat_map(|p| self.vars[*p].clone()).collect();
+            for (var, val) in vars.into_iter().zip(vals) {
+                self.b.def_var(var, val);
+            }
+            self.b.ins().jump(s.header, &[]);
+            return;
+        }
+        let v = self.expr(e)[0];
+        if s.first {
+            self.b.ins().jump(self.exit, &[BlockArg::Value(v)]);
+            return;
+        }
+        let a = self.b.use_var(s.acc);
+        let sum = self.b.ins().iadd(a, v);
+        let bad = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, sum, 0);
+        let done = self.b.create_block();
+        self.b.ins().brif(bad, s.fallback, &[], done, &[]);
+        self.b.switch_to_block(done);
+        self.b.seal_block(done);
+        self.b.ins().jump(self.exit, &[BlockArg::Value(sum)]);
     }
 
     /// What `e` can be at this point of the function.
@@ -3016,11 +3243,16 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.b.seal_block(merge);
             }
             Stmt::Return(v) => {
-                let vals = match v {
-                    Some(e) => self.expr(e),
-                    None => Vec::new(),
-                };
-                self.b.ins().jump(self.exit, &args(&vals));
+                match (self.summing.clone(), v) {
+                    (Some(s), Some(e)) => self.summed_return(s, e),
+                    _ => {
+                        let vals = match v {
+                            Some(e) => self.expr(e),
+                            None => Vec::new(),
+                        };
+                        self.b.ins().jump(self.exit, &args(&vals));
+                    }
+                }
                 self.dead_block();
             }
             Stmt::Break => {
