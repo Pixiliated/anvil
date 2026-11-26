@@ -171,7 +171,10 @@ pub fn sort_by[T](xs: [T], before: fn(T, T) -> bool) -> [T] {
 
 // The runs of `width` in a[from..to] merged in pairs into the same places of `into`: of two
 // equal elements the first run's goes first. Each step takes one side by the test, with no
-// branch on it to mispredict.
+// branch on it to mispredict. Two runs of `width` merge from both ends at once, the smallest
+// forward and the largest back, `width` steps each: the two halves wait on nothing of each
+// other's, so the processor works on both. For a comparison that orders, the two meet where
+// the first run ends; if they do not, the pair merges again forward alone, as always.
 fn merge_runs[T](
     a: [T],
     into: [T],
@@ -194,6 +197,44 @@ fn merge_runs[T](
         var i: i64 = lo;
         var j: i64 = mid;
         var k: i64 = lo;
+        if hi - mid == width {
+            // Front: i and j step `width` times in all, so each stays below its run's end
+            // while read. Back: ib and jb likewise stay at or above their run's start.
+            var ib: i64 = mid - 1;
+            var jb: i64 = hi - 1;
+            var kb: i64 = hi - 1;
+            while k < mid {
+                let x: T = a[i];
+                let y: T = a[j];
+                let later: bool = before(y, x);
+                b[k] = if later { y } else { x };
+                if later {
+                    j = j + 1;
+                }
+                if !later {
+                    i = i + 1;
+                }
+                k = k + 1;
+                let xb: T = a[ib];
+                let yb: T = a[jb];
+                let first: bool = before(yb, xb);
+                b[kb] = if first { xb } else { yb };
+                if first {
+                    ib = ib - 1;
+                }
+                if !first {
+                    jb = jb - 1;
+                }
+                kb = kb - 1;
+            }
+            if i == ib + 1 {
+                lo = hi;
+                continue;
+            }
+            i = lo;
+            j = mid;
+            k = lo;
+        }
         while i < mid && j < hi {
             let x: T = a[i];
             let y: T = a[j];

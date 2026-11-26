@@ -1267,7 +1267,11 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   comparisons of random keys mispredict half the time. `std.list.sort_by` sorts runs of 16 by
   insertion and merges them in pairs between two arrays, first within blocks of 4096 while they
   are in cache, each merge step taking a side with no branch (2 million records by a comparison:
-  3.2x as fast, 1.22x Rust's time, 0.78x C++'s `stable_sort`).
+  3.2x as fast, 1.22x Rust's time, 0.78x C++'s `stable_sort`). Two runs of the same length merge
+  from both ends at once, the smallest forward and the largest back, so the processor works on
+  two steps that wait on nothing of each other's; for a comparison that orders, the ends meet
+  where the first run's elements end, and a pair whose ends do not meet merges again forward
+  (records on an idle core 1.13x as fast, 1.17x Rust's time; on a busy one, no faster).
 - `for d in [-1, 0, 1]`, a loop over an array literal of number or flag constants, goes over one
   static array, never made or freed; over at most four with a body of at most twelve statements,
   the body is written out once for each, the variable a constant (the Game of Life's neighbour

@@ -66,4 +66,29 @@ fn main() uses io {
         return false;
     });
     print("{same[0]} {same[1]} {same[16]} {same[19]}");
+    // A test that orders nothing consistently: the two ends of a merge need not meet, and then
+    // the pair merges forward alone. Every element still comes out once.
+    print(scrambled(5000));
+}
+
+// Sorts 0..n by a test that is no order; whether every number comes out exactly once.
+fn scrambled(n: i64) -> bool {
+    var xs: [i64] = [];
+    for i in 0..n {
+        xs.push(i);
+    }
+    let ys: [i64] = sort_by(xs: xs, before: fn(a: i64, b: i64) -> bool {
+        return (a * 31 + b * 17 + a * b) % 7 < 3;
+    });
+    var seen: [bool] = [];
+    for _ in 0..n {
+        seen.push(false);
+    }
+    for y in ys {
+        if y < 0 || y >= n || seen[y] {
+            return false;
+        }
+        seen[y] = true;
+    }
+    return ys.len() == n;
 }

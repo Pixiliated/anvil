@@ -431,14 +431,22 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M93: Merges from both ends (v0.94)
+- [x] `sort_by` merges two runs of a length from both ends at once; a pair whose ends do not meet
+  (a comparison that does not order) merges forward again: records 1.13x as fast on an idle
+  core, 1.17x Rust's time (no faster while the machine is busy)
+- [x] Measured: the merge's three bounds checks a step cost nothing measurable (taken out by hand
+  in the C: within 1%), so they stay
+- [ ] Left for next: approve the sixteen on a quiet machine; Rust's Fibonacci; the maps 1.1x Rust's;
+  runs of 16 by insertion, whose loop ends on a test nothing predicts
+
 ## M92: Indices bound their locals (v0.93)
 - [x] A local given a checked index is 0 or more and below a length, at its loop's next round too;
   a true test ran both sides of its `&&`; quotients and remainders no larger than what they divide
 - [x] The heap's sink and a grid's neighbours keep no overflow check: Dijkstra 1.12x as fast,
   1.19x Rust's time
-- [x] Measured: a merge from both ends (no faster: not latency-bound here)
-- [ ] Left for next: approve the sixteen on a quiet machine; Rust's Fibonacci; records 1.3x Rust's
-  (the merge's three bounds checks a step); the maps 1.1x Rust's
+- [x] Measured: a merge from both ends (no faster: not latency-bound here; measured again in M93)
+- [x] Left for next: moved to M93
 
 ## M91: Shared across copies (v0.92)
 - [x] matmul against v0.85 build for build: within 4% (no regression; the machine moves Rust)

@@ -3,6 +3,17 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.94.0
+- `std.list.sort_by` merges two runs of the same length from both ends at once: the smallest
+  forward, the largest back, `width` steps each. The two halves wait on nothing of each other's,
+  so the processor overlaps them. For a comparison that orders, the ends meet where the first
+  run's elements end and the result is the same; where they do not, the pair merges forward
+  again, so every element still comes out once. Records on an idle core 1.13x as fast, 1.17x
+  Rust's time; with the machine busy, no faster.
+- v0.93 measured this merge as no faster, on a machine 62-97% busy, where the core's other
+  thread took the room the second half needs; on an idle core and on a core with no second
+  thread it is faster.
+
 ## 0.93.0
 - A local given a number that was surely a good index of an array when it got it is 0 or more
   and below a length: arithmetic on it needs no overflow check, at the top of its loop's next
