@@ -1,0 +1,90 @@
+// A loop whose only use of an array is one push a round keeps the array's length as it goes in a
+// native build, once the array, made ready before the loop, is owned once with room for every
+// round; what a program sees must be what any push gives: empty loops, an array held elsewhere
+// too (its other holder keeps its own), text elements, each round of an outer loop making its own,
+// and rounds that read the array, keep it or push twice, which push as any push does.
+import std.list.{map};
+
+fn squares(n: i64) -> [i64] {
+    var out: [i64] = [];
+    for i in 0..n {
+        out.push(i * i);
+    }
+    return out;
+}
+
+// Onto an array with elements already, which the caller still holds.
+fn more(base: [i64], n: i64) -> [i64] {
+    var out: [i64] = base;
+    for i in 0..n {
+        out.push(i + 100);
+    }
+    return out;
+}
+
+fn words(xs: [i64]) -> [str] {
+    var out: [str] = [];
+    for x in xs {
+        out.push("w{x}");
+    }
+    return out;
+}
+
+// The elements, joined: "[1 2 3]".
+fn shown(xs: [i64]) -> str {
+    var out: str = "[";
+    for k in 0..xs.len() {
+        if k > 0 {
+            out = out + " ";
+        }
+        out = out + "{xs[k]}";
+    }
+    return out + "]";
+}
+
+fn main() uses io {
+    print("{shown(squares(0))} {shown(squares(5))}");
+    let base: [i64] = [7, 8];
+    let grown: [i64] = more(base: base, n: 3);
+    print("{shown(base)} {shown(grown)} {shown(more(base: grown, n: 0))}");
+    // Over the array it pushes onto: the loop goes over the array as it was.
+    var twice: [i64] = [1, 2, 3];
+    for x in twice {
+        twice.push(x * 10);
+    }
+    print(shown(twice));
+    var total: i64 = 0;
+    for r in 0..4 {
+        var row: [i64] = [];
+        for k in 0..r {
+            row.push(k * r);
+        }
+        total = total + squares(r * 3).len();
+        print(shown(row));
+    }
+    print(total);
+    let named: [str] = words(squares(4));
+    print("{named.len()} {named[0]} {named[3]}");
+    print(shown(map(xs: [1, 2, 3], f: fn(v: i64) -> i64 {
+        return v * 10;
+    })));
+    // A round that reads the array, and one that pushes twice: as any push.
+    var seen: [i64] = [];
+    for i in 0..5 {
+        seen.push(seen.len() * 2 + i);
+    }
+    var two: [i64] = [];
+    for i in 0..4 {
+        two.push(i);
+        two.push(0 - i);
+    }
+    print("{shown(seen)} {shown(two)}");
+    // A round that keeps the array as it is before pushing: each copy keeps its own length.
+    var copies: [[i64]] = [];
+    var grow: [i64] = [];
+    for i in 0..4 {
+        copies.push(grow);
+        grow.push(i);
+    }
+    print("{shown(copies[0])} {shown(copies[2])} {shown(copies[3])} {shown(grow)}");
+}

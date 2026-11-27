@@ -877,6 +877,26 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M97 (v0.98)
+
+- **Eight rounds at once, loads before stores.** Two rounds at once left matmul 1.13x Rust's time;
+  four pairs a round, each statement's four worked out before any is stored, made it 0.86x. The
+  C compiler cannot move a load past a store to memory it cannot tell apart, so the order the
+  loads are written in is the order they go out; a later statement still reads what an earlier
+  one stored, as in a round.
+- **A multiple test, not a remainder.** MSVC works `v % 7` out whole (a multiply, shifts, a
+  multiply back) even when only `== 0` is asked; one multiply by the inverse and an unsigned
+  comparison answers it exactly, for every `i64`. 1, -1 and the least i64 are left alone, and 0
+  still panics.
+- **A kept length only where nothing else can see the array.** The length a push writes is read
+  back by the next round, as the compiler cannot tell the element stored is not the length. Kept
+  in a variable it is not, but only where the push is the round's only mention of the array: a
+  round that reads, copies or pushes it again pushes as before. pipeline showed no gain from it
+  alone (its rounds wait on fresh memory), but the reload is gone.
+- **Tried and dropped.** A heap that takes the least's place to the bottom and lifts the last
+  value back (Rust's `pop`) saved nothing in routes and cost 1-7% more interpreter steps; a tuple
+  order as a select made MSVC branch on it, routes 4% slower.
+
 ## M96 (v0.97)
 
 - **A local that steps is bounded by the rounds, not proved.** A merge's places move one way by

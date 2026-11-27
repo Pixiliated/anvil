@@ -33,6 +33,10 @@ pub(crate) struct CProgram {
     pub proved_sums: usize,
     /// `let`s in a loop written out once for each constant that one copy works out for all.
     pub once_lets: usize,
+    /// Pushes, each its loop's only use of its array, that keep the length (see `fast_push`).
+    pub kept_lengths: usize,
+    /// `x % d == 0` and `!= 0` tested with no division (see `divisible`).
+    pub multiples: usize,
     /// Functions that sum calls of themselves into a loop, by name (see `Summing` in lib.rs).
     pub summed: Vec<String>,
     /// Where each cleared loop indexes its arrays (`file:line:col`), one entry per loop.
@@ -226,6 +230,8 @@ pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<Str
     }
     writeln!(out, "/* sums proved to fit: {} */", program.proved_sums).unwrap();
     writeln!(out, "/* lets worked out once for a written-out loop: {} */", program.once_lets).unwrap();
+    writeln!(out, "/* pushes keeping the length: {} */", program.kept_lengths).unwrap();
+    writeln!(out, "/* multiples tested with no division: {} */", program.multiples).unwrap();
     writeln!(out, "/* functions summing calls of themselves in a loop: {} */", program.summed.len()).unwrap();
     for name in &program.summed {
         writeln!(out, "/*   `{name}` */").unwrap();

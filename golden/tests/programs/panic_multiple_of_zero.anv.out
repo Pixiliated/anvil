@@ -1,0 +1,4 @@
+exit: 101
+panic: division by zero at tests/programs/panic_multiple_of_zero.anv:11:11
+---
+2

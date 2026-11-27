@@ -1,0 +1,106 @@
+// `x % d == 0` and `!= 0` with `d` a constant are worked out as a test that x is a multiple of d,
+// with no division, in a native build: the answer must be the remainder's for every x, the least
+// and greatest i64 and the multiples nearest them included, for odd, even, power-of-two, negative
+// and huge divisors, either way round, as a value and as a condition. 1, -1 and the least i64 are
+// left to the remainder (-1 is not tested: the least i64 % -1 overflows).
+
+// Every x tested: the ends, around 0, and around the largest multiples of some divisors.
+fn values() -> [i64] {
+    var xs: [i64] = [
+        -9223372036854775807 - 1,
+        9223372036854775807,
+        0,
+        1,
+        -1,
+        2,
+        -2,
+        3,
+        -3,
+        7,
+        -7,
+        1000,
+        -1000,
+    ];
+    for m in [3, 6, 7, 1000, 1024, 4611686018427387905, 3486784401] {
+        let top: i64 = 9223372036854775807 / m * m;
+        for delta in [-1, 0, 1] {
+            xs.push(top.wrapping_add(delta));
+            xs.push((0 - top).wrapping_add(delta));
+        }
+    }
+    var x: i64 = 12345;
+    for _ in 0..200 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        xs.push(x);
+        xs.push(x / 1000 * 21);
+    }
+    return xs;
+}
+
+// How many of xs each test finds a multiple, and a hash of which, so any one wrong shows.
+fn tally(name: str, found: [bool]) -> str {
+    var count: i64 = 0;
+    var h: i64 = 0;
+    for k in 0..found.len() {
+        if found[k] {
+            count = count + 1;
+            h = (h * 31 + k) % 1000000007;
+        }
+    }
+    return "{name}: {count} {h}";
+}
+
+fn main() uses io {
+    let xs: [i64] = values();
+    var by: [[bool]] = [];
+    for _ in 0..17 {
+        by.push([]);
+    }
+    var outside: i64 = 0;
+    for x in xs {
+        by[0].push(x % 2 == 0);
+        by[1].push(x % 3 == 0);
+        by[2].push(x % 4 == 0);
+        by[3].push(x % 6 == 0);
+        by[4].push(x % 7 != 0);
+        by[5].push(0 == x % 8);
+        by[6].push(x % 10 == 0);
+        by[7].push(x % 1000 == 0);
+        by[8].push(x % 1024 != 0);
+        by[9].push(x % -7 == 0);
+        by[10].push(x % -8 == 0);
+        by[11].push(x % 4611686018427387905 == 0);
+        by[12].push(x % 9223372036854775807 == 0);
+        by[13].push(x % 4611686018427387904 == 0);
+        by[14].push(x % 3486784401 == 0);
+        by[15].push(x % 1 == 0);
+        by[16].push(x % (-9223372036854775807 - 1) == 0);
+        // As a condition, with && and ||.
+        if x % 3 == 0 && x % 5 != 0 || x % 64 == 0 {
+            outside = outside + 1;
+        }
+    }
+    let names: [str] = [
+        "2",
+        "3",
+        "4",
+        "6",
+        "not 7",
+        "8 (0 ==)",
+        "10",
+        "1000",
+        "not 1024",
+        "-7",
+        "-8",
+        "2^62+1",
+        "i64 max",
+        "2^62",
+        "3^20",
+        "1",
+        "i64 min",
+    ];
+    for k in 0..17 {
+        print(tally(name: names[k], found: by[k]));
+    }
+    print("3 not 5, or 64: {outside} of {xs.len()}");
+}

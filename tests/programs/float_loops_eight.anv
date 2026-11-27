@@ -1,0 +1,64 @@
+// Release builds run f64 loops eight elements a round while eight are left, then two, then one:
+// every result must be the bits the plain loop gives, at every length around eight and sixteen,
+// from a start past zero, in rows of a matrix, and where a statement reads what the one before it
+// set in the same round (that round's value, not the one before it).
+import std.list.{filled};
+
+fn next(x: i64) -> i64 {
+    return x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+}
+
+fn made(n: i64, seed: i64) -> [f64] {
+    var out: [f64] = [];
+    var x: i64 = seed;
+    for _ in 0..n {
+        x = next(x);
+        out.push(to_f64(x.unsigned_shr(11)) / 9007199254740992.0 - 0.25);
+    }
+    return out;
+}
+
+// Every element weighted by its place, in full, so a wrong or swapped lane anywhere shows.
+fn hashed(xs: [f64]) -> f64 {
+    var h: f64 = 0.0;
+    var w: f64 = 1.0;
+    for v in xs {
+        h = h + v * w;
+        w = w + 1.0;
+    }
+    return h;
+}
+
+fn main() uses io {
+    for n in [6, 7, 8, 9, 10, 15, 16, 17, 18, 33] {
+        let a: [f64] = made(n: n, seed: n);
+        let b: [f64] = made(n: n, seed: n + 100);
+        var c: [f64] = filled(x: 0.5, n: n);
+        var d: [f64] = filled(x: 2.0, n: n);
+        let s: f64 = 1.0 / 3.0;
+        for j in 0..n {
+            c[j] = c[j] * s + a[j] * b[j];
+            d[j] = c[j] / 7.0 - d[j] * b[j];
+        }
+        // From a start past zero: the first three left as they were.
+        var e: [f64] = filled(x: 1.0, n: n);
+        for j in 3..n {
+            e[j] = a[j] - -e[j] / s;
+        }
+        print("{n}: {hashed(c)} {hashed(d)} {hashed(e)} {d[n - 1]}");
+    }
+    // Rows of a matrix, wider and narrower than eight.
+    for n in [5, 13, 24] {
+        let m: [f64] = made(n: n * n, seed: n * 3);
+        var out: [f64] = filled(x: 0.0, n: n * n);
+        for i in 0..n {
+            for k in 0..n {
+                let mik: f64 = m[i * n + k];
+                for j in 0..n {
+                    out[i * n + j] = out[i * n + j] + mik * m[k * n + j];
+                }
+            }
+        }
+        print("{n}x{n}: {hashed(out)} {out[n * n - 1]}");
+    }
+}

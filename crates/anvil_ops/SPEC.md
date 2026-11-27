@@ -1225,7 +1225,9 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   out true says to its block. A loop whose
   rounds set `[f64]` elements at `[base + i]` from elements at such places, with `+ - * /` and
   values the loop does not change, runs two rounds at once, each lane the same IEEE operation (a
-  matrix multiplication 1.4x as fast, as fast as Rust's).
+  matrix multiplication 1.4x as fast, as fast as Rust's); eight at once while eight are left, as
+  four pairs, each statement's four worked out before any is stored (1.3x as fast again, 0.86x
+  Rust's time).
 - A local given `text.split(sep)` that is only indexed, each piece only parsed by `parse_i64` or
   measured by `len`, and itself only measured by `len`, holds where the pieces lie instead of the
   pieces: none is made, copied or freed (a million rows of four numbers parsed 1.09x as fast, as
@@ -1257,6 +1259,14 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   in an `if` or `while` test are jumps, with no truth value made between them (a Mandelbrot loop
   ran 6% faster, as fast as Rust's). That room is made for `[]` and for an array another local
   still holds too, by the copy the first push would make, so the array never grows by doubling.
+  Where that push is the loop's only use of the array, a test before the loop that it is owned
+  once with room for every round lets each push write at a length kept as it goes, never read
+  back.
+- `x % d == 0` and `x % d != 0`, with `d` a constant other than 0, 1, -1 and the least `i64`
+  (`-7` included), test that `x` is a multiple of `d` with one multiply and a comparison, no
+  division: a multiple of the odd part of `d` times its inverse modulo 2^64 lands in a range of
+  its own, and a multiple of the power of two has its low bits 0 (a pipeline keeping `v % 7 != 0`
+  1.06x as fast, 1.15x Rust's time).
 - A function literal handed to a function that only calls that parameter (`map`, `keep`, `fold`
   and `count` in `std.list`, or your own) goes to a copy of the function that calls the literal's
   code directly, which the C compiler inlines into the loop; a parameter handed on to another

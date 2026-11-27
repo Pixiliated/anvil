@@ -848,6 +848,41 @@ fn variant_field_range(program: &Program, eid: EnumId, variant: usize, field: us
     (1 + start + within, flat_len(program, &fields[field].1))
 }
 
+/// `x % d == 0` (either way round, or `!=`) with `d` a constant other than 0, 1, -1 and the
+/// least i64: the `x` and `|d|` of a test that `x` is a multiple of `d`, which can never panic.
+fn divides<'e>(l: &'e Expr, r: &'e Expr) -> Option<(&'e Expr, u64)> {
+    let zero = |e: &Expr| matches!(e.kind, ExprKind::Int(0));
+    let rem = if zero(r) {
+        l
+    } else if zero(l) {
+        r
+    } else {
+        return None;
+    };
+    let ExprKind::IArith { op: IOp::Rem, l: x, r: d, .. } = &rem.kind else { return None };
+    // `-7` is a negated literal, which cannot overflow: a multiple of -7 is one of 7.
+    let d = match &d.kind {
+        ExprKind::Int(d) => *d,
+        ExprKind::INeg { e, .. } => match e.kind {
+            ExprKind::Int(d) if d > 0 => d,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (d != i64::MIN && d.unsigned_abs() >= 2).then(|| (&**x, d.unsigned_abs()))
+}
+
+/// The inverse of odd `d` modulo 2^64: each step doubles the bits that are right, from the
+/// three `d` itself gets right (`d * d` is 1 modulo 8).
+fn odd_inverse(d: u64) -> u64 {
+    let mut inv = d;
+    for _ in 0..5 {
+        inv = inv.wrapping_mul(2u64.wrapping_sub(d.wrapping_mul(inv)));
+    }
+    debug_assert_eq!(d.wrapping_mul(inv), 1);
+    inv
+}
+
 /// `l` itself, or `base + l` or `l + base` with `base` the same in every round (see `settled`).
 fn lane_index(e: &Expr, l: LocalId) -> bool {
     let is_l = |x: &Expr| matches!(x.kind, ExprKind::Local(y) if y == l);
@@ -1596,6 +1631,10 @@ struct Gen<'a, 'b> {
     ranges: HashMap<LocalId, range::Range>,
     /// Where a release build keeps the length and storage of arrays (see unique::held_arrays).
     held: HashMap<unique::Key, (Variable, Option<Variable>)>,
+    /// Pushes that are a loop body's only use of their array (see `unique::sole_push`): whether
+    /// the array, made ready before the loop, is owned once with room for every round, and if so
+    /// its length and storage, kept here (see `reserve_pushes`).
+    fast_pushes: HashMap<*const Expr, (Variable, Variable, Variable)>,
     /// The function being generated, and its locals' names, for `Unproved`.
     function: String,
     local_names: Vec<String>,
@@ -1704,6 +1743,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             storage: HashMap::new(),
             ranges: HashMap::new(),
             held: HashMap::new(),
+            fast_pushes: HashMap::new(),
             local_names: locals.iter().map(|l| l.name.clone()).collect(),
             known: unique::Known::default(),
             branching: 0,
@@ -3472,6 +3512,47 @@ impl<'a, 'b> Gen<'a, 'b> {
             let arr = self.use_local(l)[0];
             let room = self.call_rt("anvil_arr_reserve", &[arr, rounds]).unwrap();
             self.b.def_var(self.vars[l][0], room);
+            if let Some(push) = unique::sole_push(body, l) {
+                self.fast_push(push, room, rounds);
+            }
+        }
+    }
+
+    /// For a push that is its loop's only use of its array, once before the loop: whether the
+    /// array the runtime made ready is there, owned once, with room for every round. If so, each
+    /// round's push writes at a length kept in a variable and stores the next one, never reading
+    /// it back; read back, the length waits on the store before it each round, as a C compiler
+    /// cannot tell the element written is not it (a pipeline whose rounds wait on fresh memory
+    /// showed no gain from this alone).
+    fn fast_push(&mut self, push: &Expr, arr: Value, rounds: Value) {
+        let (look, join) = (self.b.create_block(), self.b.create_block());
+        let ok_in = self.b.append_block_param(join, types::I8);
+        let len_in = self.b.append_block_param(join, I);
+        let data_in = self.b.append_block_param(join, I);
+        let none = self.b.ins().iconst(I, 0);
+        let no = self.b.ins().iconst(types::I8, 0);
+        self.b.ins().brif(arr, look, &[], join, &args(&[no, none, none]));
+        self.b.switch_to_block(look);
+        self.b.seal_block(look);
+        let rc = self.b.ins().load(I, self.header, arr, OBJ_RC);
+        let len = self.b.ins().load(I, self.header, arr, OBJ_LEN);
+        let cap = self.b.ins().load(I, self.header, arr, ARR_CAP);
+        let data = self.b.ins().load(I, self.header, arr, ARR_DATA);
+        let once = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
+        // Unsigned: rounds below 0 (none, or more than 2^63, worked out wrapping) are never room.
+        let room = self.b.ins().isub(cap, len);
+        let enough = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, room, rounds);
+        let ok = self.b.ins().band(once, enough);
+        self.b.ins().jump(join, &args(&[ok, len, data]));
+        self.b.switch_to_block(join);
+        self.b.seal_block(join);
+        let vars = (self.b.declare_var(types::I8), self.b.declare_var(I), self.b.declare_var(I));
+        self.b.def_var(vars.0, ok_in);
+        self.b.def_var(vars.1, len_in);
+        self.b.def_var(vars.2, data_in);
+        self.fast_pushes.insert(push as *const Expr, vars);
+        if let Some(c) = self.be.c.as_mut() {
+            c.kept_lengths += 1;
         }
     }
 
@@ -3658,13 +3739,51 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
     }
 
-    /// A cleared loop over `l` two rounds at a time (see `vectorizable`), then the round left
-    /// over, if any, as usual.
+    /// A cleared loop over `l` eight rounds at a time while eight are left, then two at a time
+    /// (see `vectorizable`), then the round left over, if any, as usual. Eight at once keeps more
+    /// loads on their way and pays the count once for four pairs: matmul 1.13x Rust's time with
+    /// pairs alone, 0.86x with four. Each statement's four pairs are worked out before any is
+    /// stored, so the loads go ahead of the stores; a later statement reads what an earlier one
+    /// stored, as in a round, and no round reads what another writes.
     fn vector_loop(&mut self, l: LocalId, s0: Value, last: Value, limit: Variable, body: &[Stmt]) {
         let at = self.b.declare_var(I);
         self.b.def_var(at, s0);
-        let (head, work, rest) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
-        self.b.ins().jump(head, &[]);
+        // Eight left while the counter is below `last - 6`; none if that is below the smallest.
+        let six = self.b.ins().iconst(I, 6);
+        let (eight_below, of) = self.b.ins().ssub_overflow(last, six);
+        let least = self.b.ins().iconst(I, i64::MIN);
+        let eight_below = self.b.ins().select(of, least, eight_below);
+        let (head8, work8, head) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.ins().jump(head8, &[]);
+        self.b.switch_to_block(head8);
+        let j = self.b.use_var(at);
+        let eight_left = self.b.ins().icmp(IntCC::SignedLessThan, j, eight_below);
+        self.b.ins().brif(eight_left, work8, &[], head, &[]);
+        self.b.switch_to_block(work8);
+        self.b.seal_block(work8);
+        let j = self.b.use_var(at);
+        for s in body {
+            if let Stmt::Assign(arr, path, value, _) = s {
+                let [Step::Index { index, .. }] = path.as_slice() else { unreachable!("checked by vectorizable") };
+                let Ty::Array(elem) = self.local_types[*arr].clone() else { unreachable!("an [f64]") };
+                let mut out = Vec::new();
+                for k in 0..4 {
+                    let jk = self.b.ins().iadd_imm_s(j, 2 * k);
+                    self.b.def_var(self.vars[l][0], jk);
+                    let v = self.vector_expr(value);
+                    let i = self.unchecked(index);
+                    out.push((v, self.cleared_addr((*arr, 0), i, &elem)));
+                }
+                for (v, addr) in out {
+                    self.b.ins().store(self.trusted, v, addr, 0);
+                }
+            }
+        }
+        let next = self.b.ins().iadd_imm_s(j, 8);
+        self.b.def_var(at, next);
+        self.b.ins().jump(head8, &[]);
+        self.b.seal_block(head8);
+        let (work, rest) = (self.b.create_block(), self.b.create_block());
         self.b.switch_to_block(head);
         let j = self.b.use_var(at);
         let two_left = self.b.ins().icmp(IntCC::SignedLessThan, j, last);
@@ -4537,6 +4656,43 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.release_one(c);
                 vec![joined]
             }
+            ExprKind::Push { local, path, value, at: site } if self.fast_pushes.contains_key(&(e as *const Expr)) => {
+                // The loop's only use of the array (see `fast_push`): owned once with room for
+                // every round, it takes the element at the length kept, else as any push.
+                let (ok, len_var, data_var) = self.fast_pushes[&(e as *const Expr)];
+                let vals = self.expr(value);
+                let size = elem_bytes(self.program, &value.ty);
+                let (fast, slow, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                let ready = self.b.use_var(ok);
+                self.b.ins().brif(ready, fast, &[], slow, &[]);
+                self.branching += 1;
+                self.b.switch_to_block(fast);
+                self.b.seal_block(fast);
+                let len = self.b.use_var(len_var);
+                let data = self.b.use_var(data_var);
+                let offset = self.b.ins().imul_imm_s(len, size);
+                let slot = self.b.ins().iadd(data, offset);
+                self.store(slot, &vals);
+                let more = self.b.ins().iadd_imm_s(len, 1);
+                self.b.def_var(len_var, more);
+                let arr = self.b.use_var(self.vars[*local][0]);
+                self.b.ins().store(self.header, more, arr, OBJ_LEN);
+                self.refresh_held((*local, 0));
+                self.b.ins().jump(done, &[]);
+                self.b.switch_to_block(slow);
+                self.b.seal_block(slow);
+                let indices = self.indices(path);
+                let loc = self.locate(*local, path, &indices);
+                let arr = self.unique_at(&loc, site);
+                let slot = self.push_slot(arr, size);
+                self.store(slot, &vals);
+                self.refresh_held_at(&loc);
+                self.b.ins().jump(done, &[]);
+                self.branching -= 1;
+                self.b.switch_to_block(done);
+                self.b.seal_block(done);
+                Vec::new()
+            }
             ExprKind::Push { local, path, value, at: site } => {
                 let vals = self.expr(value);
                 let indices = self.indices(path);
@@ -4735,6 +4891,15 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.release(&lay, &a);
                 self.release(&lay, &c);
                 vec![if *op == CmpOp::Ne { self.b.ins().bxor_imm_u(same, 1) } else { same }]
+            }
+            ExprKind::Cmp(op @ (CmpOp::Eq | CmpOp::Ne), l, r) if divides(l, r).is_some() => {
+                let (x, d) = divides(l, r).unwrap();
+                let x = self.expr(x)[0];
+                let whole = self.divisible(x, d);
+                if let Some(c) = self.be.c.as_mut() {
+                    c.multiples += 1;
+                }
+                vec![if *op == CmpOp::Ne { self.b.ins().bxor_imm_u(whole, 1) } else { whole }]
             }
             ExprKind::Cmp(op, l, r) => {
                 let a = self.expr(l)[0];
@@ -5015,7 +5180,9 @@ impl<'a, 'b> Gen<'a, 'b> {
         leaves(self.program, ty, &mut parts);
         // Numbers and flags only: no branch. From the last part back, each is before when it is
         // strictly so or equal with the rest before; a NaN is neither, so it decides `false` as
-        // the first difference would.
+        // the first difference would. Not a select ("the rest when equal, else strictly before",
+        // the same answer): MSVC makes that a branch, which data nothing predicts mispredicts
+        // (routes 4% slower); and-then-or it makes a conditional move.
         if parts.iter().all(|t| matches!(t, Ty::I64 | Ty::F64(_) | Ty::Bool)) {
             let strict = match op {
                 CmpOp::Lt | CmpOp::Le => CmpOp::Lt,
@@ -5383,6 +5550,31 @@ impl<'a, 'b> Gen<'a, 'b> {
             vals.push(v);
         }
         vals
+    }
+
+    /// Whether `x` is a multiple of `d` (2 or more), with no division: `d` is `odd << s`, and a
+    /// multiple of both is a multiple of their product. A multiple of 2^s has its low s bits 0.
+    /// The multiples of the odd part, -A..=A times it with A = (2^63 - 1) / odd, are the only
+    /// numbers its inverse modulo 2^64 takes to -A..=A (the inverse is a one-to-one wrapping
+    /// multiply), so adding A puts exactly them at 0..=2A, unsigned. MSVC worked the remainder
+    /// out whole, two multiplies and shifts where one multiply does (a `keep` of `v % 7 != 0`).
+    fn divisible(&mut self, x: Value, d: u64) -> Value {
+        let s = d.trailing_zeros();
+        let odd = d >> s;
+        let mut whole = self.b.ins().iconst(types::I8, 1);
+        if s > 0 {
+            let low = self.b.ins().band_imm_u(x, ((1u64 << s) - 1) as i64);
+            whole = self.b.ins().icmp_imm_s(IntCC::Equal, low, 0);
+        }
+        if odd > 1 {
+            let reach = i64::MAX as u64 / odd;
+            let times = self.b.ins().imul_imm_s(x, odd_inverse(odd) as i64);
+            let moved = self.b.ins().iadd_imm_s(times, reach as i64);
+            let bound = self.b.ins().iconst(I, (2 * reach) as i64);
+            let within = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, moved, bound);
+            whole = if s > 0 { self.b.ins().band(whole, within) } else { within };
+        }
+        whole
     }
 
     /// An owned str holding the text of `e` (as print shows it).

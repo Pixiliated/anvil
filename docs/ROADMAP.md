@@ -431,13 +431,23 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M97: Eight at once, multiples without division (v0.98)
+- [x] Float loops run eight rounds at once while eight are left; matmul 1.3x as fast, 0.86x
+  Rust's time
+- [x] `x % d == 0` and `!= 0` with a constant `d` take no division; pipeline 1.06x as fast
+- [x] A push that is its loop's only use of its array keeps the length as it goes
+- [ ] Left for next: approve the sixteen on a quiet machine; routes 1.25x Rust's time (a heap's
+  sift-down waits on each level's loads and keeps four bounds checks a level); the maps 1.15x
+  Rust's (a lookup reads its table and then its element, two misses where Rust's control bytes
+  stay in cache); a pipeline's checked `v * 3 + round` not vectorized (1.15x); comma-separated
+  numbers 1.2x C++'s time; Fibonacci 1.1x Rust's
+
 ## M96: Locals that step (v0.97)
 - [x] An index made of a local stepped by one at most once a round is cleared by a test before
   the loop; a cleared index bounds its local as a checked one does; `n - k` in a branch alone
   takes no branch
 - [x] `sort_by` sorts runs of 4 with no branch; records 1.2x as fast, 0.92x Rust's time
-- [ ] Left for next: approve the sixteen on a quiet machine; comma-separated numbers 1.2x C++'s
-  time; Fibonacci 1.1x-1.3x Rust's; the maps 1.1x Rust's; a product of calls (`n * f(n - 1)`)
+- [x] Left for next: moved to M97
 
 ## M95: Fields found in one pass (v0.96)
 - [x] A split on one byte into a local that only reads its fields finds them in one pass, the

@@ -1,0 +1,12 @@
+// `x % 0 == 0` is no test of a multiple: the remainder by zero panics, in a native build too.
+fn main() uses io {
+    let xs: [i64] = [3, 6, 8];
+    var n: i64 = 0;
+    for x in xs {
+        if x % 3 == 0 {
+            n = n + 1;
+        }
+    }
+    print(n);
+    print(xs[2] % 0 == 0);
+}

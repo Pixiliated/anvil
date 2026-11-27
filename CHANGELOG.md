@@ -3,6 +3,18 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.98.0
+- A float loop that runs two rounds at once runs eight while eight are left, as four pairs, each
+  statement's four worked out before any is stored. A matrix multiplication 1.3x as fast, 0.86x
+  Rust's time.
+- `x % d == 0` and `!= 0` with a constant `d` (not 0, 1, -1 or the least i64) take a multiply and
+  a comparison, no division. A pipeline that keeps `v % 7 != 0` 1.06x as fast, 1.15x Rust's time.
+- A push that is its loop's only use of its array, made ready before the loop, writes at a length
+  kept as it goes once a test before the loop finds the array owned once with room for every
+  round, so no round waits on the length stored by the one before.
+- The C a release build writes notes how many pushes keep the length and how many multiples are
+  tested with no division.
+
 ## 0.97.0
 - A loop's index that is a local stepped by one, always the same way and at most once a round
   (`if later { j = j + 1; }`), is cleared by the test before the loop: where the local starts,

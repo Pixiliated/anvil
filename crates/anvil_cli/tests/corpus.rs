@@ -5993,8 +5993,10 @@ fn release_builds_version_functions_and_pair_float_loops() {
     let at = c.find("_main(void) {").expect("main");
     let main = &c[at..at + c[at..].find("\n}\n").unwrap()];
     assert!(main.contains("_a_small(v"), "{main}");
-    // The float loop, two elements at a time.
+    // The float loop, eight elements a round while eight are left (four pairs, each worked out
+    // before any is stored), then two at a time: five stores of pairs in all.
     assert!(c.contains("= anv_load2(") && c.contains("anv_store2("));
+    assert_eq!(main.matches("anv_store2(").count(), 5, "{main}");
     let built = Command::new(&exe).output().unwrap();
     assert_eq!(built.stdout, run.stdout, "{}", String::from_utf8_lossy(&built.stdout));
     assert_eq!(built.stderr, run.stderr);
@@ -6051,6 +6053,10 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/index_ranges.anv",
         "tests/programs/summed_calls.anv",
         "tests/programs/stepped_loops.anv",
+        "tests/programs/float_loops_eight.anv",
+        "tests/programs/multiples.anv",
+        "tests/programs/panic_multiple_of_zero.anv",
+        "tests/programs/pushes_kept.anv",
         "tests/programs/counted_steps_back.anv",
         "tests/programs/panic_stepped_after.anv",
         "tests/programs/panic_stepped_back.anv",
@@ -6210,6 +6216,74 @@ fn locals_stepped_once_a_round_are_cleared() {
     }
 }
 
+/// Release builds test `x % d == 0` and `!= 0` for a constant `d` with no division (1, -1 and
+/// the least i64 left to the remainder), and a loop whose only use of an array is one push a
+/// round keeps the array's length as it goes; a round that reads the array, or pushes twice, does
+/// not. The C's notes count both, and what the programs print is what the interpreter gives.
+#[test]
+fn multiples_take_no_division_and_pushes_keep_the_length() {
+    let v = json_of(&anvil(&[
+        "build",
+        "tests/programs/multiples.anv",
+        "--release",
+        "--asm",
+        "--json",
+        "-o",
+        "target/multiples_test.exe",
+    ]));
+    let c = v["asm"].as_str().unwrap();
+    assert!(
+        c.contains("/* multiples tested with no division: 18 */"),
+        "{}",
+        &c[c.find("/* cleared loops:").unwrap()..][..600]
+    );
+    let main = &c[c.find("_main(void) {").unwrap()..];
+    assert_eq!(main.matches("anv_srem(").count(), 2, "only `% 1` and `% least i64` divide");
+    let p = hello_project("kept_lengths");
+    p.write(
+        "src/k.anv",
+        "fn ups(n: i64) -> [i64] {
+    var out: [i64] = [];
+    for i in 0..n {
+        out.push(i);
+    }
+    return out;
+}
+
+fn reads(n: i64) -> [i64] {
+    var out: [i64] = [];
+    for i in 0..n {
+        out.push(out.len() + i);
+    }
+    return out;
+}
+
+fn twice(xs: [i64]) -> [i64] {
+    var out: [i64] = [];
+    for x in xs {
+        out.push(x);
+        out.push(x);
+    }
+    return out;
+}
+
+fn main() uses io {
+    print(ups(3).len() + reads(3).len() + twice(ups(2)).len());
+}
+",
+    );
+    let exe = p.0.join(format!("k{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/k.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    assert!(c.contains("/* pushes keeping the length: 1 */"), "{}", &c[c.find("/* cleared loops:").unwrap()..][..600]);
+    let built = Command::new(&exe).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&built.stdout),
+        "10
+"
+    );
+}
+
 /// Tuples of numbers are ordered, and `&&` and `||` whose right side only compares numbers at hand
 /// are worked out, with no branch: a sort's comparison of random keys would mispredict half the
 /// time. What the program prints is what the interpreter gives.
@@ -6299,8 +6373,10 @@ fn compiled_code_appends_reserves_and_branches_itself() {
     assert!(!main.contains("anvil_str_append(") && !main.contains("anvil_retain("), "{main}");
     // Room made once, for the loop that cannot break.
     assert_eq!(main.matches("anvil_arr_reserve(").count(), 1, "{main}");
-    // `k < 50 && xs[k] != 40` is two jumps: no byte holding the `&&`'s value.
-    assert!(!main.contains("{ uint8_t t0 = "), "{main}");
+    // `k < 50 && xs[k] != 40` is two jumps: no byte holding the `&&`'s value. The only bytes
+    // carried to a block are the kept-length push's test of the room, once each way.
+    assert!(c.contains("/* pushes keeping the length: 1 */"), "{c}");
+    assert_eq!(main.matches("{ uint8_t t0 = ").count(), 2, "{main}");
     let built = Command::new(&exe).output().unwrap();
     assert_eq!(built.stdout, run.stdout);
     let native = p.0.join(format!("own_native{}", std::env::consts::EXE_SUFFIX));

@@ -395,6 +395,50 @@ fn step_of(l: LocalId, e: &Expr) -> Option<i64> {
     }
 }
 
+/// Whether any of `stmts` reads or writes local `l`, or binds it (see `uses_local`).
+pub fn stmts_use(stmts: &[Stmt], l: LocalId) -> bool {
+    let path_uses = |path: &[Step]| path.iter().any(|s| matches!(s, Step::Index { index, .. } if uses_local(index, l)));
+    stmts.iter().any(|s| match s {
+        Stmt::Let(m, e) => *m == l || uses_local(e, l),
+        Stmt::Assign(m, path, e, _) => *m == l || path_uses(path) || uses_local(e, l),
+        Stmt::Expr(e) => uses_local(e, l),
+        Stmt::If(c, t, f) => uses_local(c, l) || stmts_use(t, l) || stmts_use(f, l),
+        Stmt::While(c, body) => uses_local(c, l) || stmts_use(body, l),
+        Stmt::For(m, from, to, body) => *m == l || uses_local(from, l) || uses_local(to, l) || stmts_use(body, l),
+        Stmt::ForEach { var, held, iter, body } => *var == l || *held == l || uses_local(iter, l) || stmts_use(body, l),
+        Stmt::Match { held, scrutinee, arms } => {
+            *held == l
+                || uses_local(scrutinee, l)
+                || arms.iter().any(|a| a.bindings.iter().any(|(_, b)| *b == l) || stmts_use(&a.body, l))
+        }
+        Stmt::Return(e) => e.as_ref().is_some_and(|e| uses_local(e, l)),
+        Stmt::Drop(m) => *m == l,
+        Stmt::Break | Stmt::Continue | Stmt::Reached(_) | Stmt::Line(_) => false,
+    })
+}
+
+/// The push onto local `l` that is a loop body's only mention of `l`: one statement of the body
+/// itself (not inside an `if` or a loop), pushing onto `l` as a whole a value that does not read
+/// it. Each round then pushes once and nothing else in it can see `l`'s length or storage.
+pub fn sole_push(body: &[Stmt], l: LocalId) -> Option<&Expr> {
+    let mut found = None;
+    for s in body {
+        match s {
+            Stmt::Expr(e @ Expr { kind: ExprKind::Push { local, path, value, .. }, .. })
+                if *local == l && path.is_empty() && !uses_local(value, l) && found.is_none() =>
+            {
+                found = Some(e);
+            }
+            s => {
+                if stmts_use(std::slice::from_ref(s), l) {
+                    return None;
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Whether a `continue` may end a round early.
 fn continues(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|s| match s {
