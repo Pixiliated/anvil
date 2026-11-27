@@ -877,6 +877,18 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M95 (v0.96)
+
+- **A line's fields are found byte by byte, not with `memchr`.** A field of comma-separated
+  numbers is about ten bytes; `memchr` is fast over long text but a call and a setup each time,
+  and the split called it twice a field (once to count, once to place). One pass keeps up to 16
+  places on the stack; a line with more goes the general way, so no line is too long.
+- **One pool without a thread-local read, until a thread starts.** The pool is per thread so
+  parallel_map's workers need no lock. Before any thread starts, the one thread's pool is a plain
+  global; `start_thread` marks threads started before the thread exists, and the thread that
+  ran till then has the same pool as its own, so it finds it either way. The test is written at
+  each use: MSVC did not inline a function for it, and the call made binary trees 7% slower.
+
 ## M94 (v0.95)
 
 - **Fibonacci's two calls become one a round after all.** M82 kept them because the order of the

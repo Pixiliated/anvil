@@ -302,12 +302,29 @@ static void pool_give_back(void) {
     ATOMIC_SET(&spare_lock, 0);
 }
 
+/* The pool while one thread is all that runs the program's code; `threads_started` is set (and
+ * never cleared) by start_thread before any thread that could allocate starts. Until then that
+ * one thread's objects come from here, not my_pool: a thread-local read on every object made and
+ * freed cost about 5% of a program that makes many small ones (a line's fields). The thread that
+ * claimed it has it as its my_pool too, so it goes on finding it there once threads start. */
+static Pool *sole_pool = NULL;
+static int threads_started = 0;
+
+/* This thread's pool, the slow way; callers test for the sole pool first (POOL_HERE), as MSVC
+ * would not inline even this much, and a call an object cost more than the read it saved. */
+static Pool *pool_find(void) {
+    if (!threads_started) return sole_pool ? sole_pool : (sole_pool = pool_claim());
+    return my_pool ? my_pool : pool_claim();
+}
+
+#define POOL_HERE() (!threads_started && sole_pool ? sole_pool : pool_find())
+
 static size_t pool_class(size_t n) { return n ? (n + POOL_STEP - 1) / POOL_STEP : 1; }
 
 static void *pool_alloc(size_t n) {
     if (n > POOL_LARGEST) return xmalloc(n);
     size_t c = pool_class(n);
-    Pool *p = my_pool ? my_pool : pool_claim();
+    Pool *p = POOL_HERE();
     PoolFree *f = p->free[c];
     if (f) {
         p->free[c] = f->next;
@@ -329,7 +346,7 @@ static void pool_free(void *block, size_t n) {
         return;
     }
     size_t c = pool_class(n);
-    Pool *p = my_pool ? my_pool : pool_claim();
+    Pool *p = POOL_HERE();
     PoolFree *f = block;
     f->rc = 0;
     f->next = p->free[c];
@@ -379,7 +396,15 @@ void anvil_release(AnvObj *o) {
         if (nptrs) {
             for (int64_t i = 0; i < a->len; i++) {
                 char *elem = a->data + i * size;
-                for (int64_t k = 0; k < nptrs; k++) anvil_release(*(AnvObj **)(elem + a->ti->offsets[k]));
+                for (int64_t k = 0; k < nptrs; k++) {
+                    /* An element still held elsewhere (a piece of text an array of views shares,
+                     * a word in two lists) only loses a count: no call for it. */
+                    AnvObj *e = *(AnvObj **)(elem + a->ti->offsets[k]);
+                    if (e && e->rc > 1)
+                        e->rc--;
+                    else
+                        anvil_release(e);
+                }
             }
         }
         int64_t header = KIND_OF(o) == KIND_MAP ? (int64_t)sizeof(AnvMap) : (int64_t)sizeof(AnvArr);
@@ -1409,6 +1434,18 @@ AnvStr *anvil_str_piece(const AnvStr *s, int64_t from, int64_t to) { return str_
 AnvArr *anvil_str_split_views_range(AnvStr *s, int64_t from, int64_t to, const AnvStr *sep, const AnvTypeInfo *ti,
                                     const AnvStr *message);
 
+/* How many separators of one byte a split view finds in one pass before it goes the general way. */
+#define SPLIT_SEEN 16
+
+/* anvil_retain n times (n > 0), as one change of the count when it is an ordinary one. */
+static void retain_times(AnvObj *o, int64_t n) {
+    if (o && o->rc > 0) {
+        o->rc += n;
+        return;
+    }
+    for (int64_t k = 0; k < n; k++) anvil_retain(o);
+}
+
 /* `split` for a local that is only indexed and its pieces only parsed or measured (compiled
  * code's split views): each element is (s, from, to), s counted once an element, so no piece is a
  * text of its own; released as any array of such tuples is. `ti` is that tuple's. */
@@ -1436,6 +1473,32 @@ AnvArr *anvil_str_split_views(AnvStr *s, const AnvStr *sep, const AnvTypeInfo *t
 AnvArr *anvil_str_split_views_range(AnvStr *s, int64_t from, int64_t to, const AnvStr *sep, const AnvTypeInfo *ti,
                                     const AnvStr *message) {
     if (sep->len == 0) anvil_panic(message);
+    if (sep->len == 1) {
+        /* A separator of one byte, the common case (a comma, a tab, a line end): one pass over
+         * the bytes, the places kept as they are found, where memchr twice a field cost more
+         * than a line's fields are long. More than SPLIT_SEEN of them goes the general way. */
+        int64_t seen[SPLIT_SEEN], n = 0;
+        const char *b = s->bytes, c = sep->bytes[0];
+        for (int64_t i = from; i < to; i++) {
+            if (b[i] == c) {
+                if (n == SPLIT_SEEN) goto general;
+                seen[n++] = i;
+            }
+        }
+        AnvArr *out = anvil_arr_new(ti, n + 1);
+        int64_t *slot = (int64_t *)out->data, start = from;
+        retain_times((AnvObj *)s, n + 1);
+        for (int64_t k = 0; k <= n; k++) {
+            int64_t i = k < n ? seen[k] : to;
+            slot[3 * k] = (int64_t)(intptr_t)s;
+            slot[3 * k + 1] = start;
+            slot[3 * k + 2] = i;
+            start = i + 1;
+        }
+        out->len = n + 1;
+        return out;
+    }
+general:;
     int64_t n = 1;
     for (int64_t i = find_in(s, sep, from, to); i >= 0; i = find_in(s, sep, i + sep->len, to)) n++;
     AnvArr *out = anvil_arr_new(ti, n);
@@ -2849,6 +2912,8 @@ static void need_helpers(int64_t n) {
 }
 
 static void start_thread(void *arg, int helper) {
+    /* Before the thread exists, so it never sees the pool of the one thread that ran till now. */
+    threads_started = 1;
 #ifdef _WIN32
     uintptr_t h = _beginthreadex(NULL, (unsigned)(64u << 20), helper ? helper_main : job_main, arg, 0x10000 /* reserve */, NULL);
     if (h == 0) runtime_error("cannot start a worker thread");

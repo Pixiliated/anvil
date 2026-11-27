@@ -3,6 +3,17 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.96.0
+- A line split on one byte into a local that only reads its fields (`line.split(",")`) is
+  split in one pass, the places of up to 16 separators kept as they are found; it found each
+  field twice with `memchr`, which costs more than a field is long. The text the fields lie in is
+  given its count for all of them in one step. More separators than 16 go the general way.
+- An array released drops a count of each element still held elsewhere (a line's fields, the
+  text they lie in) without a call.
+- Until a program starts a thread, every object it makes and frees comes from one pool found
+  without a thread-local read (three dependent loads an object). Comma-separated numbers 1.2x
+  as fast, 1.2x C++'s time, where they were 1.5x.
+
 ## 0.95.0
 - A pure function of numbers and flags that returns a part plus a call of itself makes that call
   the next round of a loop and keeps the sum of the parts: one call a round where there were two

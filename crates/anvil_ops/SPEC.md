@@ -1232,7 +1232,11 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   C++ reads them where they lie). Anything else done with it keeps the pieces. So does the line
   of `for line in text.split(sep)` when it is only measured, parsed or split into such a local:
   the round keeps where the line lies in the text, and its fields are views of the text itself
-  (comma-separated numbers 1.05x as fast again). `parse_i64`,
+  (comma-separated numbers 1.05x as fast again). A separator of one byte is found in one pass
+  over the line, its places kept as found, the text's count raised in one step for all its
+  pieces; an array whose elements others still hold drops a count each without a call; and while
+  one thread is all that runs, objects come from its pool without a thread-local read
+  (comma-separated numbers 1.2x as fast again, 1.2x C++'s time). `parse_i64`,
   `parse_f64` and `trim` read an element of a held array where it is, taking no count.
 - `[]` is one static empty array of its type, never made or freed; a write to it copies it first,
   as to any array another holds (binary trees, whose leaves are half their nodes, 1.58x as fast).

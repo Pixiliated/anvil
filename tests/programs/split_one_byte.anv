@@ -1,0 +1,66 @@
+// Splits on one byte into a local only indexed, its pieces only parsed or measured (natively: one
+// pass over the line, at most 16 separators kept as found, more going the general way). Exactly
+// 16 and 17 separators, separators first, last and side by side, a line of text built at run time
+// and one written in the program, a tab, and a separator of two bytes beside them.
+
+// Each field's length and number, read from a line of `n` fields made at run time.
+fn row(n: i64, sep: str) -> str {
+    var line: str = "";
+    for i in 0..n {
+        if i > 0 {
+            line = line + sep;
+        }
+        line = line + "{i * 7 - 20}";
+    }
+    return line;
+}
+
+fn checked(line: str, sep: str) -> str {
+    let fields: [str] = line.split(sep);
+    var total: i64 = 0;
+    var widths: i64 = 0;
+    var bad: i64 = 0;
+    for k in 0..fields.len() {
+        widths = widths + fields[k].len();
+        let v: i64 = fields[k].parse_i64() else {
+            bad = bad + 1;
+            continue;
+        };
+        total = total + v;
+    }
+    return "{fields.len()}:{total}:{widths}:{bad}";
+}
+
+fn main() uses io {
+    // 16 separators (17 fields) go in one pass; 17 and more go the general way.
+    print("{checked(line: row(n: 17, sep: ","), sep: ",")} {checked(line: row(n: 18, sep: ","), sep: ",")} {checked(line: row(n: 40, sep: ","), sep: ",")}");
+    print("{checked(line: row(n: 1, sep: ","), sep: ",")} {checked(line: row(n: 2, sep: ";"), sep: ";")} {checked(line: row(n: 5, sep: "\t"), sep: "\t")}");
+    // Separators first, last and side by side; no separator; empty text.
+    print("{checked(line: ",1,,2,", sep: ",")} {checked(line: ",,,", sep: ",")}");
+    print("{checked(line: "12345", sep: ",")} {checked(line: "", sep: ",")}");
+    // Two bytes, and one byte that also starts the two.
+    print("{checked(line: "1::2:3::4", sep: "::")} {checked(line: "1::2:3::4", sep: ":")}");
+    // Lines of text built at run time, split into fields: the last field read past the 16th.
+    var text: str = "";
+    for r in 0..4 {
+        text = text + row(n: r * 6 + 1, sep: ",") + "\n";
+    }
+    var sums: i64 = 0;
+    var lens: i64 = 0;
+    for line in text.split("\n") {
+        if line.len() == 0 {
+            continue;
+        }
+        let cells: [str] = line.split(",");
+        let last: i64 = cells[cells.len() - 1].parse_i64() else {
+            panic("a last cell that is not a number");
+        };
+        sums = sums + last;
+        lens = lens + cells.len();
+    }
+    print("{sums} {lens}");
+    // A line written in the program, its fields indexed past the end: panics as ever.
+    let fixed: [str] = "a,b,c".split(",");
+    print("{fixed[0].len()} {fixed[2].len()}");
+    print(fixed[3].len());
+}
