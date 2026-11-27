@@ -1,0 +1,147 @@
+// Locals a loop changes only by stepping them one way by one, at most once a round (a merge's
+// places in its two runs), have their indices tested before the loop: where they start, and as
+// far as the rounds can take them, a step further where a step may come first in the round. A
+// loop whose locals could go further (a `continue` that skips the count, two steps in a round)
+// is checked as written. Each gives what the interpreter gives.
+
+// Up by one at most a round, read before the step and after it.
+fn walk(xs: [i64], n: i64) -> i64 {
+    var i: i64 = 0;
+    var total: i64 = 0;
+    for k in 0..n {
+        total = total + xs[i] * (k + 1);
+        if xs[i] % 3 == 0 {
+            i = i + 1;
+        }
+        total = total + xs[i];
+    }
+    return total * 100 + i;
+}
+
+// Down by one at most a round, in a while that counts its rounds.
+fn back(xs: [i64], from: i64, rounds: i64) -> i64 {
+    var k: i64 = 0;
+    var j: i64 = from;
+    var t: i64 = 0;
+    while k < rounds {
+        t = t * 10 + xs[j];
+        if xs[j] % 2 == 1 {
+            j = j - 1;
+        }
+        k = k + 1;
+    }
+    return t * 100 + j;
+}
+
+// Two sorted halves merged from both ends at once, as `sort_by` merges two runs.
+fn merged(a: [i64]) -> [i64] {
+    let n: i64 = a.len();
+    let mid: i64 = n / 2;
+    var b: [i64] = [];
+    for k in 0..n {
+        b.push(-k);
+    }
+    var i: i64 = 0;
+    var j: i64 = mid;
+    var ib: i64 = mid - 1;
+    var jb: i64 = n - 1;
+    var kb: i64 = n - 1;
+    var k: i64 = 0;
+    while k < mid {
+        let x: i64 = a[i];
+        let y: i64 = a[j];
+        let later: bool = y < x;
+        b[k] = if later { y } else { x };
+        if later {
+            j = j + 1;
+        }
+        if !later {
+            i = i + 1;
+        }
+        let xb: i64 = a[ib];
+        let yb: i64 = a[jb];
+        let first: bool = yb < xb;
+        b[kb] = if first { xb } else { yb };
+        if first {
+            ib = ib - 1;
+        }
+        if !first {
+            jb = jb - 1;
+        }
+        kb = kb - 1;
+        k = k + 1;
+    }
+    return b;
+}
+
+fn shown(xs: [i64]) -> str {
+    var s: str = "";
+    for x in xs {
+        s = s + " {x}";
+    }
+    return s;
+}
+
+// A step in one arm of a match, not one by a literal: checked as written.
+fn by_sign(xs: [i64], n: i64) -> i64 {
+    var i: i64 = 0;
+    var t: i64 = 0;
+    for k in 0..n {
+        let v: i64 = xs[i];
+        t = t + v;
+        let o: Option[i64] = if v > 0 { Some(v) } else { None };
+        match o {
+            Some(w) => { i = i + w / w; }
+            None => { t = t - k; }
+        }
+    }
+    return t * 100 + i;
+}
+
+// A `continue` that does not count the round: the steps are not bounded by the count.
+fn skipping(xs: [i64], rounds: i64) -> i64 {
+    var k: i64 = 0;
+    var j: i64 = 0;
+    var t: i64 = 0;
+    while k < rounds {
+        if xs[j] == 0 {
+            j = j + 1;
+            continue;
+        }
+        t = t * 10 + xs[j];
+        j = j + 1;
+        k = k + 1;
+    }
+    return t;
+}
+
+// Two steps in a round.
+fn twice(xs: [i64], n: i64) -> i64 {
+    var i: i64 = 0;
+    var t: i64 = 0;
+    for _k in 0..n {
+        t = t + xs[i];
+        if xs[i] > 0 {
+            i = i + 1;
+        }
+        if xs[i] > 5 {
+            i = i + 1;
+        }
+    }
+    return t * 100 + i;
+}
+
+fn main() uses io {
+    let xs: [i64] = [3, 6, 1, 9, 4, 12, 2, 7];
+    // Room for every step: tested once, cleared.
+    print("{walk(xs: xs, n: 4)} {walk(xs: xs, n: 7)} {walk(xs: xs, n: 0)}");
+    // As many rounds as elements: the test cannot show it, so it is checked, and fits.
+    print(walk(xs: xs, n: 8));
+    print("{back(xs: xs, from: 7, rounds: 5)} {back(xs: xs, from: 3, rounds: 3)} {back(xs: xs, from: 7, rounds: 0)}");
+    print(shown(merged([1, 4, 4, 9, 2, 3, 4, 10])));
+    print(shown(merged([5, 6, 7, 8, 1, 2, 3, 4])));
+    print(shown(merged([2, 2])));
+    print("{by_sign(xs: [1, -2, 3, 0, 5], n: 4)} {by_sign(xs: [-1, -1], n: 2)}");
+    print("{skipping(xs: [0, 4, 0, 0, 5, 6], rounds: 3)} {skipping(xs: [7], rounds: 0)}");
+    print("{twice(xs: [1, 9, 2, 0, 8, 6], n: 3)} {twice(xs: [0, 0], n: 2)}");
+}

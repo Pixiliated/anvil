@@ -1,0 +1,6 @@
+exit: 101
+panic: integer overflow in `-` at tests/programs/counted_steps_back.anv:20:17
+---
+-5 76
+-9223372036854775808
+-9223372036854775808

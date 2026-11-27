@@ -1,0 +1,6 @@
+exit: 101
+panic: index 4 out of bounds for length 4 at tests/programs/panic_stepped_after.anv:12:25
+---
+round 0: 6
+round 1: 15
+round 2: 27

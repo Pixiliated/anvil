@@ -6050,6 +6050,13 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/once_lets.anv",
         "tests/programs/index_ranges.anv",
         "tests/programs/summed_calls.anv",
+        "tests/programs/stepped_loops.anv",
+        "tests/programs/counted_steps_back.anv",
+        "tests/programs/panic_stepped_after.anv",
+        "tests/programs/panic_stepped_back.anv",
+        "tests/programs/panic_stepped_continue.anv",
+        "tests/programs/panic_stepped_twice.anv",
+        "tests/programs/sorted_in_fours.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(
@@ -6173,6 +6180,34 @@ fn constant_loops_make_no_array_and_searches_are_cleared() {
     let spread = &c[at..at + c[at..].find("\n}\n").unwrap()];
     assert!(!spread.contains("anvil_arr_new(") && spread.contains("anvil_const_"), "{spread}");
     assert_eq!(Command::new(&exe).output().unwrap().stdout, run.stdout);
+}
+
+/// A loop whose locals step by one at most once a round is cleared by a test before it, at where
+/// they start and as far as the rounds take them: a walk read before and after its step, a
+/// count down in a while, a merge from both ends. One whose steps the rounds do not bound (a
+/// `continue` that skips the count, two steps a round, a step in a match arm) stays checked.
+#[test]
+fn locals_stepped_once_a_round_are_cleared() {
+    let program = "tests/programs/stepped_loops.anv";
+    let v = json_of(&anvil(&["build", program, "--release", "--asm", "--json", "-o", "target/stepped_loops_test.exe"]));
+    let c = v["asm"].as_str().unwrap();
+    let notes = &c[c.find("/* cleared loops:").unwrap()..c.find("/* sums proved").unwrap()];
+    let src = std::fs::read_to_string(root().join(program)).unwrap();
+    // The line of each function's loop, and the next function's start.
+    let lines = |from: &str, to: &str| {
+        let a = src[..src.find(from).unwrap()].lines().count() + 1;
+        let b = src[..src.find(to).unwrap()].lines().count();
+        a..=b
+    };
+    let sites_in = |range: std::ops::RangeInclusive<usize>| {
+        range.filter(|l| notes.contains(&format!("stepped_loops.anv:{l}:"))).count()
+    };
+    assert!(sites_in(lines("fn walk(", "fn back(")) == 3, "walk: {notes}");
+    assert!(sites_in(lines("fn back(", "fn merged(")) == 2, "back: {notes}");
+    assert!(sites_in(lines("fn merged(", "fn shown(")) == 6, "merged: {notes}");
+    for (from, to) in [("fn by_sign(", "fn skipping("), ("fn skipping(", "fn twice("), ("fn twice(", "fn main(")] {
+        assert_eq!(sites_in(lines(from, to)), 0, "{from}: {notes}");
+    }
 }
 
 /// Tuples of numbers are ordered, and `&&` and `||` whose right side only compares numbers at hand

@@ -1,0 +1,16 @@
+// A local stepped up before it is read in the same round can reach one past the rounds: when
+// that runs off the end it stops at the round that fails, the rounds before it done.
+
+fn main() uses io {
+    let xs: [i64] = [3, 6, 9, 12];
+    var i: i64 = 0;
+    var total: i64 = 0;
+    for k in 0..4 {
+        if xs[i] % 3 == 0 {
+            i = i + 1;
+        }
+        total = total + xs[i];
+        print("round {k}: {total}");
+    }
+    print("never");
+}

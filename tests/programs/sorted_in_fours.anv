@@ -1,0 +1,52 @@
+// `sort_by` on more than 16 elements sorts runs of 4 with no branch, then merges them: the order
+// must be the comparison's, and equal elements must keep the order they came in, whatever is
+// left over past the last run of 4 (none to three) and whatever the keys repeat.
+import std.list.{sort_by};
+
+fn scrambled(n: i64, keys: i64, seed: i64) -> [(i64, i64)] {
+    var out: [(i64, i64)] = [];
+    var x: i64 = seed;
+    for i in 0..n {
+        x = (x * 1103515245 + 12345) % 2147483648;
+        out.push((x / 65536 % keys, i));
+    }
+    return out;
+}
+
+// "sorted:stable:hash", each pair (key, where it came from).
+fn checked(n: i64, keys: i64, seed: i64) -> str {
+    let ys: [(i64, i64)] = sort_by(xs: scrambled(n: n, keys: keys, seed: seed), before: fn(a: (i64, i64), b: (i64, i64)) -> bool {
+        let (ka, _): (i64, i64) = a;
+        let (kb, _): (i64, i64) = b;
+        return ka < kb;
+    });
+    var sorted: bool = ys.len() == n;
+    var stable: bool = true;
+    var h: i64 = 0;
+    for k in 0..ys.len() {
+        let (key, at): (i64, i64) = ys[k];
+        h = (h * 31 + key * 7 + at) % 1000000007;
+        if k > 0 {
+            let (before_key, before_at): (i64, i64) = ys[k - 1];
+            if before_key > key {
+                sorted = false;
+            }
+            if before_key == key && before_at > at {
+                stable = false;
+            }
+        }
+    }
+    return "{sorted}:{stable}:{h}";
+}
+
+fn main() uses io {
+    for n in 16..25 {
+        print("{n} {checked(n: n, keys: 3, seed: n)} {checked(n: n, keys: 1000, seed: n * 7)}");
+    }
+    print("{checked(n: 4097, keys: 2, seed: 1)} {checked(n: 10003, keys: 50, seed: 2)}");
+    // Descending keys: every run of 4 turned round.
+    let down: [i64] = sort_by(xs: [21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1], before: fn(a: i64, b: i64) -> bool {
+        return a < b;
+    });
+    print("{down[0]} {down[3]} {down[4]} {down[19]} {down[20]}");
+}

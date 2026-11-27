@@ -102,33 +102,64 @@ pub fn contains[T](xs: [T], x: T) -> bool {
     return index_of(xs: xs, x: x) != None;
 }
 
-// Stable: elements that are not `before` each other keep their order. Runs of 16 sorted by
-// insertion, then merged in pairs, so about n log n calls of `before`; in place when the array is
-// handed over at its last use.
+// Stable: elements that are not `before` each other keep their order. Runs of 4 sorted with no
+// branch, then merged in pairs, so about n log n calls of `before`; up to 16 by insertion; in place
+// when the array is handed over at its last use.
 pub fn sort_by[T](xs: [T], before: fn(T, T) -> bool) -> [T] {
     let n: i64 = xs.len();
     var a: [T] = xs;
-    // Runs of 16 by insertion: each element moves down past those it is strictly before, so
-    // equal ones keep their order.
-    var start: i64 = 0;
-    while start < n {
-        var end: i64 = start + 16;
-        if end > n {
-            end = n;
-        }
-        for i in start + 1..end {
+    // Up to 16 by insertion: each element moves down past those it is strictly before, so equal
+    // ones keep their order.
+    if n <= 16 {
+        for i in 1..n {
             let x: T = a[i];
             var j: i64 = i;
-            while j > start && before(x, a[j - 1]) {
+            while j > 0 && before(x, a[j - 1]) {
                 a[j] = a[j - 1];
                 j = j - 1;
             }
             a[j] = x;
         }
-        start = end;
-    }
-    if n <= 16 {
         return a;
+    }
+    // More in runs of 4, each sorted with no branch on what `before` says, which nothing
+    // predicts: neighbours are swapped where the second is strictly before the first, so equal
+    // ones keep their order, in six steps (both pairs, the middle pair, both pairs, the middle
+    // pair). The last few, by insertion.
+    var start: i64 = 0;
+    while start < n - 3 {
+        let e0: T = a[start];
+        let e1: T = a[start + 1];
+        let e2: T = a[start + 2];
+        let e3: T = a[start + 3];
+        let s01: bool = before(e1, e0);
+        let s23: bool = before(e3, e2);
+        let f0: T = if s01 { e1 } else { e0 };
+        let f1: T = if s01 { e0 } else { e1 };
+        let f2: T = if s23 { e3 } else { e2 };
+        let f3: T = if s23 { e2 } else { e3 };
+        let s12: bool = before(f2, f1);
+        let g1: T = if s12 { f2 } else { f1 };
+        let g2: T = if s12 { f1 } else { f2 };
+        let t01: bool = before(g1, f0);
+        let t23: bool = before(f3, g2);
+        let h1: T = if t01 { f0 } else { g1 };
+        let h2: T = if t23 { f3 } else { g2 };
+        let u12: bool = before(h2, h1);
+        a[start] = if t01 { g1 } else { f0 };
+        a[start + 1] = if u12 { h2 } else { h1 };
+        a[start + 2] = if u12 { h1 } else { h2 };
+        a[start + 3] = if t23 { g2 } else { f3 };
+        start = start + 4;
+    }
+    for i in start + 1..n {
+        let x: T = a[i];
+        var j: i64 = i;
+        while j > start && before(x, a[j - 1]) {
+            a[j] = a[j - 1];
+            j = j - 1;
+        }
+        a[j] = x;
     }
     // Then runs merged in pairs, from one array into the other, twice as long each pass: first
     // within blocks of 4096, a block at a time while it is in cache, each ending in `a` (an even
@@ -140,7 +171,7 @@ pub fn sort_by[T](xs: [T], before: fn(T, T) -> bool) -> [T] {
         if to > n {
             to = n;
         }
-        var width: i64 = 16;
+        var width: i64 = 4;
         var passes: i64 = 0;
         while width < to - from {
             b = merge_runs(a: a, into: b, from: from, to: to, width: width, before: before);
@@ -214,7 +245,6 @@ fn merge_runs[T](
                 if !later {
                     i = i + 1;
                 }
-                k = k + 1;
                 let xb: T = a[ib];
                 let yb: T = a[jb];
                 let first: bool = before(yb, xb);
@@ -226,6 +256,7 @@ fn merge_runs[T](
                     jb = jb - 1;
                 }
                 kb = kb - 1;
+                k = k + 1;
             }
             if i == ib + 1 {
                 lo = hi;

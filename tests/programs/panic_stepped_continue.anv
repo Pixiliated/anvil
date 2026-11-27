@@ -1,0 +1,17 @@
+// A `continue` that skips counting the round lets a local step more times than the rounds it
+// counts: one round counted, four steps taken, the fifth read off the end.
+
+fn main() uses io {
+    let xs: [i64] = [0, 0, 0, 0];
+    var k: i64 = 0;
+    var j: i64 = 0;
+    while k < 1 {
+        if xs[j] == 0 {
+            print("skip {j}");
+            j = j + 1;
+            continue;
+        }
+        k = k + 1;
+    }
+    print("never");
+}

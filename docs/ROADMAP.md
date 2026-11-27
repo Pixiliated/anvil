@@ -431,15 +431,21 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M96: Locals that step (v0.97)
+- [x] An index made of a local stepped by one at most once a round is cleared by a test before
+  the loop; a cleared index bounds its local as a checked one does; `n - k` in a branch alone
+  takes no branch
+- [x] `sort_by` sorts runs of 4 with no branch; records 1.2x as fast, 0.92x Rust's time
+- [ ] Left for next: approve the sixteen on a quiet machine; comma-separated numbers 1.2x C++'s
+  time; Fibonacci 1.1x-1.3x Rust's; the maps 1.1x Rust's; a product of calls (`n * f(n - 1)`)
+
 ## M95: Fields found in one pass (v0.96)
 - [x] A split on one byte into a local that only reads its fields finds them in one pass, the
   text's count raised in one step for all of them
 - [x] Elements held elsewhere lose a count without a call when their array goes; one pool, found
   without a thread-local read, until a thread starts; comma-separated numbers 1.2x as fast,
   1.2x C++'s time (was 1.5x)
-- [ ] Left for next: approve the sixteen on a quiet machine; comma-separated numbers still 1.2x
-  C++'s time; Fibonacci 1.1x-1.3x Rust's; the maps 1.1x Rust's; runs of 16 by insertion; a
-  product of calls (`n * f(n - 1)`)
+- [x] Left for next: moved to M96
 
 ## M94: Calls of themselves summed in a loop (v0.95)
 - [x] A pure function of numbers returning a part plus a call of itself loops instead, keeping the

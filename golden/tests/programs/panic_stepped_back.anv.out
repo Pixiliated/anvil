@@ -1,0 +1,6 @@
+exit: 101
+panic: index -1 out of bounds for length 8 at tests/programs/panic_stepped_back.anv:9:17
+---
+round 0: 9
+round 1: 16
+round 2: 21

@@ -877,6 +877,25 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M96 (v0.97)
+
+- **A local that steps is bounded by the rounds, not proved.** A merge's places move one way by
+  one or not at all each round, so after r rounds each is within r of where it began; testing
+  where it begins and where the rounds could take it needs nothing proved about how the runs
+  compare, as testing a counter's first and last values does. More than one step on some way
+  through a round, a step in a `match` arm, or a `continue` in a `while` (which skips the count)
+  leaves it checked as written.
+- **Clearing a check must keep what the check taught.** With the merge's checks cleared, the
+  facts they gave (`ib` is 0 or more) went with them, the step back's overflow test came back,
+  and MSVC made the step a branch: 25% slower than with the checks. A cleared index now bounds
+  its local just as a checked one does, and a step back in a branch of its own is worked out
+  with no branch, so the step no longer depends on what MSVC chooses.
+- **Runs of 4 by a network of neighbour swaps, not insertion.** Insertion ends each element's
+  move on a test nothing predicts. Six swaps of neighbours, each only where the second is
+  strictly before the first, sort four with no branch and keep equal ones in order; two more
+  merge passes cost less than the mispredictions saved. Up to 16 elements still go by insertion,
+  which is fewer steps; a large sort takes 3-5% more interpreter steps, re-approved.
+
 ## M95 (v0.96)
 
 - **A line's fields are found byte by byte, not with `memchr`.** A field of comma-separated

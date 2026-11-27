@@ -376,6 +376,97 @@ pub(crate) struct Access<'e> {
     pub write: bool,
     /// Where it is (`file:line:col`), for the notes of a release build's code.
     pub site: &'e str,
+    /// When the line is straight in a local that steps (see `steppers`) instead of the counter:
+    /// that local, its direction (1 or -1), and whether a step of it may come before the access
+    /// in the round, which puts it a step further on.
+    pub stepper: Option<(LocalId, i64, bool)>,
+}
+
+/// `l + 1` or `l - 1`: the direction it steps `l`.
+fn step_of(l: LocalId, e: &Expr) -> Option<i64> {
+    let ExprKind::IArith { op, l: from, r: by, .. } = &e.kind else { return None };
+    if local_of(from) != Some(l) || !matches!(by.kind, ExprKind::Int(1)) {
+        return None;
+    }
+    match op {
+        IOp::Add => Some(1),
+        IOp::Sub => Some(-1),
+        _ => None,
+    }
+}
+
+/// Whether a `continue` may end a round early.
+fn continues(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Continue => true,
+        Stmt::If(_, t, f) => continues(t) || continues(f),
+        Stmt::Match { arms, .. } => arms.iter().any(|a| continues(&a.body)),
+        _ => false,
+    })
+}
+
+/// The `i64` locals besides the counter that a loop's body changes only by stepping them one
+/// way by one (`if later { j = j + 1; }`), at most once a round whichever way the round goes,
+/// with their direction. After r rounds such a local is within r steps of where it started, on
+/// its side, so an index straight in it is in bounds at every round if it is at its value
+/// before the loop and at that value moved as many steps as there are rounds: a merge's places
+/// in its two runs, each taken one at a time.
+fn steppers(program: &Program, types: &[Ty], body: &[Stmt], counter: LocalId) -> HashMap<LocalId, i64> {
+    fn dirs(stmts: &[Stmt], out: &mut HashMap<LocalId, Option<i64>>) {
+        for s in stmts {
+            match s {
+                Stmt::Assign(l, path, e, _) if path.is_empty() => {
+                    let d = step_of(*l, e);
+                    let was = *out.entry(*l).or_insert(d);
+                    if was != d {
+                        out.insert(*l, None);
+                    }
+                }
+                Stmt::If(_, t, f) => {
+                    dirs(t, out);
+                    dirs(f, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    // The most steps of `l` one round can take.
+    fn most(stmts: &[Stmt], l: LocalId) -> usize {
+        stmts
+            .iter()
+            .map(|s| match s {
+                Stmt::Assign(t, path, _, _) if *t == l && path.is_empty() => 1,
+                Stmt::If(_, t, f) => most(t, l).max(most(f, l)),
+                _ => 0,
+            })
+            .sum()
+    }
+    // What the body does to locals besides the steps themselves.
+    fn others(program: &Program, stmts: &[Stmt], steps: &HashSet<LocalId>, out: &mut HashSet<LocalId>) {
+        for s in stmts {
+            match s {
+                Stmt::Assign(l, path, e, _) if path.is_empty() && steps.contains(l) => {
+                    Walk { program, out: &mut *out, shrunk: None }.expr(e);
+                }
+                Stmt::If(c, t, f) => {
+                    Walk { program, out: &mut *out, shrunk: None }.expr(c);
+                    others(program, t, steps, out);
+                    others(program, f, steps, out);
+                }
+                _ => out.extend(changes(program, s).touched),
+            }
+        }
+    }
+    let mut found = HashMap::new();
+    dirs(body, &mut found);
+    let steps: HashSet<LocalId> = found.iter().filter(|(_, d)| d.is_some()).map(|(l, _)| *l).collect();
+    let mut touched = HashSet::new();
+    others(program, body, &steps, &mut touched);
+    found
+        .into_iter()
+        .filter_map(|(l, d)| Some((l, d?)))
+        .filter(|(l, _)| *l != counter && types[*l] == Ty::I64 && !touched.contains(l) && most(body, *l) <= 1)
+        .collect()
 }
 
 /// Locals a loop's body empties, or whose array it grows or shortens, however that shows.
@@ -636,6 +727,9 @@ struct Find<'p, 'e, 'f> {
     fixed: &'f dyn Fn(LocalId) -> bool,
     lets: HashMap<LocalId, Expr>,
     out: Vec<Access<'e>>,
+    steppers: HashMap<LocalId, i64>,
+    /// The steppers a step of which may have come before this point in the round.
+    stepped: HashSet<LocalId>,
 }
 
 impl<'e> Find<'_, 'e, '_> {
@@ -648,7 +742,18 @@ impl<'e> Find<'_, 'e, '_> {
         let Some(key) = key.filter(|k| (self.fixed)(k.0)) else { return };
         let line = expand(index, &self.lets);
         if straight(&line, self.counter, self.fixed).is_some() {
-            self.out.push(Access { key, elem, index, line, write, site });
+            self.out.push(Access { key, elem, index, line, write, site, stepper: None });
+            return;
+        }
+        // Straight in one stepper, with the counter and every other stepper left out: a line
+        // in two that step could be anywhere between.
+        let (counter, fixed) = (self.counter, self.fixed);
+        let others = |l: LocalId| l != counter && fixed(l);
+        let mut steppers: Vec<(LocalId, i64)> = self.steppers.iter().map(|(l, d)| (*l, *d)).collect();
+        steppers.sort();
+        if let Some((s, dir)) = steppers.into_iter().find(|(s, _)| straight(&line, *s, &others) == Some(true)) {
+            let after = self.stepped.contains(&s);
+            self.out.push(Access { key, elem, index, line, write, site, stepper: Some((s, dir, after)) });
         }
     }
 
@@ -691,17 +796,28 @@ impl<'e> Find<'_, 'e, '_> {
                 Stmt::Assign(l, path, e, _) => {
                     self.place(*l, path);
                     self.expr(e);
+                    if path.is_empty() && self.steppers.contains_key(l) {
+                        self.stepped.insert(*l);
+                    }
                 }
                 Stmt::If(c, t, f) => {
                     self.expr(c);
+                    let before = self.stepped.clone();
                     self.block(t);
+                    let after_then = std::mem::replace(&mut self.stepped, before);
                     self.block(f);
+                    self.stepped.extend(after_then);
                 }
                 Stmt::Match { scrutinee, arms, .. } => {
                     self.expr(scrutinee);
+                    let before = self.stepped.clone();
+                    let mut after = before.clone();
                     for arm in arms {
+                        self.stepped = before.clone();
                         self.block(&arm.body);
+                        after.extend(self.stepped.drain());
                     }
+                    self.stepped = after;
                 }
                 _ => {}
             }
@@ -726,7 +842,9 @@ pub(crate) fn clearable<'e>(program: &Program, types: &[Ty], counter: LocalId, b
     let gone = not_held(body);
     let fixed = |l: LocalId| !changed.touched.contains(&l) && !changed.shrunk.contains(&l) && !gone.contains(&l);
     let lets = straight_lets(body, counter, &fixed);
-    let mut find = Find { program, types, counter, fixed: &fixed, lets, out: Vec::new() };
+    let steppers = steppers(program, types, body, counter);
+    let mut find =
+        Find { program, types, counter, fixed: &fixed, lets, out: Vec::new(), steppers, stepped: HashSet::new() };
     find.block(body);
     find.out
 }
@@ -888,7 +1006,10 @@ pub(crate) fn counted_while<'e>(
         return None;
     }
     let lets = straight_lets(body, counter, &fixed);
-    let mut find = Find { program, types, counter, fixed: &fixed, lets, out: Vec::new() };
+    // A `continue` skips the counter's step, so the rounds are not counted by it.
+    let steppers = if continues(body) { HashMap::new() } else { steppers(program, types, body, counter) };
+    let mut find =
+        Find { program, types, counter, fixed: &fixed, lets, out: Vec::new(), steppers, stepped: HashSet::new() };
     for t in rest {
         find.expr(t);
     }

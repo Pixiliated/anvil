@@ -1262,20 +1262,25 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   code directly, which the C compiler inlines into the loop; a parameter handed on to another
   such function, or to the function itself, stays known, and a function that only hands one on
   gets a copy too. `if c { n = n + k; }` with nothing else
-  in the branch adds `c ? k : 0`, with no branch to mispredict on data nothing predicts.
+  in the branch adds `c ? k : 0`, with no branch to mispredict on data nothing predicts, and
+  `if c { n = n - k; }` takes it.
   `std.list.keep` works in place on an array handed over at its last use, as Rust's `filter`
   into a `Vec` does. Together: a pipeline of `map`, `keep`, `fold` and `count` 2.6x as fast,
   1.22x Rust's time and as fast as C++'s.
 - `&&` and `||` whose right side only compares numbers and flags at hand work out both sides
   with no branch, and `<` on tuples of numbers is worked out whole, part by part, with no branch:
-  comparisons of random keys mispredict half the time. `std.list.sort_by` sorts runs of 16 by
-  insertion and merges them in pairs between two arrays, first within blocks of 4096 while they
+  comparisons of random keys mispredict half the time. `std.list.sort_by` sorts up to 16
+  elements by insertion; more, in runs of 4 with no branch (neighbours swapped where the second
+  is strictly before the first, in six steps, so equal ones keep their order), merged in pairs
+  between two arrays, first within blocks of 4096 while they
   are in cache, each merge step taking a side with no branch (2 million records by a comparison:
   3.2x as fast, 1.22x Rust's time, 0.78x C++'s `stable_sort`). Two runs of the same length merge
   from both ends at once, the smallest forward and the largest back, so the processor works on
   two steps that wait on nothing of each other's; for a comparison that orders, the ends meet
   where the first run's elements end, and a pair whose ends do not meet merges again forward
-  (records on an idle core 1.13x as fast, 1.17x Rust's time; on a busy one, no faster).
+  (records on an idle core 1.13x as fast, 1.17x Rust's time; on a busy one, no faster). With
+  the runs of 4 and the merge's places cleared (below), records 1.2x as fast again, 0.92x
+  Rust's time.
 - `for d in [-1, 0, 1]`, a loop over an array literal of number or flag constants, goes over one
   static array, never made or freed; over at most four with a body of at most twelve statements,
   the body is written out once for each, the variable a constant (the Game of Life's neighbour
@@ -1783,13 +1788,18 @@ before either backend sees it, and the C pins down what C leaves open: integers 
 masked, floats are never fused into one rounding. A loop with no loop inside it, `for` or a `while`
 counting up to a limit by a fixed step, also tests before it starts whether any array access whose
 index is a straight line in its counter could fail (an index held in a `let` in the loop counts as
-the line it holds, if nothing in the loop assigns it). If none could, it runs without those checks,
+the line it holds, if nothing in the loop assigns it). So does an index that is a straight line in
+a local the loop only steps by one, always the same way, at most once a round however the round
+goes (`if later { j = j + 1; }`: a merge's place in a run, `keep`'s place to write): it is tested
+where the local starts and as many steps on as there are rounds after the first, one more where a
+step of it may come first in the round. In a `while` with a `continue`, which skips the counter's
+step, the rounds do not bound the steps, so there it is checked as written. If none could, it runs without those checks,
 which lets the C compiler vectorize it; if one could, it runs as written and stops at the same round
 with the same message. A sum, difference or product also goes unchecked where what its operands can
 be, from comparisons just passed, indices just checked, lengths, bytes and masks, shows it fits; a sum
 that could overflow is still checked and still stops the program. A local given a number that was
-surely a good index when it got it (checked before, and not only right of `||` or in one branch)
-is 0 or more and below a length wherever it is read, at the top of a loop's next round too, and a
+surely a good index when it got it (checked before or cleared, and not only right of `||` or in
+one branch) is 0 or more and below a length wherever it is read, at the top of a loop's next round too, and a
 quotient or remainder is no larger than what it divides, whatever the divisor. `--asm` with `--release` gives the
 C, which begins by saying which loops were cleared (by where each indexes its arrays), how many sums
 were proved to fit, and each `+`, `-` or `*` in a loop that is still checked for overflow, by place: where

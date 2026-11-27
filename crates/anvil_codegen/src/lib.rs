@@ -1183,7 +1183,7 @@ fn constant_elements(e: &Expr) -> Option<(usize, Vec<u8>)> {
 fn counted_step(t: &[Stmt]) -> Option<(LocalId, &Expr)> {
     let mut real = t.iter().filter(|s| !matches!(s, Stmt::Line(_) | Stmt::Reached(_)));
     let (Some(Stmt::Assign(n, path, add, _)), None) = (real.next(), real.next()) else { return None };
-    let ExprKind::IArith { op: IOp::Add, l, r, .. } = &add.kind else { return None };
+    let ExprKind::IArith { op: IOp::Add | IOp::Sub, l, r, .. } = &add.kind else { return None };
     (path.is_empty()
         && matches!(l.kind, ExprKind::Local(x) | ExprKind::Move(x) if x == *n)
         && matches!(r.kind, ExprKind::Int(k) if k > 0))
@@ -2834,22 +2834,25 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.release(&lay, &vals);
             }
             // `if c { n = n + k; }`: n + (c ? k : 0), with no branch on `c`, which a count over
-            // data nothing predicts (a filter's `count`) mispredicts half the time. Adding 0
-            // never overflows, so the check fails exactly when the branch's would.
+            // data nothing predicts (a filter's `count`) mispredicts half the time; `n - k`
+            // likewise (a merge's step back). Adding or taking 0 never overflows, so the check
+            // fails exactly when the branch's would.
             Stmt::If(c, t, e) if e.is_empty() && counted_step(t).is_some() => {
                 let (n, add) = counted_step(t).unwrap();
-                let ExprKind::IArith { l, r, overflow, .. } = &add.kind else { unreachable!("a sum") };
+                let ExprKind::IArith { op, l, r, overflow, .. } = &add.kind else { unreachable!("a sum") };
                 let ExprKind::Int(k) = r.kind else { unreachable!("a number") };
                 let holds = self.expr(c)[0];
                 let (k, zero) = (self.b.ins().iconst(I, k), self.b.ins().iconst(I, 0));
                 let step = self.b.ins().select(holds, k, zero);
                 let was = self.use_local(n)[0];
-                let sum = self.b.ins().iadd(was, step);
-                if self.surely_fits(IOp::Add, l, r) {
+                let up = *op == IOp::Add;
+                let sum = if up { self.b.ins().iadd(was, step) } else { self.b.ins().isub(was, step) };
+                if self.surely_fits(*op, l, r) {
                     self.note_check(add, false);
                 } else {
                     self.note_check(add, true);
-                    let wrapped = self.b.ins().icmp(IntCC::SignedLessThan, sum, was);
+                    let cc = if up { IntCC::SignedLessThan } else { IntCC::SignedGreaterThan };
+                    let wrapped = self.b.ins().icmp(cc, sum, was);
                     self.panic_if(wrapped, overflow);
                 }
                 self.b.def_var(self.vars[n][0], sum);
@@ -3521,7 +3524,7 @@ impl<'a, 'b> Gen<'a, 'b> {
         let (_, of) = self.b.ins().sadd_overflow(last, step);
         let fine = self.b.ins().icmp_imm_s(IntCC::Equal, of, 0);
         self.require(fine, checked);
-        self.clear_tests(p.counter, first, last, &p.accesses, checked);
+        self.clear_tests(p.counter, first, last, rounds, &p.accesses, checked);
         let facts = self.known.clone();
         self.hold_cleared(&p.accesses);
         self.cleared.insert(p.advance as *const Expr);
@@ -3556,7 +3559,16 @@ impl<'a, 'b> Gen<'a, 'b> {
         let runs = self.b.ins().icmp(IntCC::SignedLessThan, s0, e0);
         self.require(runs, checked);
         let last = self.b.ins().iadd_imm_s(e0, -1);
-        self.clear_tests(l, s0, last, plan, checked);
+        // The rounds after the first, for locals that step (see `unique::steppers`).
+        let rounds = if plan.iter().any(|a| a.stepper.is_some()) {
+            let (rounds, of) = self.b.ins().ssub_overflow(last, s0);
+            let fine = self.b.ins().icmp_imm_s(IntCC::Equal, of, 0);
+            self.require(fine, checked);
+            rounds
+        } else {
+            last
+        };
+        self.clear_tests(l, s0, last, rounds, plan, checked);
         self.small_tests(l, s0, last, calls, checked);
         let facts = self.known.clone();
         let direct = self.direct_small.clone();
@@ -3715,10 +3727,21 @@ impl<'a, 'b> Gen<'a, 'b> {
     }
 
     /// Tests each access at the counter's first and last values, going to `checked` on any doubt.
-    fn clear_tests(&mut self, l: LocalId, s0: Value, last: Value, plan: &[unique::Access], checked: Block) {
+    /// An access straight in a stepper is tested at the stepper's value now and at that value
+    /// moved one step for each round after the first (`rounds`), and one more if a step of it may
+    /// come first in a round: as far as the rounds can take it.
+    fn clear_tests(
+        &mut self,
+        l: LocalId,
+        s0: Value,
+        last: Value,
+        rounds: Value,
+        plan: &[unique::Access],
+        checked: Block,
+    ) {
         let mut seen = HashSet::new();
         for a in plan {
-            if !seen.insert((a.key, format!("{:?}", a.line.kind), a.write)) {
+            if !seen.insert((a.key, format!("{:?}", a.line.kind), a.write, a.stepper)) {
                 continue;
             }
             let arr = self.b.use_var(self.vars[a.key.0][a.key.1]);
@@ -3726,8 +3749,27 @@ impl<'a, 'b> Gen<'a, 'b> {
             self.require(set, checked);
             let len = self.b.ins().load(I, self.header, arr, OBJ_LEN);
             let mut bad = self.b.ins().iconst(types::I8, 0);
-            let first = self.at_round(&a.line, l, s0, &mut bad);
-            let end = self.at_round(&a.line, l, last, &mut bad);
+            let (first, end) = match a.stepper {
+                None => (self.at_round(&a.line, l, s0, &mut bad), self.at_round(&a.line, l, last, &mut bad)),
+                Some((s, dir, after)) => {
+                    let from = self.b.use_var(self.vars[s][0]);
+                    let (steps, of) = if after {
+                        let one = self.b.ins().iconst(I, 1);
+                        self.b.ins().sadd_overflow(rounds, one)
+                    } else {
+                        let none = self.b.ins().iconst(types::I8, 0);
+                        (rounds, none)
+                    };
+                    bad = self.b.ins().bor(bad, of);
+                    let (to, of) = if dir > 0 {
+                        self.b.ins().sadd_overflow(from, steps)
+                    } else {
+                        self.b.ins().ssub_overflow(from, steps)
+                    };
+                    bad = self.b.ins().bor(bad, of);
+                    (self.at_round(&a.line, s, from, &mut bad), self.at_round(&a.line, s, to, &mut bad))
+                }
+            };
             let fine = self.b.ins().icmp_imm_s(IntCC::Equal, bad, 0);
             self.require(fine, checked);
             let low = self.b.ins().icmp(IntCC::UnsignedLessThan, first, len);
@@ -3819,11 +3861,22 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.cleared.contains(&(index as *const Expr))
     }
 
-    /// A cleared index: what `expr` gives, with nothing checked.
+    /// A cleared index: what `expr` gives, with nothing checked. A local given as the index is 0 or
+    /// more from here on, as after the check it was cleared of: the test before the loop showed
+    /// it in bounds here (so `ib - 1` in a merge's step back still needs no test of its own).
     fn unchecked(&mut self, e: &Expr) -> Value {
+        let v = self.unchecked_line(e);
+        if let (ExprKind::Local(i) | ExprKind::Move(i), 0, true) = (&e.kind, self.branching, self.be.c.is_some()) {
+            let was = self.known.ranges.get(i).copied().unwrap_or(range::ANY);
+            self.known.ranges.insert(*i, range::narrow(was, (0, range::LONGEST)));
+        }
+        v
+    }
+
+    fn unchecked_line(&mut self, e: &Expr) -> Value {
         match &e.kind {
             ExprKind::IArith { op, l, r, .. } => {
-                let (a, c) = (self.unchecked(l), self.unchecked(r));
+                let (a, c) = (self.unchecked_line(l), self.unchecked_line(r));
                 match op {
                     IOp::Add => self.b.ins().iadd(a, c),
                     IOp::Sub => self.b.ins().isub(a, c),

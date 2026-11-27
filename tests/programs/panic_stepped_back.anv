@@ -1,0 +1,17 @@
+// A local stepped down below the start of its array stops the loop at that round.
+
+fn main() uses io {
+    let xs: [i64] = [5, 7, 9, 2, 4, 6, 8, 10];
+    var j: i64 = 2;
+    var k: i64 = 0;
+    var t: i64 = 0;
+    while k < 4 {
+        t = t + xs[j];
+        print("round {k}: {t}");
+        if xs[j] % 2 == 1 {
+            j = j - 1;
+        }
+        k = k + 1;
+    }
+    print("never");
+}

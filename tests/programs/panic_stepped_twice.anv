@@ -1,0 +1,16 @@
+// Two steps in one round go twice as far as the rounds: the read past the end stops the loop.
+
+fn main() uses io {
+    let xs: [i64] = [9, 9, 9, 9, 9, 9];
+    var i: i64 = 0;
+    for k in 0..4 {
+        if xs[i] > 0 {
+            i = i + 1;
+        }
+        if xs[i] > 5 {
+            i = i + 1;
+        }
+        print("round {k}: {i}");
+    }
+    print("never");
+}

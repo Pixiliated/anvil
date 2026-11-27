@@ -3,6 +3,19 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.97.0
+- A loop's index that is a local stepped by one, always the same way and at most once a round
+  (`if later { j = j + 1; }`), is cleared by the test before the loop: where the local starts,
+  and as many steps on as there are rounds after the first, one more where a step may come first
+  in the round. A `while` with a `continue` that skips its count is not cleared this way. A
+  merge's places in its two runs, and `keep`'s place to write, are cleared now.
+- A local given as a cleared index is 0 or more after it, as after a check: a merge's step back
+  (`ib - 1`) needs no overflow test, which had turned the step into a branch.
+- `if c { n = n - k; }` takes `c ? k : 0` with no branch, as `n + k` already did.
+- `sort_by` sorts more than 16 elements in runs of 4 with no branch, neighbours swapped where
+  the second is strictly before the first (stable), where it sorted runs of 16 by insertion,
+  which mispredicts about once an element. Records 1.2x as fast, 0.92x Rust's time.
+
 ## 0.96.0
 - A line split on one byte into a local that only reads its fields (`line.split(",")`) is
   split in one pass, the places of up to 16 separators kept as they are found; it found each
