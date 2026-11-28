@@ -17,4 +17,5 @@ path = "src/main.rs"
 anvil_ops = { package = "anvil-lang-ops", version = "0.100.0", path = "../anvil_ops" }
 
 [dev-dependencies]
+anvil_front = { package = "anvil-lang-front", version = "0.100.0", path = "../anvil_front" }
 serde_json = "1.0.154"

@@ -21,6 +21,7 @@ dependencies = [
 name = "anvil-lang"
 version = "0.100.0"
 dependencies = [
+ "anvil-lang-front",
  "anvil-lang-ops",
  "serde_json",
 ]

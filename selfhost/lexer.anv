@@ -1,0 +1,873 @@
+// Anvil's lexer, written in Anvil: the same tokens, spans and errors as the compiler's own
+// (crates/anvil_front/src/lexer.rs), which crates/anvil_cli/tests/selfhost.rs compares with it on
+// every file of the repository and on generated text.
+
+// What a token is. Keywords and punctuation are `Fixed`, with their text.
+pub enum Kind {
+    Ident(name: str),
+    Int(value: i64),
+    Float(value: f64),
+    Str(value: str),
+    Bytes(value: bytes),
+    Interp(parts: [Part]),
+    Fixed(text: str),
+    Eof,
+}
+
+// A part of a string with `{expr}` in it: text as written, or the tokens of an expression, which
+// end in their own `Eof`.
+pub enum Part {
+    Lit(text: str),
+    Code(tokens: [Token]),
+}
+
+// A token and the bytes of the file it was read from, `start` up to `end`.
+pub struct Token {
+    kind: Kind,
+    start: i64,
+    end: i64,
+}
+
+// A fix of an error: put `text` in place of the bytes from `start` up to `end`.
+pub struct Fix {
+    kind: str,
+    description: str,
+    start: i64,
+    end: i64,
+    text: str,
+}
+
+// An error: its code, the bytes it is about, what is wrong, notes and fixes.
+pub struct Diag {
+    code: str,
+    start: i64,
+    end: i64,
+    message: str,
+    notes: [str],
+    fixes: [Fix],
+}
+
+struct Src {
+    text: str,
+    b: bytes,
+}
+
+struct Lexed {
+    token: Token,
+    next: i64,
+}
+
+fn diag(code: str, start: i64, end: i64, message: str) -> Diag {
+    return Diag { code: code, start: start, end: end, message: message, notes: [], fixes: [] };
+}
+
+fn Diag.note(self, text: str) -> Diag {
+    var out: Diag = self;
+    out.notes.push(text);
+    return out;
+}
+
+fn Diag.fix(self, description: str, start: i64, end: i64, text: str) -> Diag {
+    var out: Diag = self;
+    out.fixes.push(Fix {
+        kind: "mechanical",
+        description: description,
+        start: start,
+        end: end,
+        text: text,
+    });
+    return out;
+}
+
+// The byte at `i`, or -1 past the end.
+fn Src.at(self, i: i64) -> i64 {
+    if i < self.b.len() {
+        return self.b[i];
+    }
+    return -1;
+}
+
+fn is_alpha(c: i64) -> bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+fn is_digit(c: i64) -> bool {
+    return c >= '0' && c <= '9';
+}
+
+fn is_alnum(c: i64) -> bool {
+    return is_alpha(c) || is_digit(c);
+}
+
+fn is_word(c: i64) -> bool {
+    return is_alnum(c) || c == '_';
+}
+
+// The value of a hex digit, or -1.
+fn hex_digit(c: i64) -> i64 {
+    if is_digit(c) {
+        return c - '0';
+    }
+    if c >= 'a' && c <= 'f' {
+        return c - 'a' + 10;
+    }
+    if c >= 'A' && c <= 'F' {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+// How many bytes the character starting with byte `c` takes.
+fn char_len(c: i64) -> i64 {
+    if c < 128 {
+        return 1;
+    }
+    if c < 224 {
+        return 2;
+    }
+    if c < 240 {
+        return 3;
+    }
+    return 4;
+}
+
+fn text_of(b: bytes) -> str {
+    let s: str = b.to_str() else {
+        panic("a lexed string that is not UTF-8");
+    };
+    return s;
+}
+
+fn is_keyword(word: str) -> bool {
+    for k in ["allow", "import", "pub", "fn", "enum", "match", "let", "var", "if", "else", "while", "for", "in", "return", "break", "continue", "struct", "unit", "const", "test", "requires", "ensures", "uses", "noalloc", "extern", "interface", "self", "true", "false", "result"] {
+        if k == word {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn is_pair(two: str) -> bool {
+    for p in ["..", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>"] {
+        if p == two {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn is_single(c: i64) -> bool {
+    let all: bytes = b"(){}[],:;.=<>+-*/%^!?&|~";
+    for i in 0..all.len() {
+        if all[i] == c {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn is_dot(t: Token) -> bool {
+    match t.kind {
+        Fixed(text) => { return text == "."; }
+        Ident(name: _) => { return false; }
+        Int(value: _) => { return false; }
+        Float(value: _) => { return false; }
+        Str(value: _) => { return false; }
+        Bytes(value: _) => { return false; }
+        Interp(parts: _) => { return false; }
+        Eof => { return false; }
+    }
+}
+
+// The character starting at a code point's first byte `at`, as a number.
+fn code_point(b: bytes, at: i64) -> i64 {
+    let c: i64 = b[at];
+    let n: i64 = char_len(c);
+    if n == 1 {
+        return c;
+    }
+    var v: i64 = c & (127 >> n);
+    for k in 1..n {
+        v = (v << 6) | (b[at + k] & 63);
+    }
+    return v;
+}
+
+// Whitespace as Rust's `char::is_whitespace` has it, which the compiler trims with.
+fn is_space(c: i64) -> bool {
+    return (c >= 9 && c <= 13) || c == 32 || c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288;
+}
+
+fn trimmed(s: str) -> str {
+    let b: bytes = s.to_bytes();
+    var from: i64 = 0;
+    while from < b.len() && is_space(code_point(b: b, at: from)) {
+        from = from + char_len(b[from]);
+    }
+    var to: i64 = b.len();
+    while to > from {
+        var p: i64 = to - 1;
+        while (b[p] & 192) == 128 {
+            p = p - 1;
+        }
+        if !is_space(code_point(b: b, at: p)) {
+            break;
+        }
+        to = p;
+    }
+    return s[from..to];
+}
+
+// `end`, moved on past the rest of a character it falls inside, and at most the end.
+fn whole_chars(src: Src, end: i64) -> i64 {
+    var e: i64 = end;
+    if e > src.b.len() {
+        e = src.b.len();
+    }
+    while e < src.b.len() && (src.b[e] & 192) == 128 {
+        e = e + 1;
+    }
+    return e;
+}
+
+// The value of the two hex digits after `\x` at `at` (the `\`), or -1.
+fn hex_escape(src: Src, at: i64) -> i64 {
+    let high: i64 = hex_digit(src.at(at + 2));
+    let low: i64 = hex_digit(src.at(at + 3));
+    if high < 0 || low < 0 {
+        return -1;
+    }
+    return high * 16 + low;
+}
+
+fn raw_control(c: i64, at: i64) -> Diag {
+    var escape: str = "\\x{c.to_byte().hex()}";
+    var what: str = "control character 0x{c.to_byte().hex()}";
+    if c == '\r' {
+        escape = "\\r";
+        what = "a carriage return (CR)";
+    } else if c == 0 {
+        escape = "\\0";
+    }
+    return diag(code: "E0002", start: at, end: at + 1, message: "{what} written as itself in a string literal; write it as `{escape}`").note("only a tab may stand as itself; a line break or CR in a file is easy to put there unseen").fix(
+        description: "write it as `{escape}`",
+        start: at,
+        end: at + 1,
+        text: escape,
+    );
+}
+
+// `b"..."` starting at the `b`: bytes, no interpolation.
+fn lex_bytes(src: Src, start: i64) -> Result[Lexed, Diag] {
+    var i: i64 = start + 2;
+    var out: bytes = b"";
+    while true {
+        let c: i64 = src.at(i);
+        if c == -1 || c == '\n' {
+            return Err(diag(
+                code: "E0002",
+                start: start,
+                end: i,
+                message: "unterminated bytes literal",
+            ));
+        }
+        if c < 32 && c != '\t' {
+            return Err(raw_control(c: c, at: i));
+        }
+        if c == '"' {
+            i = i + 1;
+            break;
+        }
+        if c != '\\' {
+            out = out + c.to_byte();
+            i = i + 1;
+            continue;
+        }
+        let e: i64 = src.at(i + 1);
+        var v: i64 = 0;
+        var len: i64 = 2;
+        if e == 'n' {
+            v = 10;
+        } else if e == 'r' {
+            v = 13;
+        } else if e == 't' {
+            v = 9;
+        } else if e == '"' {
+            v = 34;
+        } else if e == '\\' {
+            v = 92;
+        } else if e == '0' {
+            v = 0;
+        } else if e == 'x' {
+            v = hex_escape(src: src, at: i);
+            if v < 0 {
+                return Err(diag(
+                    code: "E0002",
+                    start: i,
+                    end: whole_chars(src: src, end: i + 4),
+                    message: "`\\x` takes two hex digits: `\\x00` to `\\xff`",
+                ));
+            }
+            len = 4;
+        } else {
+            return Err(diag(
+                code: "E0002",
+                start: i,
+                end: whole_chars(src: src, end: i + 2),
+                message: "unknown escape; valid escapes in bytes are \\n \\r \\t \\\" \\\\ \\0 \\xNN",
+            ));
+        }
+        out = out + v.to_byte();
+        i = i + len;
+    }
+    return Ok(Lexed { token: Token { kind: Kind.Bytes(out), start: start, end: i }, next: i });
+}
+
+// Just past the string literal whose `"` is at `start`, or -1 if it does not close on its line.
+fn string_end(src: Src, start: i64) -> i64 {
+    var i: i64 = start + 1;
+    while true {
+        let c: i64 = src.at(i);
+        if c == -1 || c == '\n' {
+            return -1;
+        }
+        if c == '"' {
+            return i + 1;
+        }
+        if c == '\\' || (c == '{' && src.at(i + 1) == '{') {
+            i = i + 2;
+            continue;
+        }
+        if c != '{' {
+            i = i + 1;
+            continue;
+        }
+        i = i + 1;
+        while true {
+            let d: i64 = src.at(i);
+            if d == -1 || d == '\n' {
+                return -1;
+            }
+            if d == '}' {
+                i = i + 1;
+                break;
+            }
+            if d == '"' {
+                i = string_end(src: src, start: i);
+                if i == -1 {
+                    return -1;
+                }
+            } else {
+                i = i + 1;
+            }
+        }
+    }
+    return -1;
+}
+
+fn unclosed(src: Src, open: i64, at: i64) -> Diag {
+    let d: Diag = diag(code: "E0004", start: open, end: at, message: "`{{` in a string starts an interpolation that must close with `}}` on the same line, with no braces inside").note("write `{{{{` for a literal `{{`; text full of braces, such as JSON, reads better as a raw string between backticks, which has no interpolation: `{{\"a\": 1}}`");
+    // With no `}` on the line it cannot be an interpolation.
+    let rest: str = src.text[open..src.b.len()];
+    let line: str = rest.split("\n")[0];
+    if line.contains("}}") {
+        return d;
+    }
+    return d.fix(description: "double it", start: open, end: open + 1, text: "{{{{");
+}
+
+fn is_literal(inner: str) -> bool {
+    if inner == "true" || inner == "false" {
+        return true;
+    }
+    var digits: bytes = inner.to_bytes();
+    if digits.len() > 0 && digits[0] == '-' {
+        digits = digits[1..digits.len()];
+    }
+    if digits.len() == 0 || !is_digit(digits[0]) {
+        return false;
+    }
+    for i in 0..digits.len() {
+        if !is_digit(digits[i]) && digits[i] != '_' {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A string literal starting at `"`. `{expr}` interpolates; `{{` and `}}` are literal braces.
+fn lex_string(src: Src, start: i64) -> Result[Lexed, Diag] {
+    var i: i64 = start + 1;
+    var parts: [Part] = [];
+    var s: bytes = b"";
+    while true {
+        let c: i64 = src.at(i);
+        if c == -1 || c == '\n' {
+            return Err(diag(
+                code: "E0002",
+                start: start,
+                end: i,
+                message: "unterminated string literal",
+            ));
+        }
+        if c < 32 && c != '\t' {
+            return Err(raw_control(c: c, at: i));
+        }
+        if c == '"' {
+            i = i + 1;
+            break;
+        }
+        if c == '\\' {
+            let e: i64 = src.at(i + 1);
+            var v: i64 = 0;
+            var len: i64 = 2;
+            if e == 'n' {
+                v = 10;
+            } else if e == 'r' {
+                v = 13;
+            } else if e == 't' {
+                v = 9;
+            } else if e == '"' {
+                v = 34;
+            } else if e == '\\' {
+                v = 92;
+            } else if e == '0' {
+                v = 0;
+            } else if e == 'x' {
+                v = hex_escape(src: src, at: i);
+                if v < 0 || v >= 128 {
+                    return Err(diag(code: "E0002", start: i, end: whole_chars(src: src, end: i + 4), message: "`\\x` in a str takes `\\x00` to `\\x7f`: a str is UTF-8").note("for any byte, write a bytes literal: b\"\\xff\""));
+                }
+                len = 4;
+            } else {
+                return Err(diag(
+                    code: "E0002",
+                    start: i,
+                    end: whole_chars(src: src, end: i + 2),
+                    message: "unknown escape; valid escapes are \\n \\r \\t \\\" \\\\ \\0 \\xNN",
+                ));
+            }
+            s = s + v.to_byte();
+            i = i + len;
+            continue;
+        }
+        if (c == '{' && src.at(i + 1) == '{') || (c == '}' && src.at(i + 1) == '}') {
+            s = s + c.to_byte();
+            i = i + 2;
+            continue;
+        }
+        if c == '}' {
+            return Err(diag(code: "E0004", start: i, end: i + 1, message: "a `}}` in a string is written `}}}}`").note("or write the text as a raw string between backticks, which has no interpolation").fix(
+                description: "double it",
+                start: i,
+                end: i + 1,
+                text: "}}}}",
+            ));
+        }
+        if c != '{' {
+            let n: i64 = char_len(c);
+            s = s + src.text[i..i + n];
+            i = i + n;
+            continue;
+        }
+        let open: i64 = i;
+        var j: i64 = open + 1;
+        while true {
+            let d: i64 = src.at(j);
+            if d == '}' {
+                break;
+            }
+            if d == '"' {
+                let past: i64 = string_end(src: src, start: j);
+                if past == -1 {
+                    return Err(unclosed(src: src, open: open, at: j));
+                }
+                j = past;
+            } else if d == -1 || d == '\n' || d == '{' {
+                return Err(unclosed(src: src, open: open, at: j));
+            } else {
+                j = j + 1;
+            }
+        }
+        let inner: str = trimmed(src.text[open + 1..j]);
+        let doubled: str = "{{{src.text[open..j + 1]}}}";
+        if inner.len() == 0 {
+            return Err(diag(code: "E0004", start: open, end: j + 1, message: "empty `{{}}` in a string").note("put an expression inside, or write `{{{{}}}}` for literal braces").fix(
+                description: "write the braces as literal ones",
+                start: open,
+                end: j + 1,
+                text: doubled,
+            ));
+        }
+        if is_literal(inner) {
+            return Err(diag(code: "E0004", start: open, end: j + 1, message: "`{{{inner}}}` in a string interpolates the literal {inner}, which writes just `{inner}`").note("write `{{{{` and `}}}}` for literal braces, or the text itself without them").fix(
+                description: "write the braces as literal ones",
+                start: open,
+                end: j + 1,
+                text: doubled,
+            ));
+        }
+        if s.len() > 0 {
+            parts.push(Part.Lit(text_of(s)));
+            s = b"";
+        }
+        let code: [Token] = lex_range(src: src, from: open + 1, to: j)?;
+        parts.push(Part.Code(code));
+        i = j + 1;
+    }
+    if parts.len() == 0 {
+        return Ok(Lexed {
+            token: Token { kind: Kind.Str(text_of(s)), start: start, end: i },
+            next: i,
+        });
+    }
+    if s.len() > 0 {
+        parts.push(Part.Lit(text_of(s)));
+    }
+    return Ok(Lexed { token: Token { kind: Kind.Interp(parts), start: start, end: i }, next: i });
+}
+
+// `'*'`: the number of one ASCII character.
+fn lex_char(src: Src, start: i64) -> Result[Lexed, Diag] {
+    let c: i64 = src.at(start + 1);
+    var value: i64 = c;
+    var len: i64 = 1;
+    var bad: str = "";
+    if c == '\\' {
+        let e: i64 = src.at(start + 2);
+        len = 2;
+        if e == 'n' {
+            value = 10;
+        } else if e == 'r' {
+            value = 13;
+        } else if e == 't' {
+            value = 9;
+        } else if e == '\\' {
+            value = 92;
+        } else if e == '\'' {
+            value = 39;
+        } else {
+            bad = "unknown escape in a character literal; valid escapes are \\n \\r \\t \\\\ \\'";
+        }
+    } else if c >= 128 {
+        let ch: str = src.text[start + 1..start + 1 + char_len(c)];
+        bad = "`{ch}` is not ASCII; a character literal is one byte";
+    } else if c == -1 || c == '\'' || c == '\n' {
+        bad = "a character literal holds one character";
+    }
+    if bad.len() == 0 && src.at(start + 1 + len) != '\'' {
+        bad = "a character literal holds one character; text is written in double quotes";
+    }
+    if bad.len() > 0 {
+        return Err(diag(code: "E0002", start: start, end: start + 1, message: bad));
+    }
+    let next: i64 = start + len + 2;
+    return Ok(Lexed {
+        token: Token { kind: Kind.Int(value), start: start, end: next },
+        next: next,
+    });
+}
+
+// `` `text` ``: exactly the characters between the backticks, a CRLF as a line feed.
+fn lex_raw(src: Src, start: i64) -> Result[Lexed, Diag] {
+    let close: i64 = src.text.find_from(t: "`", at: start + 1) else {
+        return Err(diag(
+            code: "E0002",
+            start: start,
+            end: start + 1,
+            message: "unterminated raw string: no closing backtick",
+        ));
+    };
+    let value: str = src.text[start + 1..close].replace(old: "\r\n", new: "\n");
+    return Ok(Lexed {
+        token: Token { kind: Kind.Str(value), start: start, end: close + 1 },
+        next: close + 1,
+    });
+}
+
+fn digits_from(src: Src, from: i64) -> i64 {
+    var i: i64 = from;
+    while is_digit(src.at(i)) || src.at(i) == '_' {
+        i = i + 1;
+    }
+    return i;
+}
+
+// `0xFF`, `0b1010`: 64 bits written out, read as the i64 with those bits.
+fn lex_radix(src: Src, start: i64) -> Result[Lexed, Diag] {
+    let x: i64 = src.at(start + 1);
+    var radix: i64 = 2;
+    if x == 'x' || x == 'X' {
+        radix = 16;
+    }
+    var i: i64 = start + 2;
+    while true {
+        let d: i64 = hex_digit(src.at(i));
+        if (d >= 0 && d < radix) || src.at(i) == '_' {
+            i = i + 1;
+        } else {
+            break;
+        }
+    }
+    if is_alnum(src.at(i)) {
+        return Err(diag(code: "E0003", start: start, end: i, message: "this digit does not belong to the literal").note("hex literals use 0-9 and a-f, binary literals 0 and 1"));
+    }
+    var value: i64 = 0;
+    var count: i64 = 0;
+    var significant: i64 = 0;
+    for k in start + 2..i {
+        let d: i64 = hex_digit(src.b[k]);
+        if d >= 0 {
+            count = count + 1;
+            if significant > 0 || d > 0 {
+                significant = significant + 1;
+            }
+            value = value.wrapping_mul(radix).wrapping_add(d);
+        }
+    }
+    if count == 0 {
+        return Err(diag(code: "E0003", start: start, end: i, message: "the literal has no digits"));
+    }
+    if (radix == 16 && significant > 16) || (radix == 2 && significant > 64) {
+        return Err(diag(
+            code: "E0003",
+            start: start,
+            end: i,
+            message: "the literal has more than 64 bits",
+        ));
+    }
+    return Ok(Lexed { token: Token { kind: Kind.Int(value), start: start, end: i }, next: i });
+}
+
+fn lex_number(src: Src, start: i64) -> Result[Lexed, Diag] {
+    let x: i64 = src.at(start + 1);
+    if src.b[start] == '0' && (x == 'x' || x == 'X' || x == 'b' || x == 'B') {
+        return lex_radix(src: src, start: start);
+    }
+    var i: i64 = digits_from(src: src, from: start);
+    var float: bool = false;
+    // `1..5` is a range and `6.xor(3)` a method call, not floats.
+    let after: i64 = src.at(i + 1);
+    if src.at(i) == '.' && after != '.' && !is_alpha(after) && after != '_' {
+        float = true;
+        i = i + 1;
+        if !is_digit(src.at(i)) {
+            return Err(diag(code: "E0003", start: start, end: i, message: "a float needs digits after the point").fix(
+                description: "add a zero",
+                start: i,
+                end: i,
+                text: "0",
+            ));
+        }
+        i = digits_from(src: src, from: i);
+    }
+    if src.at(i) == 'e' || src.at(i) == 'E' {
+        float = true;
+        i = i + 1;
+        if src.at(i) == '+' || src.at(i) == '-' {
+            i = i + 1;
+        }
+        if !is_digit(src.at(i)) {
+            return Err(diag(code: "E0003", start: start, end: i, message: "exponent needs digits"));
+        }
+        i = digits_from(src: src, from: i);
+    }
+    if is_alpha(src.at(i)) || src.at(i) == '_' {
+        var j: i64 = i;
+        while is_word(src.at(j)) {
+            j = j + 1;
+        }
+        return Err(diag(code: "E0003", start: start, end: j, message: "number literal followed by letters").note("units on floats are written in brackets: 9.81[m/s^2]"));
+    }
+    let clean: str = src.text[start..i].replace(old: "_", new: "");
+    if float {
+        let v: f64 = clean.parse_f64() else {
+            return Err(diag(
+                code: "E0003",
+                start: start,
+                end: i,
+                message: "float literal is too large to represent",
+            ));
+        };
+        return Ok(Lexed { token: Token { kind: Kind.Float(v), start: start, end: i }, next: i });
+    }
+    let v: i64 = clean.parse_i64() else {
+        var note: str = "an i64 is from -9223372036854775807 - 1 to 9223372036854775807";
+        if clean == "9223372036854775808" {
+            note = "the least i64 is `-9223372036854775807 - 1`, or `0x8000_0000_0000_0000`";
+        }
+        return Err(diag(code: "E0003", start: start, end: i, message: "integer literal does not fit in i64").note(note));
+    };
+    return Ok(Lexed { token: Token { kind: Kind.Int(v), start: start, end: i }, next: i });
+}
+
+// Lexes the bytes from `from` up to `to`; spans stay those of the whole text. Used again for the
+// `{expr}` parts of strings.
+fn lex_range(src: Src, from: i64, to: i64) -> Result[[Token], Diag] {
+    var out: [Token] = [];
+    var i: i64 = from;
+    while i < to {
+        let c: i64 = src.b[i];
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            i = i + 1;
+            continue;
+        }
+        if c == '/' && src.at(i + 1) == '/' {
+            while i < src.b.len() && src.b[i] != '\n' {
+                i = i + 1;
+            }
+            continue;
+        }
+        let start: i64 = i;
+        var got: Lexed = Lexed { token: Token { kind: Kind.Eof, start: 0, end: 0 }, next: 0 };
+        if c == 'b' && src.at(i + 1) == '"' {
+            got = lex_bytes(src: src, start: i)?;
+        } else if is_alpha(c) || c == '_' {
+            while is_word(src.at(i)) {
+                i = i + 1;
+            }
+            let word: str = src.text[start..i];
+            var kind: Kind = Kind.Ident(word);
+            if is_keyword(word) {
+                kind = Kind.Fixed(word);
+            }
+            got = Lexed { token: Token { kind: kind, start: start, end: i }, next: i };
+        } else if is_digit(c) && out.len() > 0 && is_dot(out[out.len() - 1]) {
+            // After a `.`, digits name a tuple's part: `t.0.1` is parts 0 then 1, never 0.1.
+            while is_digit(src.at(i)) {
+                i = i + 1;
+            }
+            let part: i64 = src.text[start..i].parse_i64() else {
+                return Err(diag(
+                    code: "E0003",
+                    start: start,
+                    end: i,
+                    message: "a tuple has no part this far along",
+                ));
+            };
+            got = Lexed { token: Token { kind: Kind.Int(part), start: start, end: i }, next: i };
+        } else if is_digit(c) {
+            got = lex_number(src: src, start: i)?;
+        } else if c == '"' {
+            got = lex_string(src: src, start: i)?;
+        } else if c == '`' {
+            got = lex_raw(src: src, start: i)?;
+        } else if c == '\'' {
+            got = lex_char(src: src, start: i)?;
+        } else if i + 1 < to && src.b[i + 1] < 128 && is_pair(src.text[i..i + 2]) {
+            got = Lexed {
+                token: Token { kind: Kind.Fixed(src.text[i..i + 2]), start: i, end: i + 2 },
+                next: i + 2,
+            };
+        } else if is_single(c) {
+            got = Lexed {
+                token: Token { kind: Kind.Fixed(src.text[i..i + 1]), start: i, end: i + 1 },
+                next: i + 1,
+            };
+        } else {
+            let n: i64 = char_len(c);
+            return Err(diag(
+                code: "E0001",
+                start: i,
+                end: i + n,
+                message: "unexpected character `{src.text[i..i + n]}`",
+            ));
+        }
+        out.push(got.token);
+        i = got.next;
+    }
+    out.push(Token { kind: Kind.Eof, start: to, end: to });
+    return Ok(out);
+}
+
+// The tokens of `text`, or its first error.
+pub fn lex(text: str) -> Result[[Token], Diag] {
+    let src: Src = Src { text: text, b: text.to_bytes() };
+    if src.b.len() >= 3 && src.b[0] == 239 && src.b[1] == 187 && src.b[2] == 191 {
+        return Err(diag(code: "E0001", start: 0, end: 3, message: "the file starts with a byte-order mark").note("some editors and PowerShell 5.1's `Set-Content -Encoding UTF8` write one").fix(
+            description: "remove it",
+            start: 0,
+            end: 3,
+            text: "",
+        ));
+    }
+    return lex_range(src: src, from: 0, to: src.b.len());
+}
+
+// The tokens of `text`, or its errors: every brace error in a string at once (each is blanked
+// out with spaces and lexing starts again), then the first other error.
+pub fn lex_all(text: str) -> Result[[Token], [Diag]] {
+    var found: [Diag] = [];
+    var blanked: str = text;
+    while true {
+        var d: Diag = diag(code: "", start: 0, end: 0, message: "");
+        match lex(blanked) {
+            Ok(value) => {
+                if found.len() == 0 {
+                    return Ok(value);
+                }
+                return Err(found);
+            }
+            Err(error) => { d = error; }
+        }
+        let blank: bool = d.code == "E0004" && found.len() < 100;
+        found.push(d);
+        if !blank {
+            return Err(found);
+        }
+        var spaces: str = "";
+        for _ in d.start..d.end {
+            spaces = spaces + " ";
+        }
+        blanked = blanked[0..d.start] + spaces + blanked[d.end..blanked.len()];
+    }
+    return Err(found);
+}
+
+fn dump_tokens(tokens: [Token]) -> str {
+    var out: str = "";
+    for t in tokens {
+        out = out + "{t.start} {t.end} ";
+        match t.kind {
+            Ident(name) => { out = out + "ident {name}\n"; }
+            Int(value) => { out = out + "int {value}\n"; }
+            Float(value) => { out = out + "float {value}\n"; }
+            Str(value) => { out = out + "str x{value.to_bytes().hex()}\n"; }
+            Bytes(value) => { out = out + "bytes x{value.hex()}\n"; }
+            Interp(parts) => {
+                out = out + "interp\n";
+                for p in parts {
+                    match p {
+                        Lit(text) => { out = out + "lit x{text.to_bytes().hex()}\n"; }
+                        Code(tokens: inner) => { out = out + "code\n" + dump_tokens(inner); }
+                    }
+                }
+                out = out + "end\n";
+            }
+            Fixed(text) => { out = out + text + "\n"; }
+            Eof => { out = out + "eof\n"; }
+        }
+    }
+    return out;
+}
+
+// What `lex_all` gives for `text`, a line a token (or a line for each part of an error), as the
+// test prints the compiler's own.
+pub fn dump(text: str) -> str {
+    var errors: [Diag] = [];
+    match lex_all(text) {
+        Ok(value) => { return dump_tokens(value); }
+        Err(error) => { errors = error; }
+    }
+    var out: str = "";
+    for d in errors {
+        out = out + "error {d.code} {d.start} {d.end}\nmessage {d.message}\n";
+        for n in d.notes {
+            out = out + "note {n}\n";
+        }
+        for f in d.fixes {
+            out = out + "fix {f.kind} {f.description}\nedit {f.start} {f.end} x{f.text.to_bytes().hex()}\n";
+        }
+    }
+    return out;
+}

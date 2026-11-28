@@ -1,0 +1,29 @@
+// Prints what the Anvil lexer in lexer.anv gives for each file a list names, one path a line:
+// `file PATH`, then a line a token or a line for each part of an error. With no list, it lexes
+// standard input instead.
+import lexer.{dump};
+
+fn main() uses io, fs {
+    let paths: [str] = args();
+    if paths.len() == 0 {
+        let text: str = read_stdin().to_str() else {
+            panic("standard input is not UTF-8");
+        };
+        print_raw(dump(text));
+        return;
+    }
+    let list: str = read_file(paths[0]) else {
+        panic("cannot read the list of files");
+    };
+    for path in list.split("\n") {
+        if path.len() == 0 {
+            continue;
+        }
+        let text: str = read_file(path) else {
+            print("file {path}\nunreadable");
+            continue;
+        };
+        print("file {path}");
+        print_raw(dump(text));
+    }
+}

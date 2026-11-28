@@ -877,6 +877,21 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M100
+
+- **Compared as text, not tokens.** The Anvil lexer and the compiler's each print one line a
+  token (strings as hex, floats as `print` writes them) or each part of an error; the test
+  compares those, so either side can change its own data shapes and a difference names the file
+  and line.
+- **The compiler's rules, mirrored.** Where the compiler leans on Rust (`trim` takes Unicode
+  whitespace inside `{ }`), the Anvil lexer writes the same rule out rather than using `s.trim()`:
+  the aim is the same answers, and the difference is a finding, not something to hide.
+- **Keywords and punctuation as their text.** One `Fixed(text)` variant, not seventy: a match
+  with no catch-all arm would have to list every one wherever a token is looked at.
+- **Native for everything, the interpreter for some.** Interpreting all 4,400 texts takes minutes;
+  the native build does them in seconds, and the interpreter still lexes the lexer's own source
+  and 200 generated texts, so both backends are held to the compiler's answers.
+
 ## M99 (v0.100)
 
 - **Both factors 0 or more.** Below `h` and `w` alone does not bound `r * k`: two large negatives
