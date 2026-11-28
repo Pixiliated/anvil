@@ -1,0 +1,9 @@
+// A test that pops after comparing with the length: the length it compared with is gone by
+// the time the branch runs, and the index is checked.
+fn main() uses io {
+    var xs: [i64] = [1, 2, 3];
+    let i: i64 = 2;
+    if i < xs.len() && xs.pop() > 0 {
+        print(xs[i]);
+    }
+}

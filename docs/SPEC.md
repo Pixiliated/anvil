@@ -1308,6 +1308,18 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   the next round of its loop too, so a heap's `2 * i + 1` and `child + 1` there need no overflow
   check; nor do `r - 1` and `c + 1` of `r = at / side` and `c = at % side` for a checked `at`
   (Dijkstra over a grid 1.12x as fast, 1.19x Rust's time).
+- A test that `l + c < n` (or `n > l + c`), `n` an array's length or a local given it, with
+  nothing in the test changing anything, shows `xs[l + j]` good for each `j` up to `c` that
+  `l`'s range keeps from taking `l + j` below 0, and a check that passed shows the same of its
+  index: those are not checked again while `l` and the array's length stay as they were. `m = l +
+  b` is `b` less short of the end than `l`; `m = a * l + b`, `b` 1 or more and `l` not below 0, is
+  above `l`, and `l + j` is good when `l` is below a local `j - 1` short of the end. A counted
+  step may add its step or nothing, and each branch of an `if` keeps what it knows, the two met
+  after it. A release build only; the C notes how many checks were left out.
+- std.heap's `remove_least` takes the place the least value left down to the bottom, each time to
+  the lesser child, and lifts the last value back up from there: one comparison a level, and the
+  walk down keeps no bounds check (shortest routes through a grid 1.11x as fast, 1.13x Rust's
+  time).
 - A pure function of numbers and flags that returns a part plus a call of itself (`return
   fib(n - 1) + fib(n - 2);`, `return d + digits(n / 10);`) makes that call the next round of a
   loop, its arguments now the parameters, and keeps the sum of the parts: one call a round

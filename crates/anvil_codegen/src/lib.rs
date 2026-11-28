@@ -1215,6 +1215,62 @@ fn constant_elements(e: &Expr) -> Option<(usize, Vec<u8>)> {
 
 /// `n = n + k` with `k` a number above 0, alone in a branch (beside the marks of where it is): the
 /// local and the sum.
+/// What a statement leaves known of the local it gives a value to (see `Gen::carried`).
+#[derive(Default)]
+struct Carried {
+    /// How short of an array's end it is.
+    short: Vec<((unique::Key, LocalId), i64)>,
+    /// Pairs of locals the first of which is below the second.
+    below: Vec<(LocalId, LocalId)>,
+    /// The range it is in.
+    ranges: Vec<(LocalId, range::Range)>,
+}
+
+/// An index as a local and a constant added to it: `i`, `i + 2`, `2 + i` or `i - 1`.
+fn index_form(e: &Expr) -> Option<(LocalId, i64)> {
+    let local = |x: &Expr| unique::local_of(x).filter(|_| x.ty == Ty::I64);
+    match &e.kind {
+        ExprKind::Local(_) | ExprKind::Move(_) => Some((local(e)?, 0)),
+        ExprKind::IArith { op: IOp::Add, l, r, .. } => match (&l.kind, &r.kind) {
+            (_, ExprKind::Int(c)) => Some((local(l)?, *c)),
+            (ExprKind::Int(c), _) => Some((local(r)?, *c)),
+            _ => None,
+        },
+        ExprKind::IArith { op: IOp::Sub, l, r, .. } => match r.kind {
+            ExprKind::Int(c) if c != i64::MIN => Some((local(l)?, -c)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A value given to a local as `a * l + b` of another local `l` (`a` 1 or more): `l`, `l + b`,
+/// `l - b`, `a * l` or `a * l + b`.
+fn scaled_form(e: &Expr) -> Option<(LocalId, i64, i64)> {
+    if let Some((l, b)) = index_form(e) {
+        return Some((l, 1, b));
+    }
+    let times = |e: &Expr| -> Option<(LocalId, i64)> {
+        let ExprKind::IArith { op: IOp::Mul, l, r, .. } = &e.kind else { return None };
+        let (a, x) = match (&l.kind, &r.kind) {
+            (ExprKind::Int(a), _) => (*a, r),
+            (_, ExprKind::Int(a)) => (*a, l),
+            _ => return None,
+        };
+        let x = unique::local_of(x).filter(|_| x.ty == Ty::I64)?;
+        (a >= 1).then_some((x, a))
+    };
+    if let Some((l, a)) = times(e) {
+        return Some((l, a, 0));
+    }
+    let ExprKind::IArith { op: IOp::Add, l, r, .. } = &e.kind else { return None };
+    match (&l.kind, &r.kind) {
+        (_, ExprKind::Int(b)) => times(l).map(|(x, a)| (x, a, *b)),
+        (ExprKind::Int(b), _) => times(r).map(|(x, a)| (x, a, *b)),
+        _ => None,
+    }
+}
+
 fn counted_step(t: &[Stmt]) -> Option<(LocalId, &Expr)> {
     let mut real = t.iter().filter(|s| !matches!(s, Stmt::Line(_) | Stmt::Reached(_)));
     let (Some(Stmt::Assign(n, path, add, _)), None) = (real.next(), real.next()) else { return None };
@@ -1635,6 +1691,9 @@ struct Gen<'a, 'b> {
     /// the array, made ready before the loop, is owned once with room for every round, and if so
     /// its length and storage, kept here (see `reserve_pushes`).
     fast_pushes: HashMap<*const Expr, (Variable, Variable, Variable)>,
+    /// Whether the test being learned from changes no local: a push or pop in it, after its
+    /// comparison with a length, could leave that length behind.
+    plain_learning: bool,
     /// The function being generated, and its locals' names, for `Unproved`.
     function: String,
     local_names: Vec<String>,
@@ -1744,6 +1803,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             ranges: HashMap::new(),
             held: HashMap::new(),
             fast_pushes: HashMap::new(),
+            plain_learning: false,
             local_names: locals.iter().map(|l| l.name.clone()).collect(),
             known: unique::Known::default(),
             branching: 0,
@@ -2363,6 +2423,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             ExprKind::Not(x) => self.learn_not(x),
             ExprKind::Cmp(op, l, r) if l.ty == Ty::I64 => {
+                self.learn_short(*op, l, r);
                 let (a, b) = (self.range(l), self.range(r));
                 let (lowest, highest) = (range::ANY.0, range::ANY.1);
                 match op {
@@ -2391,6 +2452,134 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             _ => {}
         }
+    }
+
+    /// What test `c` coming out as `holds` says (see `learn` and `learn_not`).
+    fn learn_test(&mut self, c: &Expr, holds: bool) {
+        self.plain_learning = !mutates(c);
+        if holds {
+            self.learn(c);
+        } else {
+            self.learn_not(c);
+        }
+        self.plain_learning = false;
+    }
+
+    /// `l + c < n` (or `n > l + c`) just held, `n` an array's length or a local holding no more:
+    /// `l` is `c` short of that array's end.
+    fn learn_short(&mut self, op: CmpOp, l: &Expr, r: &Expr) {
+        let (low, high) = match op {
+            CmpOp::Lt => (l, r),
+            CmpOp::Gt => (r, l),
+            _ => return,
+        };
+        if !self.plain_learning {
+            return;
+        }
+        let (Some((i, c)), Some(key)) = (index_form(low), self.length_key(high)) else { return };
+        let at = self.known.short_of.entry((key, i)).or_insert(c);
+        *at = (*at).max(c);
+    }
+
+    /// Which array `e` is the length of, or a local holding that length or less is.
+    fn length_key(&self, e: &Expr) -> Option<unique::Key> {
+        match &e.kind {
+            ExprKind::Builtin(Builtin::Len, args) if matches!(args[0].ty, Ty::Array(_)) => {
+                unique::key_of(self.program, &args[0])
+            }
+            ExprKind::Local(n) | ExprKind::Move(n) => self.known.lengths.get(n).copied(),
+            _ => None,
+        }
+    }
+
+    /// The range local `l` is in here.
+    fn local_range(&self, l: LocalId) -> range::Range {
+        let anywhere = self.ranges.get(&l).copied().unwrap_or(range::ANY);
+        self.known.ranges.get(&l).map_or(anywhere, |here| range::narrow(anywhere, *here))
+    }
+
+    /// Whether `l + j` is a good index of `key` by what tests against its length showed: 0 or more
+    /// by `l`'s range, and below the length as `l` is `j` or more short of its end, or below
+    /// a local that is `j - 1` or more short of it.
+    fn short_enough(&self, key: unique::Key, (l, j): (LocalId, i64)) -> bool {
+        if self.be.c.is_none() || self.local_range(l).0 + (j as i128) < 0 {
+            return false;
+        }
+        let short = |x: LocalId| self.known.short_of.get(&(key, x)).copied();
+        short(l).is_some_and(|c| c >= j)
+            || self.known.below.iter().any(|&(a, b)| a == l && short(b).is_some_and(|c| c >= j - 1))
+    }
+
+    /// What follows from `s` for the locals it gives a value to, in a release build, worked out
+    /// before it runs: `m = l + b` is `b` less short of each end than `l` was, and above what `l`
+    /// was above; `m = a * l + b`, `b` 1 or more and `l` not below 0, is above `l`. A counted step
+    /// `if c { n = n + k; }` may add `k` or nothing. And the local is in the range of what it is
+    /// given, worked out from what is known here.
+    fn carried(&self, s: &Stmt) -> Carried {
+        let none = Carried::default();
+        if self.be.c.is_none() {
+            return none;
+        }
+        // The local given a value, the local it comes from, and `a`, `b` at most and `b` at least.
+        let given = match s {
+            Stmt::Let(m, e) => Some((*m, e)),
+            Stmt::Assign(m, path, e, _) if path.is_empty() => Some((*m, e)),
+            _ => None,
+        };
+        if let Some((m, e)) = given.filter(|(m, _)| self.local_types[*m] == Ty::I64) {
+            let r = self.range(e);
+            let mut out = self.carried_from(s, m);
+            out.ranges.push((m, r));
+            return out;
+        }
+        if let Stmt::If(_, t, e) = s {
+            if let (Some((n, add)), true) = (counted_step(t), e.is_empty()) {
+                let ExprKind::IArith { op, r, .. } = &add.kind else { return none };
+                let ExprKind::Int(k) = r.kind else { return none };
+                let k = (if *op == IOp::Add { k } else { -k }) as i128;
+                let was = self.local_range(n);
+                let mut out = self.carried_from(s, n);
+                out.ranges.push((n, (was.0 + k.min(0), was.1 + k.max(0))));
+                return out;
+            }
+        }
+        none
+    }
+
+    /// The facts of `carried` about how short of an end `m` is and what it is above.
+    fn carried_from(&self, s: &Stmt, m: LocalId) -> Carried {
+        let none = Carried::default();
+        let (l, a, most, least) = match s {
+            Stmt::Let(_, e) | Stmt::Assign(_, _, e, _) => {
+                let Some((l, a, b)) = scaled_form(e) else { return none };
+                (l, a, b, b)
+            }
+            Stmt::If(_, t, _) => {
+                let Some((_, add)) = counted_step(t) else { return none };
+                let ExprKind::IArith { op, r, .. } = &add.kind else { return none };
+                let ExprKind::Int(k) = r.kind else { return none };
+                let k = if *op == IOp::Add { k } else { -k };
+                (m, 1, k.max(0), k.min(0))
+            }
+            _ => return none,
+        };
+        let (mut short, mut below) = (Vec::new(), Vec::new());
+        if a == 1 {
+            for (&(key, x), &c) in &self.known.short_of {
+                if x == l {
+                    if let Some(c) = c.checked_sub(most) {
+                        short.push(((key, m), c));
+                    }
+                }
+            }
+            if least >= 0 {
+                below.extend(self.known.below.iter().filter(|&&(x, y)| y == l && x != m).map(|&(x, _)| (x, m)));
+            }
+        }
+        if l != m && least >= 1 && self.local_range(l).0 >= 0 {
+            below.push((l, m));
+        }
+        Carried { short, below, ranges: Vec::new() }
     }
 
     /// Gives each array the function can keep the length and storage of its places, filled for
@@ -2580,7 +2769,7 @@ impl<'a, 'b> Gen<'a, 'b> {
     fn elem_addr(
         &mut self,
         arr: Value,
-        (index, named): (Value, Option<LocalId>),
+        (index, named): (Value, Option<(LocalId, i64)>),
         elem: &Ty,
         site: &str,
         key: Option<unique::Key>,
@@ -2597,18 +2786,28 @@ impl<'a, 'b> Gen<'a, 'b> {
     }
 
     /// Panics at `site` unless `index` is in bounds of `arr`, which needs no code if already proved.
+    /// `formed` is the index as a local and a number added to it, if it is one.
     fn bounds_check(
         &mut self,
         arr: Value,
         index: Value,
         site: &str,
         key: Option<unique::Key>,
-        named: Option<LocalId>,
+        formed: Option<(LocalId, i64)>,
         holder: Option<unique::Key>,
     ) {
+        let named = formed.filter(|f| f.1 == 0).map(|f| f.0);
         let fact = key.zip(named);
         if fact.is_some_and(|f| self.known.in_bounds.contains(&f)) {
             return;
+        }
+        if let (Some(k), Some(f)) = (key, formed) {
+            if self.short_enough(k, f) {
+                if let Some(c) = self.be.c.as_mut() {
+                    c.short_checks += 1;
+                }
+                return;
+            }
         }
         let len = self.len_of(arr, holder);
         // Unsigned comparison also catches negative indices.
@@ -2626,6 +2825,10 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.seal_block(cont);
         if let (Some(f), 0) = (fact, self.branching) {
             self.known.in_bounds.insert(f);
+        }
+        if let (Some(k), Some((l, j)), 0, true) = (key, formed, self.branching, self.be.c.is_some()) {
+            let at = self.known.short_of.entry((k, l)).or_insert(j);
+            *at = (*at).max(j);
         }
         if let (Some(i), 0, true) = (named, self.branching, self.be.c.is_some()) {
             let was = self.known.ranges.get(&i).copied().unwrap_or(range::ANY);
@@ -2675,12 +2878,33 @@ impl<'a, 'b> Gen<'a, 'b> {
         // is different: a later round reads what an earlier one left.
         let ranges =
             (!matches!(s, Stmt::While(..) | Stmt::For(..) | Stmt::ForEach { .. })).then(|| self.known.ranges.clone());
+        let carried = self.carried(s);
         self.known.forget(&changes);
         if let Some(ranges) = ranges {
             self.known.ranges = ranges;
         }
         self.emit(s);
+        // Each branch of an `if` kept what it knows of how short of an end its locals are as it
+        // gave them values, and the two met after it: that holds of the locals it changed too. Not
+        // of a counted step: it may be a select whose branch was never walked, and `carried` has it.
+        let walked = match s {
+            Stmt::If(_, t, e) => !(e.is_empty() && counted_step(t).is_some()),
+            _ => false,
+        };
+        let kept = walked.then(|| (self.known.short_of.clone(), self.known.below.clone()));
         self.known.forget(&changes);
+        if let Some((short_of, below)) = kept {
+            (self.known.short_of, self.known.below) = (short_of, below);
+        }
+        for (k, c) in carried.short {
+            let at = self.known.short_of.entry(k).or_insert(c);
+            *at = (*at).max(c);
+        }
+        self.known.below.extend(carried.below);
+        for (m, r) in carried.ranges {
+            let was = self.known.ranges.get(&m).copied().unwrap_or(range::ANY);
+            self.known.ranges.insert(m, range::narrow(was, r));
+        }
         if let Stmt::Let(l, e) = s {
             if unique::is_fresh(e, &self.be.fresh) {
                 self.known.unique.insert((*l, 0));
@@ -2905,7 +3129,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let known = self.known.clone();
                 self.b.switch_to_block(then_b);
                 self.b.seal_block(then_b);
-                self.learn(c);
+                self.learn_test(c, true);
                 // A test whose arrays were given one owner before the loop: here it holds.
                 let owned: Vec<unique::Key> = self
                     .owned_when
@@ -2919,7 +3143,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let after_then = std::mem::replace(&mut self.known, known);
                 self.b.switch_to_block(else_b);
                 self.b.seal_block(else_b);
-                self.learn_not(c);
+                self.learn_test(c, false);
                 self.block(e);
                 self.b.ins().jump(merge, &[]);
                 self.b.switch_to_block(merge);
@@ -3400,7 +3624,7 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.branch_on(c, body_b, exit);
         self.b.switch_to_block(body_b);
         self.b.seal_block(body_b);
-        self.learn(c);
+        self.learn_test(c, true);
         self.loops.push((header, exit));
         self.loop_ifs.push(self.in_if);
         self.block(body);
@@ -4053,7 +4277,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                     };
                     let elem = (**elem).clone();
                     let key = if let Loc::Vars(l, start, _) = &loc { Some((*l, *start)) } else { None };
-                    let named = unique::local_of(index_expr);
+                    let named = index_form(index_expr);
                     let addr = match key {
                         Some(k) if self.is_cleared(index_expr) => self.cleared_addr(k, index, &elem),
                         _ => self.elem_addr(arr, (index, named), &elem, site, key, key),
@@ -4247,7 +4471,7 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
         let arr = self.borrow(base).0[0];
         let i = self.expr(index)[0];
-        let named = unique::local_of(index);
+        let named = index_form(index);
         let addr = self.elem_addr(arr, (i, named), ty, site, key, key);
         self.load(addr, &lay)
     }
@@ -4415,7 +4639,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let (b, owned) = if plain { self.borrow(base) } else { (self.expr(base), true) };
                 let cleared = plain && self.is_cleared(index);
                 let i = if cleared { self.unchecked(index) } else { self.expr(index)[0] };
-                let named = unique::local_of(index);
+                let named = index_form(index);
                 if !cleared {
                     self.bounds_check(b[0], i, site, key, named, key);
                 }
@@ -4463,12 +4687,18 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let i = if cleared.is_some() { self.unchecked(index) } else { self.expr(index)[0] };
                 let addr = match cleared {
                     Some(k) => self.cleared_addr(k, i, &e.ty),
+                    // What is known of the array holds unless the index changes it; its last read
+                    // takes the reference but leaves the array as it was.
                     None => self.elem_addr(
                         arr[0],
-                        (i, unique::local_of(index)),
+                        (i, index_form(index)),
                         &e.ty,
                         site,
-                        None,
+                        match base.kind {
+                            ExprKind::Move(l) => Some((l, 0)),
+                            _ => unique::key_of(self.program, base),
+                        }
+                        .filter(|_| !mutates(index)),
                         unique::key_of(self.program, base),
                     ),
                 };

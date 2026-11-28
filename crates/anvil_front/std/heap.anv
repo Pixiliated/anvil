@@ -54,12 +54,12 @@ pub fn Heap[T: ordered].remove_least(self) -> Heap[T] {
     if n == 0 {
         return Heap { items: items };
     }
-    items[0] = items[n - 1];
+    let x: T = items[n - 1];
     items.pop();
     if n == 1 {
         return Heap { items: items };
     }
-    return Heap { items: sink(items: items, at: 0) };
+    return Heap { items: settle(items: items, x: x) };
 }
 
 // How many values it holds.
@@ -78,6 +78,45 @@ pub fn Heap[T: ordered].sorted(self) -> [T] {
         h = h.remove_least();
     }
     return out;
+}
+
+// items with its first place given to x, which was its last value: the place the least value
+// left goes down to the bottom, each time to the lesser child (one comparison a level, where
+// sinking x makes two and a branch on where to stop), and x rises from there to where it
+// belongs; a value from the bottom seldom rises far.
+fn settle[T: ordered](items: [T], x: T) -> [T] {
+    var xs: [T] = items;
+    let n: i64 = xs.len();
+    var i: i64 = 0;
+    while true {
+        let child: i64 = 2 * i + 1;
+        if child + 1 >= n {
+            break;
+        }
+        var least: i64 = child;
+        allow mutants "equal values are the same value: which child goes up cannot be seen"
+        if xs[child + 1] < xs[child] {
+            least = least + 1;
+        }
+        xs[i] = xs[least];
+        i = least;
+    }
+    let last: i64 = 2 * i + 1;
+    if last < n {
+        xs[i] = xs[last];
+        i = last;
+    }
+    while i > 0 {
+        let up: i64 = (i - 1) / 2;
+        allow mutants "equal values are the same value: which one is higher up cannot be seen"
+        if !(x < xs[up]) {
+            break;
+        }
+        xs[i] = xs[up];
+        i = up;
+    }
+    xs[i] = x;
+    return xs;
 }
 
 // items with the value at `at` moved down below any lesser value under it: a heap again when only

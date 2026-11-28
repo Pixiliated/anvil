@@ -44,6 +44,11 @@ pub(crate) struct Known {
     pub counters: HashSet<LocalId>,
     /// What locals are known to be here, beyond what any assignment to them gives (see `range`).
     pub ranges: HashMap<LocalId, crate::range::Range>,
+    /// How far short of an array's end locals are: `(a, l) -> c` says `l + c` is below the length
+    /// of `a`, so `l + j` is a good index of it for any `j` up to `c` that leaves it 0 or more.
+    pub short_of: HashMap<(Key, LocalId), i64>,
+    /// Pairs of locals the first of which is below the second.
+    pub below: HashSet<(LocalId, LocalId)>,
 }
 
 impl Known {
@@ -55,6 +60,8 @@ impl Known {
         self.lengths.retain(|n, (a, _)| !gone(n) && !cut(a));
         self.counters.retain(|i| !gone(i));
         self.ranges.retain(|i, _| !gone(i));
+        self.short_of.retain(|((a, _), i), _| !cut(a) && !gone(i));
+        self.below.retain(|(a, b)| !gone(a) && !gone(b));
     }
 
     /// Keeps what also holds in `other`: where two paths join.
@@ -67,6 +74,11 @@ impl Known {
         for (i, r) in self.ranges.iter_mut() {
             *r = crate::range::either(*r, other.ranges[i]);
         }
+        self.short_of.retain(|k, _| other.short_of.contains_key(k));
+        for (k, c) in self.short_of.iter_mut() {
+            *c = (*c).min(other.short_of[k]);
+        }
+        self.below.retain(|k| other.below.contains(k));
     }
 }
 

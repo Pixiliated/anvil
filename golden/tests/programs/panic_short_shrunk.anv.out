@@ -1,0 +1,5 @@
+exit: 101
+panic: index 2 out of bounds for length 1 at tests/programs/panic_short_shrunk.anv:9:19
+---
+5
+5

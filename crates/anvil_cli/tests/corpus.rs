@@ -6063,6 +6063,15 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/panic_stepped_continue.anv",
         "tests/programs/panic_stepped_twice.anv",
         "tests/programs/sorted_in_fours.anv",
+        "tests/programs/short_of_length.anv",
+        "tests/programs/panic_short_past_end.anv",
+        "tests/programs/panic_short_shrunk.anv",
+        "tests/programs/panic_short_below_zero.anv",
+        "tests/programs/panic_short_popped_in_test.anv",
+        "tests/programs/panic_short_copied.anv",
+        "tests/programs/panic_short_met.anv",
+        "tests/programs/panic_short_checked_once.anv",
+        "tests/programs/panic_short_stepped.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(
@@ -6282,6 +6291,50 @@ fn main() uses io {
         "10
 "
     );
+}
+
+/// A release build leaves out the bounds checks a test against the length already made: a heap's
+/// walk down to the lesser child keeps none in its loop, and std.heap's `settle` keeps only those
+/// of the climb back up and the stores after the walk.
+#[test]
+fn tests_against_the_length_leave_out_bounds_checks() {
+    // The C function whose definition line names `name`, up to its closing brace.
+    fn defined<'a>(c: &'a str, name: &str) -> &'a str {
+        let line = c.lines().find(|l| l.contains(name) && l.ends_with(") {")).unwrap();
+        let from = c.find(line).unwrap();
+        &c[from..from + c[from..].find("\n}\n").unwrap()]
+    }
+    let v = json_of(&anvil(&[
+        "build",
+        "tests/programs/short_of_length.anv",
+        "--release",
+        "--asm",
+        "--json",
+        "-o",
+        "target/short_of_length_test.exe",
+    ]));
+    let c = v["asm"].as_str().unwrap();
+    assert!(
+        c.contains("/* bounds checks a test against the length left out: 12 */"),
+        "{}",
+        &c[c.find("/* cleared loops:").unwrap()..][..900]
+    );
+    // Only the store under `if last < n` and the last store are checked, once a call.
+    let walk = defined(c, "_walk(");
+    assert_eq!(walk.matches("anvil_panic_index(").count(), 2, "{walk}");
+    let p = hello_project("settled_heap");
+    p.write(
+        "src/h.anv",
+        "import std.heap.{Heap, heap_of};\n\nfn main() uses io {\n    var h: Heap[i64] = heap_of([5, 3, 8, 1, 9, 2]);\n    h = h.remove_least();\n    for x in h.sorted() {\n        print(x);\n    }\n}\n",
+    );
+    let exe = p.0.join(format!("h{}", std::env::consts::EXE_SUFFIX));
+    let v = json_of(&p.anvil(&["build", "src/h.anv", "--release", "--asm", "--json", "-o", exe.to_str().unwrap()]));
+    let c = v["asm"].as_str().unwrap();
+    // The climb's read and store, and the two stores after the walk down.
+    let settle = defined(c, "_settle_");
+    assert_eq!(settle.matches("anvil_panic_index(").count(), 4, "{settle}");
+    let built = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&built.stdout), "2\n3\n5\n8\n9\n");
 }
 
 /// Tuples of numbers are ordered, and `&&` and `||` whose right side only compares numbers at hand

@@ -1,0 +1,4 @@
+exit: 101
+panic: index 3 out of bounds for length 3 at tests/programs/panic_short_checked_once.anv:5:16
+---
+5

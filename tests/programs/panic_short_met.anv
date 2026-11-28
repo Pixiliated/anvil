@@ -1,0 +1,24 @@
+// Two branches, one leaving `at` one short of the end and one leaving it at the end's last place:
+// after them `at` is only as short as the less, so `xs[at + 1]` is checked, and panics.
+fn met(xs: [i64]) -> i64 uses io {
+    let n: i64 = xs.len();
+    var r: i64 = 0;
+    var total: i64 = 0;
+    while r < n {
+        total = total + xs[r];
+        var at: i64 = 0;
+        if r + 2 < n {
+            at = r + 1;
+        } else {
+            at = r;
+        }
+        total = total + xs[at + 1];
+        print(total);
+        r = r + 1;
+    }
+    return total;
+}
+
+fn main() uses io {
+    print(met([1, 2, 3, 4]));
+}

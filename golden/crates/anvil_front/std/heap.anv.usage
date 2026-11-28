@@ -1,10 +1,10 @@
 inputs: 2
-test "the least comes out first": 330 steps, 280 bytes, 56 copied
-test "tuples order by their first part, then the next": 126 steps, 96 bytes, 0 copied
-test "a heap gives its values in order": 45887 steps, 16368 bytes, 2728 copied
+test "the least comes out first": 410 steps, 280 bytes, 56 copied
+test "tuples order by their first part, then the next": 149 steps, 96 bytes, 0 copied
+test "a heap gives its values in order": 52152 steps, 16368 bytes, 2728 copied
 test "example 1 of heap_of": 26 steps, 24 bytes, 0 copied
 test "example 1 of Heap.least": 26 steps, 24 bytes, 0 copied
 test "example 1 of Heap.add": 20 steps, 16 bytes, 0 copied
-test "example 1 of Heap.remove_least": 45 steps, 24 bytes, 0 copied
+test "example 1 of Heap.remove_least": 53 steps, 24 bytes, 0 copied
 test "example 1 of Heap.len": 24 steps, 24 bytes, 0 copied
-test "example 1 of Heap.sorted": 77 steps, 72 bytes, 0 copied
+test "example 1 of Heap.sorted": 91 steps, 72 bytes, 0 copied

@@ -1,0 +1,12 @@
+// A loop that pops: its test against the length before the loop says nothing of the array's
+// length in a round, and the index is checked.
+fn main() uses io {
+    var xs: [i64] = [1, 2, 3, 4];
+    let n: i64 = xs.len();
+    var i: i64 = 0;
+    while i < n {
+        let v: i64 = xs.pop();
+        print(v + xs[i]);
+        i = i + 1;
+    }
+}

@@ -1,0 +1,118 @@
+// Bounds checks a release build leaves out once a test against the length shows an index good:
+// `i + 2 < n`, `n` the length, makes `xs[i]` to `xs[i + 2]` good; a local given `2 * i + 1` is
+// above `i`; a copy, a counted step and both branches of an `if` keep how short of the end a
+// local is. What is printed is the same with the checks or without them.
+
+fn triples(xs: [i64]) -> i64 {
+    let n: i64 = xs.len();
+    var i: i64 = 0;
+    var total: i64 = 0;
+    while i + 2 < n {
+        total = total + xs[i] * 100 + xs[i + 1] * 10 + xs[i + 2];
+        i = i + 3;
+    }
+    return total;
+}
+
+// A heap's walk down to the lesser child, as std.heap's `settle` walks.
+fn walk(items: [i64]) -> [i64] {
+    var xs: [i64] = items;
+    let n: i64 = xs.len();
+    var i: i64 = 0;
+    while true {
+        let child: i64 = 2 * i + 1;
+        if child + 1 >= n {
+            break;
+        }
+        var least: i64 = child;
+        if xs[child + 1] < xs[child] {
+            least = least + 1;
+        }
+        xs[i] = xs[least];
+        i = least;
+    }
+    let last: i64 = 2 * i + 1;
+    if last < n {
+        xs[i] = xs[last];
+        i = last;
+    }
+    xs[i] = -1;
+    return xs;
+}
+
+// `xs.len()` itself, the length on the right of `>`, and a local copied from one known short.
+fn steps(xs: [i64]) -> i64 {
+    var i: i64 = 0;
+    var seen: i64 = 0;
+    while xs.len() > i + 1 {
+        let j: i64 = i + 1;
+        seen = seen * 3 + xs[j] - xs[i];
+        i = j;
+    }
+    return seen;
+}
+
+// Two branches that each leave `at` short of the end, and one that leaves the round.
+fn branches(xs: [i64]) -> i64 {
+    let n: i64 = xs.len();
+    var total: i64 = 0;
+    for r in 0..6 {
+        var at: i64 = 0;
+        if r + 1 < n {
+            at = r + 1;
+        } else if r < n {
+            at = r;
+        } else {
+            continue;
+        }
+        total = total * 7 + xs[at];
+    }
+    return total;
+}
+
+// `j` is above `i` and at most the length, so `xs[i]` is good.
+fn before(xs: [i64], k: i64) -> i64 {
+    let n: i64 = xs.len();
+    var total: i64 = 0;
+    for i in 0..k {
+        let j: i64 = i + 1;
+        if j - 1 < n {
+            total = total * 3 + xs[i];
+        }
+    }
+    return total;
+}
+
+// One branch knows nothing of `at`: its check stays, and an empty array still panics there.
+fn one_side(xs: [i64], k: i64) -> i64 {
+    let n: i64 = xs.len();
+    var at: i64 = 0;
+    if k + 1 < n {
+        at = k + 1;
+    }
+    return xs[at];
+}
+
+fn shown(xs: [i64]) -> str {
+    var out: str = "";
+    for x in xs {
+        out = out + " {x}";
+    }
+    return out;
+}
+
+fn main() uses io {
+    print(triples([1, 2, 3, 4, 5, 6, 7, 8]));
+    print(triples([]));
+    print(shown(walk([1, 3, 2, 7, 4, 5, 6, 9, 8])));
+    print(shown(walk([1, 2])));
+    print(shown(walk([1])));
+    print(shown(walk([5, 4, 3, 2, 1, 0])));
+    print(steps([3, 1, 4, 1, 5, 9, 2, 6]));
+    print(steps([7]));
+    print(branches([2, 7, 1, 8]));
+    print(branches([4]));
+    print(before(xs: [2, 0, 1], k: 5));
+    print(one_side(xs: [10, 20, 30], k: 1));
+    print(one_side(xs: [10, 20, 30], k: 5));
+}

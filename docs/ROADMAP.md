@@ -431,16 +431,22 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M98: Tests against the length (v0.99)
+- [x] A test that `l + c < n` leaves out the checks of `xs[l + j]`, `j` up to `c`, carried
+  through copies, `a * l + b`, counted steps and both branches of an `if`
+- [x] std.heap's `remove_least` walks to the bottom by the lesser child and lifts the last value
+  back; routes 1.11x as fast, 1.13x Rust's time
+- [ ] Left for next: approve the sixteen on a quiet machine; the maps 1.15x Rust's (a lookup
+  reads its table and then its element, two misses where Rust's control bytes stay in cache); a
+  pipeline's checked `v * 3 + round` not vectorized (1.15x); comma-separated numbers 1.2x C++'s
+  time; Fibonacci 1.1x Rust's; routes' main a third of its time
+
 ## M97: Eight at once, multiples without division (v0.98)
 - [x] Float loops run eight rounds at once while eight are left; matmul 1.3x as fast, 0.86x
   Rust's time
 - [x] `x % d == 0` and `!= 0` with a constant `d` take no division; pipeline 1.06x as fast
 - [x] A push that is its loop's only use of its array keeps the length as it goes
-- [ ] Left for next: approve the sixteen on a quiet machine; routes 1.25x Rust's time (a heap's
-  sift-down waits on each level's loads and keeps four bounds checks a level); the maps 1.15x
-  Rust's (a lookup reads its table and then its element, two misses where Rust's control bytes
-  stay in cache); a pipeline's checked `v * 3 + round` not vectorized (1.15x); comma-separated
-  numbers 1.2x C++'s time; Fibonacci 1.1x Rust's
+- [x] Left for next: moved to M98
 
 ## M96: Locals that step (v0.97)
 - [x] An index made of a local stepped by one at most once a round is cleared by a test before

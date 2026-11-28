@@ -877,6 +877,22 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M98 (v0.99)
+
+- **Facts from tests, only plain ones.** `i < xs.len() && xs.pop() > 0` compares with a length
+  the branch no longer has, so only a test that changes nothing is learned from; an index below
+  0 by its local's range is still checked, whatever the test said of the end.
+- **A counted step is carried, not walked.** `if c { i = i + 1; }` may become a select whose
+  branch is never emitted, so what the branches knew is not kept for it: the step's own fact
+  (one less short) is. Keeping the branches' facts let a read one past the end through.
+- **Rust's `pop` heap, now.** v0.98 dropped it as no faster, but with its walk down free of
+  checks it is 1.07x as fast as the old sift-down in routes, the same as hand-written C. The
+  interpreter counts more steps for it (two loops for one): routes 14%, heap programs 5-24%,
+  approved, as the compiled run is what is timed. `sink` stays for `heap_of`.
+- **Reads by value know the array too.** An element read as a value (`return xs[i + 1]`) passed
+  no array to its check, so neither a test nor an earlier check could leave it out; it does now,
+  unless its index changes something.
+
 ## M97 (v0.98)
 
 - **Eight rounds at once, loads before stores.** Two rounds at once left matmul 1.13x Rust's time;

@@ -3,6 +3,17 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.99.0
+- A release build leaves out the bounds check of `xs[l + j]` once a test that changes nothing has
+  shown `l + c < n` (`n` the length, or a local given it) with `j` at most `c` and `l + j` not
+  below 0, or a check of the same index passed; what is known follows `m = l + b`, `m = a * l + b`
+  (above `l`), counted steps and both branches of an `if`. An element read as a value counts what
+  is known of its array, as one borrowed did.
+- std.heap's `remove_least` walks the emptied place down to the bottom by the lesser child and
+  lifts the last value back up from there, one comparison a level. Shortest routes through a
+  grid 1.11x as fast, 1.13x Rust's time.
+- The C a release build writes notes how many bounds checks a test against the length left out.
+
 ## 0.98.0
 - A float loop that runs two rounds at once runs eight while eight are left, as four pairs, each
   statement's four worked out before any is stored. A matrix multiplication 1.3x as fast, 0.86x
