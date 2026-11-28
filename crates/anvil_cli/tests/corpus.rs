@@ -6072,6 +6072,18 @@ fn release_builds_match_the_goldens_of_what_only_they_do() {
         "tests/programs/panic_short_met.anv",
         "tests/programs/panic_short_checked_once.anv",
         "tests/programs/panic_short_stepped.anv",
+        "tests/programs/grid_products.anv",
+        "tests/programs/panic_product_unworked.anv",
+        "tests/programs/panic_product_whole.anv",
+        "tests/programs/panic_product_far.anv",
+        "tests/programs/panic_product_negative.anv",
+        "tests/programs/panic_product_at_most.anv",
+        "tests/programs/panic_product_skipped.anv",
+        "tests/programs/panic_product_one_branch.anv",
+        "tests/programs/panic_product_changed.anv",
+        "tests/programs/panic_product_looped.anv",
+        "tests/programs/panic_product_one_side.anv",
+        "tests/programs/panic_product_both_negative.anv",
     ] {
         let out = anvil(&["golden", "check", program, "--release"]);
         assert!(
@@ -6335,6 +6347,45 @@ fn tests_against_the_length_leave_out_bounds_checks() {
     assert_eq!(settle.matches("anvil_panic_index(").count(), 4, "{settle}");
     let built = Command::new(&exe).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&built.stdout), "2\n3\n5\n8\n9\n");
+}
+
+/// A grid's place `r * w + c` needs no overflow check once `r` and `c` are known to be inside a
+/// grid whose `h * w` was worked out before: by `for` loops over the sides or by tests of a
+/// neighbour. What is not known so stays checked (the panic_product_* goldens).
+#[test]
+fn places_inside_a_product_worked_out_are_not_checked() {
+    // The C function whose definition line names `name`, up to its closing brace.
+    fn defined<'a>(c: &'a str, name: &str) -> &'a str {
+        let line = c.lines().find(|l| l.contains(name) && l.ends_with(") {")).unwrap();
+        let from = c.find(line).unwrap();
+        &c[from..from + c[from..].find("\n}\n").unwrap()]
+    }
+    let v = json_of(&anvil(&[
+        "build",
+        "tests/programs/grid_products.anv",
+        "--release",
+        "--asm",
+        "--json",
+        "-o",
+        "target/grid_products_test.exe",
+    ]));
+    let c = v["asm"].as_str().unwrap();
+    assert!(
+        c.contains("/* operators below a product worked out before: 9 */"),
+        "{}",
+        &c[c.find("/* cleared loops:").unwrap()..][..900]
+    );
+    // The whole versions: only `h * w` itself is checked in `last`, and in `walk` the place in the
+    // loops is not (its sums are).
+    let last = defined(c, "_last_whole(");
+    assert_eq!(last.matches("anv_smul(").count(), 1, "{last}");
+    assert_eq!(last.matches("anv_sadd(").count(), 0, "{last}");
+    // `h * w` and `total * 1000`, and the sum and `+ cells`: not `r * w + c`.
+    let walk = defined(c, "_walk_whole(");
+    assert_eq!((walk.matches("anv_smul(").count(), walk.matches("anv_sadd(").count()), (2, 2), "{walk}");
+    // `side * side`, `total * 100` and `total * 10`, and their sums: not the neighbour's place.
+    let around = defined(c, "_around_whole(");
+    assert_eq!((around.matches("anv_smul(").count(), around.matches("anv_sadd(").count()), (3, 2), "{around}");
 }
 
 /// Tuples of numbers are ordered, and `&&` and `||` whose right side only compares numbers at hand

@@ -877,6 +877,19 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M99 (v0.100)
+
+- **Both factors 0 or more.** Below `h` and `w` alone does not bound `r * k`: two large negatives
+  multiply to more than `h * w`, so each factor and the added `c` must be 0 or more, by range or
+  by something 0 or more below them.
+- **A product is learned only where it surely ran.** One worked out right of `&&`, or in one arm
+  of an `if`, says nothing after it: products are recorded only outside branching, and met
+  across an `if`'s arms like every other fact.
+- **A range loop's end is often a move.** `for r in 0..h` with `h` read no more ends in a moved
+  `h`, so the counter is below the local the move reads, not the expression.
+- **The maps stay at 3/4.** Filling the table to 7/8 made the map bench 1.38x Rust's time from
+  1.13x: the longer probes cost more than the smaller table saves.
+
 ## M98 (v0.99)
 
 - **Facts from tests, only plain ones.** `i < xs.len() && xs.pop() > 0` compares with a length

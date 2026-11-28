@@ -3,6 +3,15 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.100.0
+- A release build leaves out the overflow check of `r * k` and `r * k + c` once `h * w` has been
+  worked out unconditionally, all 0 or more, `r` at most `h` and `k` at most `w`, and for the sum
+  `r` below `h` and `c` below `w` (or `k` below `w` and `c` below `h`): grid places such as `r *
+  side + c` inside a grid of `side * side` cells. `<` and `>` between locals, and a range loop's
+  counter against its end, give the belows. Shortest routes through a grid 1.11x as fast, 1.08x
+  Rust's time.
+- The C a release build writes notes how many operators were left unchecked below a product.
+
 ## 0.99.0
 - A release build leaves out the bounds check of `xs[l + j]` once a test that changes nothing has
   shown `l + c < n` (`n` the length, or a local given it) with `j` at most `c` and `l + j` not

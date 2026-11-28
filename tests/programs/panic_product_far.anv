@@ -1,0 +1,13 @@
+// `c` was tested 0 or more but below nothing: `r * w + c` is checked, and overflows.
+fn far(h: i64, w: i64, r: i64, c: i64) -> i64 {
+    let cells: i64 = h * w;
+    if r >= 0 && r < h && w >= 0 && c >= 0 {
+        return r * w + c;
+    }
+    return cells;
+}
+
+fn main() uses io {
+    print(far(h: 2, w: 4611686018427387903, r: 1, c: 4611686018427387904));
+    print(far(h: 2, w: 4611686018427387903, r: 1, c: 4611686018427387905));
+}

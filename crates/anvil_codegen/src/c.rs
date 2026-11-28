@@ -39,6 +39,8 @@ pub(crate) struct CProgram {
     pub multiples: usize,
     /// Bounds checks left out as a test against the length showed the index good (see `short_of`).
     pub short_checks: usize,
+    /// Products and sums left unchecked as below a product already worked out (see `within_product`).
+    pub within_products: usize,
     /// Functions that sum calls of themselves into a loop, by name (see `Summing` in lib.rs).
     pub summed: Vec<String>,
     /// Where each cleared loop indexes its arrays (`file:line:col`), one entry per loop.
@@ -235,6 +237,7 @@ pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<Str
     writeln!(out, "/* pushes keeping the length: {} */", program.kept_lengths).unwrap();
     writeln!(out, "/* multiples tested with no division: {} */", program.multiples).unwrap();
     writeln!(out, "/* bounds checks a test against the length left out: {} */", program.short_checks).unwrap();
+    writeln!(out, "/* operators below a product worked out before: {} */", program.within_products).unwrap();
     writeln!(out, "/* functions summing calls of themselves in a loop: {} */", program.summed.len()).unwrap();
     for name in &program.summed {
         writeln!(out, "/*   `{name}` */").unwrap();

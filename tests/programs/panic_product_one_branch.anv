@@ -1,0 +1,19 @@
+// `h * w` worked out in the else branch only: after the `if` it is not known to fit, so a place is
+// checked, and overflows when the other branch ran.
+fn branch(on: bool, h: i64, w: i64, r: i64, c: i64) -> i64 {
+    var cells: i64 = 0;
+    if on {
+        cells = h;
+    } else {
+        cells = h * w;
+    }
+    if r >= 0 && r < h && c >= 0 && c < w {
+        return r * w + c;
+    }
+    return cells;
+}
+
+fn main() uses io {
+    print(branch(on: false, h: 3, w: 4, r: 2, c: 3));
+    print(branch(on: true, h: 4000000000, w: 4000000000, r: 3999999999, c: 0));
+}

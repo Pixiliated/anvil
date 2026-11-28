@@ -1,0 +1,14 @@
+// `r` below `h` and `k` below `w`, but both far below 0: their product is large and fits, and
+// `r * k + c` with `c` below `h` is not below `h * w`, so it is checked, and overflows.
+fn corner(h: i64, w: i64, r: i64, k: i64, c: i64) -> i64 {
+    let cells: i64 = h * w;
+    if r < h && k < w && c >= 0 && c < h {
+        return r * k + c;
+    }
+    return cells;
+}
+
+fn main() uses io {
+    print(corner(h: 6000000000, w: 1, r: -3037000499, k: -3037000499, c: 5928526806));
+    print(corner(h: 6000000000, w: 1, r: -3037000499, k: -3037000499, c: 5928526807));
+}

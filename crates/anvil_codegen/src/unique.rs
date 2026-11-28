@@ -49,6 +49,8 @@ pub(crate) struct Known {
     pub short_of: HashMap<(Key, LocalId), i64>,
     /// Pairs of locals the first of which is below the second.
     pub below: HashSet<(LocalId, LocalId)>,
+    /// Pairs of locals whose product was worked out without overflowing, the lesser id first.
+    pub products: HashSet<(LocalId, LocalId)>,
 }
 
 impl Known {
@@ -62,6 +64,7 @@ impl Known {
         self.ranges.retain(|i, _| !gone(i));
         self.short_of.retain(|((a, _), i), _| !cut(a) && !gone(i));
         self.below.retain(|(a, b)| !gone(a) && !gone(b));
+        self.products.retain(|(a, b)| !gone(a) && !gone(b));
     }
 
     /// Keeps what also holds in `other`: where two paths join.
@@ -79,6 +82,7 @@ impl Known {
             *c = (*c).min(other.short_of[k]);
         }
         self.below.retain(|k| other.below.contains(k));
+        self.products.retain(|k| other.products.contains(k));
     }
 }
 

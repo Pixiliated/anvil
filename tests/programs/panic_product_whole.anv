@@ -1,0 +1,14 @@
+// `h * w + c` is not below `h * w` as `h` is not below itself: checked, and it overflows by one
+// when the product is the largest number.
+fn past(h: i64, w: i64, c: i64) -> i64 {
+    let cells: i64 = h * w;
+    if h >= 0 && c >= 0 && c < w {
+        return h * w + c;
+    }
+    return cells;
+}
+
+fn main() uses io {
+    print(past(h: 7, w: 1317624576693539401, c: 0));
+    print(past(h: 7, w: 1317624576693539401, c: 1));
+}

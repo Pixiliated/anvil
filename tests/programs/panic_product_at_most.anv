@@ -1,0 +1,14 @@
+// `r <= h` leaves `r` at most `h`, not below it: `r * w + c` may pass `h * w`, so it is checked,
+// and overflows at the last row past the grid.
+fn edge(h: i64, w: i64, r: i64, c: i64) -> i64 {
+    let cells: i64 = h * w;
+    if r >= 0 && r <= h && c >= 0 && c < w {
+        return r * w + c;
+    }
+    return cells;
+}
+
+fn main() uses io {
+    print(edge(h: 7, w: 1317624576693539401, r: 7, c: 0));
+    print(edge(h: 7, w: 1317624576693539401, r: 7, c: 1));
+}

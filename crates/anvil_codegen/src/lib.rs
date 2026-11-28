@@ -2373,6 +2373,58 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.be.c.is_some() && range::fits(range::arith(op, self.range(l), self.range(r)))
     }
 
+    /// Whether `l op r` is sure to fit as it is below a product already worked out, in a release
+    /// build: `a * b`, both 0 or more and at most `x` and `y` whose product fitted, is at most
+    /// `x * y`; and `a * b + c`, `c` 0 or more, is below it when `a` is below `x` and `c` below `y`
+    /// (or `b` below `y` and `c` below `x`). A grid's place `r * side + c` inside its `side * side`.
+    fn within_product(&self, op: IOp, l: &Expr, r: &Expr) -> bool {
+        if self.be.c.is_none() || self.known.products.is_empty() {
+            return false;
+        }
+        let below = |x: LocalId, y: LocalId| self.known.below.contains(&(x, y));
+        let at_most = |x: LocalId, y: LocalId| x == y || below(x, y);
+        // By its range, or as something 0 or more is below it.
+        let at_least_0 = |x: LocalId| {
+            self.local_range(x).0 >= 0 || self.known.below.iter().any(|&(y, z)| z == x && self.local_range(y).0 >= 0)
+        };
+        let factors = |e: &Expr| match &e.kind {
+            ExprKind::IArith { op: IOp::Mul, l, r, .. } => Some((unique::local_of(l)?, unique::local_of(r)?)),
+            _ => None,
+        };
+        let mut products = self.known.products.iter().flat_map(|&(x, y)| [(x, y), (y, x)]);
+        match op {
+            IOp::Mul => {
+                let (Some(a), Some(b)) = (unique::local_of(l), unique::local_of(r)) else { return false };
+                at_least_0(a) && at_least_0(b) && products.any(|(x, y)| at_most(a, x) && at_most(b, y))
+            }
+            IOp::Add => {
+                let ((a, b), c) = match (factors(l), factors(r)) {
+                    (Some(f), _) => (f, r),
+                    (None, Some(f)) => (f, l),
+                    _ => return false,
+                };
+                let Some(c) = unique::local_of(c) else { return false };
+                at_least_0(a)
+                    && at_least_0(b)
+                    && at_least_0(c)
+                    && products.any(|(x, y)| {
+                        (below(a, x) && at_most(b, y) && below(c, y)) || (at_most(a, x) && below(b, y) && below(c, x))
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// `l * r` has just been worked out without overflowing: while neither local changes, what is
+    /// at most each is no more than it (see `within_product`).
+    fn learn_product(&mut self, l: &Expr, r: &Expr) {
+        if let (Some(a), Some(b), 0, true) =
+            (unique::local_of(l), unique::local_of(r), self.branching, self.be.c.is_some())
+        {
+            self.known.products.insert((a.min(b), a.max(b)));
+        }
+    }
+
     /// Records that `e`, if it is a local, lies within `r` from here on.
     fn narrow_local(&mut self, e: &Expr, r: range::Range) {
         if let ExprKind::Local(l) = e.kind {
@@ -2424,6 +2476,13 @@ impl<'a, 'b> Gen<'a, 'b> {
             ExprKind::Not(x) => self.learn_not(x),
             ExprKind::Cmp(op, l, r) if l.ty == Ty::I64 => {
                 self.learn_short(*op, l, r);
+                if let (Some(a), Some(b)) = (unique::local_of(l), unique::local_of(r)) {
+                    match op {
+                        CmpOp::Lt => self.known.below.insert((a, b)),
+                        CmpOp::Gt => self.known.below.insert((b, a)),
+                        _ => false,
+                    };
+                }
                 let (a, b) = (self.range(l), self.range(r));
                 let (lowest, highest) = (range::ANY.0, range::ANY.1);
                 match op {
@@ -3016,6 +3075,12 @@ impl<'a, 'b> Gen<'a, 'b> {
             return;
         }
         self.known.counters.insert(*l);
+        // Its end read for the last time is still the number the loop stops at.
+        if let Some(n) = unique::local_of(end) {
+            if !in_body.touched.contains(&n) {
+                self.known.below.insert((*l, n));
+            }
+        }
         let key = match &end.kind {
             ExprKind::Builtin(Builtin::Len, len_args) => unique::key_of(self.program, &len_args[0]),
             ExprKind::Local(n) => self.known.lengths.get(n).copied(),
@@ -5029,11 +5094,28 @@ impl<'a, 'b> Gen<'a, 'b> {
                 if self.assume_small.is_none() {
                     self.be.c.as_mut().expect("only a release build knows ranges").proved_sums += 1;
                 }
+                if *op == IOp::Mul {
+                    self.learn_product(l, r);
+                }
                 vec![match op {
                     IOp::Add => self.b.ins().iadd(a, c),
                     IOp::Sub => self.b.ins().isub(a, c),
                     _ => self.b.ins().imul(a, c),
                 }]
+            }
+            ExprKind::IArith { op: op @ (IOp::Add | IOp::Mul), l, r, .. } if self.within_product(*op, l, r) => {
+                self.note_check(e, false);
+                let a = self.expr(l)[0];
+                let c = self.expr(r)[0];
+                if self.assume_small.is_none() {
+                    self.be.c.as_mut().expect("only a release build knows products").within_products += 1;
+                }
+                if *op == IOp::Mul {
+                    self.learn_product(l, r);
+                    vec![self.b.ins().imul(a, c)]
+                } else {
+                    vec![self.b.ins().iadd(a, c)]
+                }
             }
             ExprKind::IArith { op: op @ (IOp::Add | IOp::Sub), l, r, .. }
                 if unique::local_of(l).is_some_and(|i| self.known.counters.contains(&i))
@@ -5073,6 +5155,9 @@ impl<'a, 'b> Gen<'a, 'b> {
                             _ => self.b.ins().smul_overflow(a, c),
                         };
                         self.panic_if(of, overflow);
+                        if *op == IOp::Mul {
+                            self.learn_product(l, r);
+                        }
                         v
                     }
                     IOp::Div | IOp::Rem => {

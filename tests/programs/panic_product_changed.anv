@@ -1,0 +1,16 @@
+// `h * w` fitted, then `h` changed: the product is the old `h`'s, so a place in the new rows is
+// checked, and overflows.
+fn grown(h: i64, w: i64, r: i64, c: i64) -> i64 {
+    var tall: i64 = h;
+    let cells: i64 = tall * w;
+    tall = tall * 1000000000;
+    if r >= 0 && r < tall && c >= 0 && c < w {
+        return r * w + c;
+    }
+    return cells;
+}
+
+fn main() uses io {
+    print(grown(h: 3, w: 4, r: 2, c: 3));
+    print(grown(h: 4, w: 4000000000, r: 3999999999, c: 0));
+}

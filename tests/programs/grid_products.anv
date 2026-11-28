@@ -1,0 +1,66 @@
+// A grid's places, `r * w + c`, inside its `h * w` cells: worked out with no overflow check once
+// `r` is tested below `h`, `c` below `w`, and `h * w` was worked out before, either way round,
+// in loops over the sides and in tests of a neighbour, up to the last place below the largest.
+fn walk(h: i64, w: i64) -> i64 {
+    let cells: i64 = h * w;
+    var total: i64 = 0;
+    for r in 0..h {
+        for c in 0..w {
+            total = total + (r * w + c) % 7;
+        }
+    }
+    return total * 1000 + cells;
+}
+
+fn turned(h: i64, w: i64) -> i64 {
+    let cells: i64 = w * h;
+    var total: i64 = 0;
+    for r in 0..h {
+        for c in 0..w {
+            total = total + (c + r * w) % 5 + r * w;
+        }
+    }
+    return total * 1000 + cells;
+}
+
+fn around(side: i64, at: i64) -> i64 {
+    let cells: i64 = side * side;
+    let r: i64 = at / side;
+    let c: i64 = at % side;
+    var total: i64 = 0;
+    for k in 0..4 {
+        var nr: i64 = r;
+        var nc: i64 = c;
+        if k == 0 {
+            nr = r - 1;
+        } else if k == 1 {
+            nr = r + 1;
+        } else if k == 2 {
+            nc = c - 1;
+        } else {
+            nc = c + 1;
+        }
+        if nr >= 0 && nr < side && nc >= 0 && nc < side {
+            total = total * 100 + (nr * side + nc);
+        }
+    }
+    return total * 10 + cells;
+}
+
+fn last(h: i64, w: i64, r: i64, c: i64) -> i64 {
+    let cells: i64 = h * w;
+    if r >= 0 && r < h && c >= 0 && c < w {
+        return r * w + c;
+    }
+    return cells;
+}
+
+fn main() uses io {
+    print(walk(h: 3, w: 4));
+    print(turned(h: 4, w: 3));
+    print(around(side: 5, at: 12));
+    print(around(side: 5, at: 0));
+    print(around(side: 5, at: 24));
+    print(last(h: 7, w: 1317624576693539401, r: 6, c: 1317624576693539400));
+    print(last(h: 7, w: 1317624576693539401, r: 7, c: 0));
+}

@@ -1,0 +1,14 @@
+// `r` below `h` but not tested 0 or more: below a side is not inside the grid, so `r * w` is
+// checked, and a row far enough before the first overflows.
+fn row(h: i64, w: i64, r: i64, c: i64) -> i64 {
+    let cells: i64 = h * w;
+    if r < h && c >= 0 && c < w {
+        return r * w + c;
+    }
+    return cells;
+}
+
+fn main() uses io {
+    print(row(h: 2, w: 4611686018427387903, r: -1, c: 0));
+    print(row(h: 2, w: 4611686018427387903, r: -3, c: 0));
+}

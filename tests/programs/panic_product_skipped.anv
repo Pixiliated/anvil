@@ -1,0 +1,17 @@
+// `h * w` right of `&&` is worked out only when the left holds: a later place is checked, and
+// overflows when it was not.
+fn skipped(on: bool, h: i64, w: i64, r: i64, c: i64) -> i64 {
+    var seen: i64 = 0;
+    if on && h * w > 0 {
+        seen = 1;
+    }
+    if r >= 0 && r < h && c >= 0 && c < w {
+        return r * w + c + seen;
+    }
+    return seen;
+}
+
+fn main() uses io {
+    print(skipped(on: true, h: 3, w: 4, r: 2, c: 3));
+    print(skipped(on: false, h: 4000000000, w: 4000000000, r: 3999999999, c: 0));
+}

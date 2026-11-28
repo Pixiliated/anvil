@@ -1,0 +1,4 @@
+exit: 101
+panic: integer overflow in `*` at tests/programs/panic_product_one_branch.anv:11:16
+---
+11

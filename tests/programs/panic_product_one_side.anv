@@ -1,0 +1,14 @@
+// `r` inside the grid but `k` at most nothing: `r * k` is not below `h * w`, so it is checked,
+// and overflows.
+fn scaled(h: i64, w: i64, r: i64, k: i64) -> i64 {
+    let cells: i64 = h * w;
+    if r >= 0 && r < h && k >= 0 {
+        return r * k;
+    }
+    return cells;
+}
+
+fn main() uses io {
+    print(scaled(h: 3, w: 4, r: 2, k: 5));
+    print(scaled(h: 4, w: 4, r: 3, k: 4000000000000000000));
+}

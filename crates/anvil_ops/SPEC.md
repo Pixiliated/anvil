@@ -1320,6 +1320,15 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
   the lesser child, and lifts the last value back up from there: one comparison a level, and the
   walk down keeps no bounds check (shortest routes through a grid 1.11x as fast, 1.13x Rust's
   time).
+- Once `h * w` of two locals has been worked out without overflowing, outside any `&&`, `||` or
+  `if` arm that may not run, `r * k` fits for `r` and `k` 0 or more with `r` at most `h` and `k`
+  at most `w` (either way round), and so does `r * k + c`, `c` 0 or more, when `r` is below `h`
+  and `c` below `w`, or `k` below `w` and `c` below `h`: the place of a cell in a grid `r * side
+  + c`. At most is the same local or one tested below it with `<` (or `>`); a range loop's
+  counter is below its end while that end is not changed in the loop. Neither is checked for
+  overflow while the locals stay as they were; each branch of an `if` keeps what it knows, the
+  two met after it. A release build only; the C notes how many were left out (shortest routes
+  through a grid 1.11x as fast, 1.08x Rust's time).
 - A pure function of numbers and flags that returns a part plus a call of itself (`return
   fib(n - 1) + fib(n - 2);`, `return d + digits(n / 10);`) makes that call the next round of a
   loop, its arguments now the parameters, and keeps the sum of the parts: one call a round

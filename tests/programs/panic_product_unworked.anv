@@ -1,0 +1,13 @@
+// `r` below `h` and `c` below `w`, but `h * w` never worked out: `r * w` is checked, and with
+// sides this long it overflows.
+fn place(h: i64, w: i64, r: i64, c: i64) -> i64 {
+    if r >= 0 && r < h && c >= 0 && c < w {
+        return r * w + c;
+    }
+    return 0;
+}
+
+fn main() uses io {
+    print(place(h: 3, w: 4, r: 2, c: 3));
+    print(place(h: 4000000000, w: 4000000000, r: 3999999999, c: 0));
+}

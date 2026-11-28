@@ -1,0 +1,19 @@
+// `h * w` worked out in a loop that may not run: after the loop it is not known to fit, so a place
+// is checked, and overflows when the loop ran no round.
+fn looped(n: i64, h: i64, w: i64, r: i64, c: i64) -> i64 {
+    var i: i64 = 0;
+    var seen: i64 = 0;
+    while i < n {
+        seen = seen + h * w;
+        i = i + 1;
+    }
+    if r >= 0 && r < h && c >= 0 && c < w {
+        return r * w + c + seen;
+    }
+    return seen;
+}
+
+fn main() uses io {
+    print(looped(n: 2, h: 3, w: 4, r: 2, c: 3));
+    print(looped(n: 0, h: 4000000000, w: 4000000000, r: 3999999999, c: 0));
+}
