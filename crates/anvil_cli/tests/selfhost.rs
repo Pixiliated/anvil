@@ -1,9 +1,13 @@
-//! Anvil written in Anvil: selfhost/lexer.anv must give what the compiler's lexer gives, the same
-//! tokens with the same spans, or the same errors with the same notes and fixes, byte for byte. It
-//! is compared on every program of the repository and on generated text built to reach every
-//! error, both printed as selfhost/lexdump.anv prints them.
+//! Anvil written in Anvil: selfhost/lexer.anv must give what the compiler's lexer gives, and
+//! selfhost/parser.anv what its parser gives, byte for byte: the same tokens or syntax tree with
+//! the same spans, or the same errors with the same notes and fixes. Each is compared on every
+//! program of the repository and on generated text built to reach every error, both sides printed
+//! as selfhost/lexdump.anv and selfhost/parsedump.anv print them.
 
+use anvil_front::ast::*;
+use anvil_front::diag::{Diagnostic, FixKind};
 use anvil_front::lexer::{self, LexPart, Tok, Token};
+use anvil_front::span::Span;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -45,30 +49,420 @@ fn dump_tokens(tokens: &[Token], out: &mut String) {
     }
 }
 
+fn dump_errors(errors: &[Diagnostic], out: &mut String) {
+    for d in errors {
+        writeln!(out, "error {} {} {}\nmessage {}", d.code, d.span.start, d.span.end, d.message).unwrap();
+        for (note, span) in &d.notes {
+            assert!(span.is_none(), "a lexer or parser note with a place: dump it too");
+            writeln!(out, "note {note}").unwrap();
+        }
+        for f in &d.fixes {
+            let kind = match f.kind {
+                FixKind::Mechanical => "mechanical",
+                FixKind::ChangesMeaning => "changes_meaning",
+            };
+            writeln!(out, "fix {kind} {}", f.description).unwrap();
+            for e in &f.edits {
+                writeln!(out, "edit {} {} x{}", e.span.start, e.span.end, hex(e.text.as_bytes())).unwrap();
+            }
+        }
+    }
+}
+
 /// What the compiler's lexer gives for `text`, as lexdump.anv prints its own.
-fn dump(text: &str) -> String {
+fn lex_dump(text: &str) -> String {
     let mut out = String::new();
     match lexer::lex_all(text) {
         Ok(tokens) => dump_tokens(&tokens, &mut out),
-        Err(errors) => {
-            for d in errors {
-                writeln!(out, "error {} {} {}\nmessage {}", d.code, d.span.start, d.span.end, d.message).unwrap();
-                for (note, span) in &d.notes {
-                    assert!(span.is_none(), "a lexer note with a place: dump it too");
-                    writeln!(out, "note {note}").unwrap();
-                }
-                for f in &d.fixes {
-                    let kind = match f.kind {
-                        anvil_front::diag::FixKind::Mechanical => "mechanical",
-                        anvil_front::diag::FixKind::ChangesMeaning => "changes_meaning",
-                    };
-                    writeln!(out, "fix {kind} {}", f.description).unwrap();
-                    for e in &f.edits {
-                        writeln!(out, "edit {} {} x{}", e.span.start, e.span.end, hex(e.text.as_bytes())).unwrap();
-                    }
-                }
-            }
+        Err(errors) => dump_errors(&errors, &mut out),
+    }
+    out
+}
+
+/// A node of the syntax tree as parser.anv builds its own: a kind, the bytes it covers, a text and
+/// its children. A missing part is `none`, a sequence a `list`, a bare place a `span`.
+struct N {
+    kind: &'static str,
+    span: Span,
+    text: String,
+    kids: Vec<N>,
+}
+
+fn n(kind: &'static str, span: Span, text: impl Into<String>, kids: Vec<N>) -> N {
+    N { kind, span, text: text.into(), kids }
+}
+
+fn bare(kind: &'static str, kids: Vec<N>) -> N {
+    n(kind, Span::new(0, 0), "", kids)
+}
+
+fn none() -> N {
+    bare("none", Vec::new())
+}
+
+fn list(kids: Vec<N>) -> N {
+    bare("list", kids)
+}
+
+fn sp(s: Span) -> N {
+    n("span", s, "", Vec::new())
+}
+
+fn osp(s: Option<Span>) -> N {
+    s.map_or_else(none, sp)
+}
+
+fn opt<T: ?Sized>(o: Option<&T>, f: impl Fn(&T) -> N) -> N {
+    o.map_or_else(none, f)
+}
+
+fn id(i: &Ident) -> N {
+    n("ident", i.span, &i.name, Vec::new())
+}
+
+fn ids(v: &[Ident]) -> N {
+    list(v.iter().map(id).collect())
+}
+
+fn public(p: bool) -> &'static str {
+    if p {
+        "pub"
+    } else {
+        ""
+    }
+}
+
+fn unit_expr(u: &UnitExpr) -> N {
+    n(
+        "unitexpr",
+        u.span,
+        "",
+        u.terms.iter().map(|(i, e)| n("term", i.span, format!("{} {e}", i.name), Vec::new())).collect(),
+    )
+}
+
+fn tparam(p: &TypeParamDecl) -> N {
+    bare("tparam", vec![id(&p.name), ids(&p.constraints)])
+}
+
+fn ty(t: &TypeExpr) -> N {
+    match &t.kind {
+        TypeKind::Named { name, unit, args } => {
+            n("named", t.span, "", vec![id(name), opt(unit.as_ref(), unit_expr), list(args.iter().map(ty).collect())])
         }
+        TypeKind::Array(e) => n("array", t.span, "", vec![ty(e)]),
+        TypeKind::Tuple(parts) => n("tuple", t.span, "", parts.iter().map(ty).collect()),
+        TypeKind::Fn { params, ret, uses, noalloc } => n(
+            "fntype",
+            t.span,
+            "",
+            vec![list(params.iter().map(ty).collect()), opt(ret.as_deref(), ty), ids(uses), osp(*noalloc)],
+        ),
+    }
+}
+
+fn fields(v: &[(Ident, TypeExpr)]) -> N {
+    list(v.iter().map(|(f, t)| bare("field", vec![id(f), ty(t)])).collect())
+}
+
+fn param(p: &Param) -> N {
+    bare("param", vec![id(&p.name), ty(&p.ty)])
+}
+
+fn allow(a: &AllowDecl) -> N {
+    n(
+        "allow",
+        a.span,
+        &a.reason,
+        vec![
+            id(&a.lint),
+            opt(a.at.as_ref(), |(c, s)| n("at", *s, c.to_string(), Vec::new())),
+            sp(a.reason_span),
+            list(a.pieces.iter().map(|p| sp(*p)).collect()),
+        ],
+    )
+}
+
+fn fn_decl(f: &FnDecl) -> N {
+    n(
+        "fn",
+        f.span,
+        public(f.public),
+        vec![
+            id(&f.name),
+            list(f.type_params.iter().map(tparam).collect()),
+            list(f.params.iter().map(param).collect()),
+            opt(f.ret.as_ref(), ty),
+            ids(&f.uses),
+            osp(f.uses_span),
+            sp(f.uses_insert),
+            osp(f.noalloc),
+            opt(f.external.as_ref(), |x| {
+                n("extern", x.span, "", vec![opt(x.source.as_ref(), |(s, at)| n("source", *at, s, Vec::new()))])
+            }),
+            list(f.requires.iter().map(expr).collect()),
+            list(f.ensures.iter().map(expr).collect()),
+            opt(f.steps.as_ref(), expr),
+            opt(f.allocs.as_ref(), expr),
+            block(&f.body),
+            list(f.allows.iter().map(allow).collect()),
+            osp(f.sample),
+            opt(f.receiver.as_ref(), |r| {
+                bare("receiver", vec![id(&r.ty), list(r.type_params.iter().map(tparam).collect())])
+            }),
+        ],
+    )
+}
+
+fn item(i: &Item) -> N {
+    match i {
+        Item::Import(d) => n("import", d.span, "", vec![ids(&d.path), ids(&d.names)]),
+        Item::Unit(d) => n("unit", d.span, public(d.public), vec![id(&d.name), opt(d.def.as_ref(), unit_expr)]),
+        Item::Const(d) => n(
+            "const",
+            d.span,
+            public(d.public),
+            vec![id(&d.name), ty(&d.ty), expr(&d.value), list(d.allows.iter().map(allow).collect())],
+        ),
+        Item::Struct(d) => n(
+            "struct",
+            d.span,
+            public(d.public),
+            vec![id(&d.name), list(d.type_params.iter().map(tparam).collect()), fields(&d.fields)],
+        ),
+        Item::Enum(d) => n(
+            "enum",
+            d.span,
+            public(d.public),
+            vec![
+                id(&d.name),
+                list(d.type_params.iter().map(tparam).collect()),
+                list(
+                    d.variants.iter().map(|v| n("variant", v.span, "", vec![id(&v.name), fields(&v.fields)])).collect(),
+                ),
+            ],
+        ),
+        Item::Fn(f) => fn_decl(f),
+        Item::Interface(d) => {
+            n("interface", d.span, public(d.public), vec![id(&d.name), list(d.methods.iter().map(fn_decl).collect())])
+        }
+        Item::Test(d) => n(
+            "test",
+            d.span,
+            &d.name,
+            vec![
+                sp(d.name_span),
+                list(d.inputs.iter().map(param).collect()),
+                list(
+                    d.ranges
+                        .iter()
+                        .map(|r| r.as_ref().map_or_else(none, |(a, b)| bare("range", vec![expr(a), expr(b)])))
+                        .collect(),
+                ),
+                ids(&d.uses),
+                osp(d.uses_span),
+                sp(d.uses_insert),
+                block(&d.body),
+            ],
+        ),
+    }
+}
+
+fn block(b: &Block) -> N {
+    n("block", b.span, "", b.stmts.iter().map(stmt).collect())
+}
+
+fn let_else(l: &LetElse) -> N {
+    bare("else", vec![opt(l.binding.as_ref(), id), block(&l.body)])
+}
+
+fn patfields(v: &[PatField]) -> N {
+    list(v.iter().map(|p| n("patfield", p.span, "", vec![id(&p.field), opt(p.binding.as_ref(), id)])).collect())
+}
+
+fn stmt(s: &Stmt) -> N {
+    let al = list(s.allows.iter().map(allow).collect());
+    let mutable = |m: &bool| if *m { "var" } else { "let" };
+    match &s.kind {
+        StmtKind::Let { mutable: m, kw_span, name, ty: t, init, otherwise } => n(
+            "let",
+            s.span,
+            mutable(m),
+            vec![al, sp(*kw_span), id(name), ty(t), expr(init), opt(otherwise.as_ref(), let_else)],
+        ),
+        StmtKind::LetParts { mutable: m, kw_span, names, ty: t, init, otherwise } => n(
+            "letparts",
+            s.span,
+            mutable(m),
+            vec![al, sp(*kw_span), ids(names), ty(t), expr(init), opt(otherwise.as_ref(), let_else)],
+        ),
+        StmtKind::Assign { target, value, otherwise } => {
+            n("assign", s.span, "", vec![al, expr(target), expr(value), opt(otherwise.as_ref(), let_else)])
+        }
+        StmtKind::Expr(e) => n("exprstmt", s.span, "", vec![al, expr(e)]),
+        StmtKind::If { cond, then, else_ } => n(
+            "if",
+            s.span,
+            "",
+            vec![
+                al,
+                expr(cond),
+                block(then),
+                opt(else_.as_deref(), |e| match e {
+                    Else::Block(b) => bare("elseblock", vec![block(b)]),
+                    Else::If(st) => stmt(st),
+                }),
+            ],
+        ),
+        StmtKind::While { cond, body } => n("while", s.span, "", vec![al, expr(cond), block(body)]),
+        StmtKind::For { var, start, end, body, reversed } => n(
+            "for",
+            s.span,
+            if *reversed { "reversed" } else { "" },
+            vec![al, id(var), expr(start), expr(end), block(body)],
+        ),
+        StmtKind::ForEach { var, parts, iter, body } => {
+            n("foreach", s.span, "", vec![al, id(var), ids(parts), expr(iter), block(body)])
+        }
+        StmtKind::Match { scrutinee, arms, span_end } => n(
+            "match",
+            s.span,
+            "",
+            vec![
+                al,
+                expr(scrutinee),
+                list(
+                    arms.iter()
+                        .map(|a| {
+                            n(
+                                "arm",
+                                a.span,
+                                "",
+                                vec![
+                                    id(&a.variant),
+                                    list(
+                                        a.also
+                                            .iter()
+                                            .map(|x| {
+                                                bare(
+                                                    "alt",
+                                                    vec![
+                                                        id(&x.variant),
+                                                        opt(x.fields.as_deref(), patfields),
+                                                        sp(x.fields_span),
+                                                    ],
+                                                )
+                                            })
+                                            .collect(),
+                                    ),
+                                    opt(a.fields.as_deref(), patfields),
+                                    sp(a.fields_span),
+                                    block(&a.body),
+                                ],
+                            )
+                        })
+                        .collect(),
+                ),
+                sp(*span_end),
+            ],
+        ),
+        StmtKind::Return(v) => n("return", s.span, "", vec![al, opt(v.as_ref(), expr)]),
+        StmtKind::Break => n("break", s.span, "", vec![al]),
+        StmtKind::Continue => n("continue", s.span, "", vec![al]),
+    }
+}
+
+fn args(v: &[Arg]) -> N {
+    list(v.iter().map(|a| bare("arg", vec![opt(a.name.as_ref(), id), expr(&a.value)])).collect())
+}
+
+fn expr(e: &Expr) -> N {
+    let s = e.span;
+    match &e.kind {
+        ExprKind::Int(v) => n("int", s, v.to_string(), Vec::new()),
+        ExprKind::Float(v, unit) => n("float", s, anvil_front::ir::format_f64(*v), vec![opt(unit.as_ref(), unit_expr)]),
+        ExprKind::Bool(b) => n("bool", s, b.to_string(), Vec::new()),
+        ExprKind::Str(v) => n("str", s, v, Vec::new()),
+        ExprKind::Bytes(b) => n("bytes", s, hex(b), Vec::new()),
+        ExprKind::Name(i) => n("name", s, "", vec![id(i)]),
+        ExprKind::Result => n("result", s, "", Vec::new()),
+        ExprKind::Field(r, f) => n("field", s, "", vec![expr(r), id(f)]),
+        ExprKind::Call { callee, args: a } => n("call", s, "", vec![id(callee), args(a)]),
+        ExprKind::Method { receiver, method, args: a } => n("method", s, "", vec![expr(receiver), id(method), args(a)]),
+        ExprKind::Index(a, b) => n("index", s, "", vec![expr(a), expr(b)]),
+        ExprKind::Slice(a, b, c) => n("slice", s, "", vec![expr(a), expr(b), expr(c)]),
+        ExprKind::Array(v) => n("arraylit", s, "", v.iter().map(expr).collect()),
+        ExprKind::Tuple(v) => n("tuplelit", s, "", v.iter().map(expr).collect()),
+        ExprKind::MapLit(v) => n("map", s, "", v.iter().map(|(k, x)| bare("entry", vec![expr(k), expr(x)])).collect()),
+        ExprKind::Interp(parts) => n(
+            "interp",
+            s,
+            "",
+            parts
+                .iter()
+                .map(|p| match p {
+                    InterpPart::Lit(t) => n("lit", Span::new(0, 0), t, Vec::new()),
+                    InterpPart::Expr(x) => expr(x),
+                })
+                .collect(),
+        ),
+        ExprKind::Try(x) => n("try", s, "", vec![expr(x)]),
+        ExprKind::StructLit { name, fields: f } => n(
+            "structlit",
+            s,
+            "",
+            vec![id(name), list(f.iter().map(|(k, v)| bare("fieldinit", vec![id(k), expr(v)])).collect())],
+        ),
+        ExprKind::Unary(op, x) => {
+            let o = match op {
+                UnOp::Neg => "-",
+                UnOp::Not => "!",
+                UnOp::BitNot => "~",
+            };
+            n("unary", s, o, vec![expr(x)])
+        }
+        ExprKind::Binary(op, l, r) => n("binary", s, op.text(), vec![expr(l), expr(r)]),
+        ExprKind::Paren(x) => n("paren", s, "", vec![expr(x)]),
+        ExprKind::If(c, a, b) => n("ifvalue", s, "", vec![expr(c), expr(a), expr(b)]),
+        ExprKind::Lambda(f) => n("lambda", s, "", vec![fn_decl(f)]),
+    }
+}
+
+/// `\`, line breaks, tabs and control characters as escapes, so a text stays on its line.
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 32 || c as u32 == 127 => write!(out, "\\x{:02x}", c as u32).unwrap(),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn print_node(x: &N, depth: usize, out: &mut String) {
+    writeln!(out, "{}{} {} {} {}", "  ".repeat(depth), x.kind, x.span.start, x.span.end, escaped(&x.text)).unwrap();
+    for k in &x.kids {
+        print_node(k, depth + 1, out);
+    }
+}
+
+/// What the compiler's front gives for `text` up to the syntax tree, as parsedump.anv prints its own.
+fn parse_dump(text: &str) -> String {
+    let mut out = String::new();
+    match lexer::lex_all(text) {
+        Ok(tokens) => {
+            let (file, errors) = anvil_front::parser::parse(tokens);
+            out.push_str("tree\n");
+            print_node(&bare("file", file.items.iter().map(item).collect()), 0, &mut out);
+            out.push_str("errors\n");
+            dump_errors(&errors, &mut out);
+        }
+        Err(errors) => dump_errors(&errors, &mut out),
     }
     out
 }
@@ -85,128 +479,9 @@ fn programs(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Text made of pieces that lexing treats specially, so that every token and every error of the
-/// lexer is reached; seeded, so a failure names a case that comes back.
-fn generated(seed: u64, count: usize) -> Vec<String> {
-    const PIECES: &[&str] = &[
-        " ",
-        " ",
-        "\n",
-        "\r\n",
-        "\t",
-        "\r",
-        "\u{b}",
-        "\u{1}",
-        "\0",
-        "// note",
-        "x",
-        "y1",
-        "_a",
-        "fn",
-        "let",
-        "self",
-        "result",
-        "b",
-        "b\"",
-        "\"",
-        "\"",
-        "'",
-        "`",
-        "\\",
-        "\\n",
-        "\\x",
-        "\\x7",
-        "\\x7f",
-        "\\x80",
-        "\\xg",
-        "\\q",
-        "\\'",
-        "\\\"",
-        "{",
-        "{",
-        "}",
-        "}",
-        "{{",
-        "}}",
-        "{x}",
-        "{ }",
-        "{2}",
-        "{-3_0}",
-        "{true}",
-        "{\"a\"}",
-        "0",
-        "7",
-        "1_000",
-        "0x",
-        "0xFF",
-        "0b",
-        "0b102",
-        "0xffff_ffff_ffff_ffff",
-        "0x1_0000_0000_0000_0000",
-        "1.",
-        "1.5",
-        "2e",
-        "3e+",
-        "4E-2",
-        "1e999",
-        "9223372036854775807",
-        "9223372036854775808",
-        "99999999999999999999",
-        "5abc",
-        ".",
-        "..",
-        "t.0",
-        ".1",
-        ".99999999999999999999",
-        "->",
-        "=>",
-        "==",
-        "!=",
-        "<=",
-        ">=",
-        "&&",
-        "||",
-        "<<",
-        ">>",
-        "(",
-        ")",
-        "[",
-        "]",
-        ",",
-        ":",
-        ";",
-        "=",
-        "<",
-        ">",
-        "+",
-        "-",
-        "*",
-        "/",
-        "%",
-        "^",
-        "!",
-        "?",
-        "&",
-        "|",
-        "~",
-        "é",
-        "\u{a0}",
-        "\u{3000}",
-        "日本",
-        "#",
-        "$",
-        "@",
-        "\u{feff}",
-        // Whole pieces where the parts alone seldom meet: whitespace Rust trims and `s.trim()`
-        // does not, a CRLF in a raw string, an escape of a character of several bytes.
-        "\"{\u{a0}}\"",
-        "\"{\u{3000}}\"",
-        "\"{\u{b}}\"",
-        "\"{\u{c} x}\"",
-        "`a\r\nb`",
-        "\"\\é\"",
-        "b\"\\é\"",
-    ];
+/// Seeded text of 1 to `most` of the pieces with `between` between them, so a failure names a case
+/// that comes back.
+fn generated(pieces: &[&str], seed: u64, count: usize, most: usize, between: &str) -> Vec<String> {
     let mut x = seed;
     let mut next = |n: usize| {
         x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -215,25 +490,424 @@ fn generated(seed: u64, count: usize) -> Vec<String> {
     let mut cases = Vec::new();
     for _ in 0..count {
         let mut s = String::new();
-        for _ in 0..1 + next(24) {
-            s.push_str(PIECES[next(PIECES.len())]);
+        for k in 0..1 + next(most) {
+            if k > 0 {
+                s.push_str(between);
+            }
+            s.push_str(pieces[next(pieces.len())]);
         }
         cases.push(s);
     }
     cases
 }
 
-#[test]
-fn the_lexer_written_in_anvil_lexes_as_the_compiler_does() {
+/// Texts for the parser: items, whole and broken, and statements in the body of a `main`, in turn.
+fn parse_cases() -> Vec<String> {
+    let items = generated(PARSE_PIECES, 17, 2000, 8, "\n");
+    let stmts = generated(STMT_PIECES, 29, 2000, 10, " ");
+    items.into_iter().zip(stmts).flat_map(|(i, s)| [i, format!("fn main() {{\n{s}\n}}\n")]).collect()
+}
+
+/// Pieces that lexing treats specially, so that every token and every error of the lexer is
+/// reached.
+const LEX_PIECES: &[&str] = &[
+    " ",
+    " ",
+    "\n",
+    "\r\n",
+    "\t",
+    "\r",
+    "\u{b}",
+    "\u{1}",
+    "\0",
+    "// note",
+    "x",
+    "y1",
+    "_a",
+    "fn",
+    "let",
+    "self",
+    "result",
+    "b",
+    "b\"",
+    "\"",
+    "\"",
+    "'",
+    "`",
+    "\\",
+    "\\n",
+    "\\x",
+    "\\x7",
+    "\\x7f",
+    "\\x80",
+    "\\xg",
+    "\\q",
+    "\\'",
+    "\\\"",
+    "{",
+    "{",
+    "}",
+    "}",
+    "{{",
+    "}}",
+    "{x}",
+    "{ }",
+    "{2}",
+    "{-3_0}",
+    "{true}",
+    "{\"a\"}",
+    "0",
+    "7",
+    "1_000",
+    "0x",
+    "0xFF",
+    "0b",
+    "0b102",
+    "0xffff_ffff_ffff_ffff",
+    "0x1_0000_0000_0000_0000",
+    "1.",
+    "1.5",
+    "2e",
+    "3e+",
+    "4E-2",
+    "1e999",
+    "9223372036854775807",
+    "9223372036854775808",
+    "99999999999999999999",
+    "5abc",
+    ".",
+    "..",
+    "t.0",
+    ".1",
+    ".99999999999999999999",
+    "->",
+    "=>",
+    "==",
+    "!=",
+    "<=",
+    ">=",
+    "&&",
+    "||",
+    "<<",
+    ">>",
+    "(",
+    ")",
+    "[",
+    "]",
+    ",",
+    ":",
+    ";",
+    "=",
+    "<",
+    ">",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "^",
+    "!",
+    "?",
+    "&",
+    "|",
+    "~",
+    "é",
+    "\u{a0}",
+    "\u{3000}",
+    "日本",
+    "#",
+    "$",
+    "@",
+    "\u{feff}",
+    // Whole pieces where the parts alone seldom meet: whitespace Rust trims and `s.trim()`
+    // does not, a CRLF in a raw string, an escape of a character of several bytes.
+    "\"{\u{a0}}\"",
+    "\"{\u{3000}}\"",
+    "\"{\u{b}}\"",
+    "\"{\u{c} x}\"",
+    "`a\r\nb`",
+    "\"\\é\"",
+    "b\"\\é\"",
+];
+
+/// Pieces of programs, whole and broken, so that every rule and every error of the parser is
+/// reached, recovery included.
+const PARSE_PIECES: &[&str] = &[
+    " ",
+    "\n",
+    "fn f(",
+    "fn g(x: i64) -> i64 { return x; }\n",
+    "fn S.m(self",
+    "fn S[T].m[U](self, u: U)",
+    "x: i64",
+    "xs: [str]",
+    "p: (i64, f64[m/s])",
+    "f: fn(i64) -> bool uses io, fs noalloc",
+    "g: fn() uses io, x: i64",
+    ")",
+    ") -> i64",
+    ") -> fn(i64) -> i64",
+    " uses io",
+    " noalloc",
+    " requires x > 0",
+    " ensures result >= 0",
+    " steps 10 * x",
+    " allocs 0",
+    " {",
+    "}",
+    "}\n",
+    "let a: i64 = ",
+    "var b: [i64] = []",
+    "let (a, b): (i64, str) = t",
+    "let c: i64 = o else why { return 0; }",
+    "let d i64 = 1",
+    "x = y else { }",
+    "1 + 2 * 3",
+    "a < b == c < d",
+    "a < b < c",
+    "a == b < c",
+    "i + 1 >> 2",
+    "1 << n - 1",
+    "-1.abs()",
+    "- 2.5.floor()",
+    "!ok && ~m | k & 3 ^ 4",
+    "f(a: 1, b: 2)",
+    "s.m(1).n",
+    "t.0.1",
+    "xs[1..n]",
+    "xs[i]?",
+    "[1, 2]",
+    "[1: \"a\", 2: \"b\"]",
+    "[:]",
+    "[1: 2, 3]",
+    "S { a: 1, b: x }",
+    "(1, 2)",
+    "(x)",
+    "if c { 1 } else { 2 }",
+    "if c { 1 } else if d { 2 } else { 3 }",
+    "if c { 1 }",
+    "fn(v: i64) -> i64 { return v; }",
+    "fn(v: i64) requires v > 0 { }",
+    "\"a{x + 1}b\"",
+    "\"{x y}\"",
+    "\"{)}\"",
+    "b\"\\x00\"",
+    "1.5[m/s^2]",
+    "2.0[1/s]",
+    "2.0[m^0]",
+    "1e20",
+    "result",
+    "self",
+    ";",
+    ";\n",
+    ",",
+    ":",
+    ".",
+    "=>",
+    "|",
+    "if x > 0 { return; } else { break; }\n",
+    "while i < n { i = i + 1; continue; }\n",
+    "for i in 0..n { }\n",
+    "for i in (0..n).reversed() { }\n",
+    "for (a, b) in pairs { }\n",
+    "for (a, b) in 0..3 { }\n",
+    "for (a, b) in (0..3).reversed() { }\n",
+    "for x in (xs).reversed() { }\n",
+    "match s { Circle(radius) => { } Rect(width, height: h) | Square(width: _) => { } Empty => { } }\n",
+    "match s { Circle(r) { } }\n",
+    "match s {",
+    "allow mutants \"why\" ",
+    "allow mutants at 25 \"a\" \"b\" ",
+    "allow untested \"why\"\n",
+    "allow untested at 3 \"x\" ",
+    "allow mutants at 0 \"x\" ",
+    "allow mutants ",
+    "pub ",
+    "pub fn h() { }\n",
+    "pub struct S { a: i64, result: str }\n",
+    "struct T[K: key + text] { k: K }\n",
+    "struct U[] { }\n",
+    "enum E { A, B(x: i64), }\n",
+    "enum F { }\n",
+    "enum G { A(i64) }\n",
+    "pub enum H[T] { V(t: T) }\n",
+    "import a.b.{c, D};\n",
+    "import a.{};\n",
+    "import a;\n",
+    "const C: i64 = 1;\n",
+    "allow mutants \"k\" pub const K: str = \"k\";\n",
+    "allow untested \"k\" const L: i64 = 2;\n",
+    "unit m;\n",
+    "pub unit N = kg*m/s^2;\n",
+    "unit Hz = 1/s;\n",
+    "unit q = m^65;\n",
+    "test \"t\" { assert(true); }\n",
+    "test \"p\" for all n: i64 in 0..10, xs: [i64] uses io { }\n",
+    "test \"q\" for each n: i64 { }\n",
+    "test t { }\n",
+    "sample fn make() -> S { }\n",
+    "pub sample fn mk() -> S { }\n",
+    "extern \"lib.c\" fn c_add(a: i64, b: i64) -> i64 noalloc;\n",
+    "extern fn c_x() requires true;\n",
+    "extern 5",
+    "interface I { fn area(self) -> f64; fn m(self, x: i64) uses io noalloc; }\n",
+    "interface J { fn g[T](self); }\n",
+    "interface K { x }\n",
+    "fn k(self) { }\n",
+    "fn unit() { }\n",
+    "let match: i64 = 1;",
+    "let x: i64 = result;",
+    "fn r() steps 1 requires true { }\n",
+    "fn s() steps 1 steps 2 { }\n",
+    "fn t() ensures true requires true { }\n",
+    "x;",
+    "f(x)",
+    "return",
+    "return x;",
+    "#",
+    "\"unclosed",
+    "1 2",
+    "struct W { f: fn() uses io, n: i64 }\n",
+    "fn extern() { }\n",
+];
+
+/// Statements and pieces of them, for the body of a function: every statement, expression and
+/// error that only a body reaches.
+const STMT_PIECES: &[&str] = &[
+    "let a: i64 = 1;",
+    "var b: [i64] = [1, 2, 3];",
+    "let (p, q): (i64, str) = pair;",
+    "var (p, q): (i64, str) = pair else e { return; };",
+    "let c: i64 = maybe else { return 0; };",
+    "let d i64 = 1;",
+    "let (p q): (i64, i64) = t;",
+    "let (p, q) = t;",
+    "let result: i64 = 1;",
+    "let unit: i64 = 1;",
+    "x = y + 1;",
+    "x = f() else why { panic(why); };",
+    "xs[i] = 2;",
+    "s.f = 3;",
+    "f(x);",
+    "f(a: 1, b: \"two\", c: [1: 2]);",
+    "s.m(1).n.o(p: 2);",
+    "a < b == c < d;",
+    "a < b < c;",
+    "a == b < c;",
+    "a < b == c;",
+    "a != b != c;",
+    "a < b < c < d < e;",
+    "i + 1 >> 2;",
+    "1 << n - 1;",
+    "(i + 1) >> (n - 1);",
+    "-1.abs();",
+    "- 1.abs();",
+    "-2.5.floor();",
+    "-x.abs();",
+    "!ok && ~m | k & 3 ^ 4 || z;",
+    "t.0.1;",
+    "xs[1..n];",
+    "xs[i]?;",
+    "[1, 2];",
+    "[1: \"a\", 2: \"b\"];",
+    "[:];",
+    "[1: 2, 3];",
+    "[];",
+    "S { a: 1, b: x };",
+    "S { a: 1, };",
+    "(1, 2, 3);",
+    "(x);",
+    "();",
+    "let v: i64 = if c { 1 } else { 2 };",
+    "let v: i64 = if c { 1 } else if d { 2 } else { 3 };",
+    "let v: i64 = if c { 1 };",
+    "let g: fn(i64) -> i64 = fn(v: i64) -> i64 { return v; };",
+    "let h: fn() = fn() requires true { };",
+    "let k: fn() uses io = fn() uses io noalloc { };",
+    "print(\"a{x + 1}b\");",
+    "print(\"{x y}\");",
+    "print(\"{f(\"in\")}\");",
+    "print(\"{)}\");",
+    "print(\"{s.0}\");",
+    "let m: f64[m/s] = 1.5[m/s];",
+    "let n: f64 = 2.0[1/s];",
+    "let o: f64 = 2.0[m^0];",
+    "let p: f64 = 1e20 + 1.5e-7;",
+    "ensures result;",
+    "return;",
+    "return x;",
+    "return",
+    "break;",
+    "continue;",
+    "break",
+    "if x > 0 { return; } else { break; }",
+    "if x > 0 { } else if y { } else { }",
+    "if S { a: 1 } { }",
+    "while i < n { i = i + 1; }",
+    "while { }",
+    "for i in 0..n { }",
+    "for i in 0..n >> 1 { }",
+    "for i in (0..n).reversed() { }",
+    "for i in (0..n).sorted() { }",
+    "for i in (0..(n)).reversed() { }",
+    "for (a, b) in pairs { }",
+    "for (a, b) in 0..3 { }",
+    "for (a, b) in (0..3).reversed() { }",
+    "for x in (xs).reversed() { }",
+    "for x xs { }",
+    "match s { Circle(radius) => { } Rect(width, height: h) | Square(width: _) => { } Empty => { } }",
+    "match s { Circle(r) { } }",
+    "match s { A => { }",
+    "match s { 1 => { } }",
+    "match s { A(x: 1) => { } }",
+    "allow mutants \"why\" x = 1;",
+    "allow mutants at 9 \"a\" \"b\" x = 1;",
+    "allow untested \"why\" x = 1;",
+    "allow untested at 3 \"x\" x = 1;",
+    "allow mutants at 0 \"x\" x = 1;",
+    "allow mutants x = 1;",
+    "a < b == c == d;",
+    "let m: i64 = [1, 2: 3];",
+    "let t: (fn() uses io, i64) = p;",
+    "let u: (fn() uses io, fs, i64) = p;",
+    "let extern: i64 = 1;",
+    "let noalloc: i64 = 1;",
+    "let uses: i64 = 1;",
+    "let interface: i64 = 1;",
+    "let const: i64 = 1;",
+    "let import: i64 = 1;",
+    "let pub: i64 = 1;",
+    "let true: i64 = 1;",
+    "let allow: i64 = 1;",
+    "let test: i64 = 1;",
+    "let self: i64 = 1;",
+    "let requires: i64 = 1;",
+    "let while: i64 = 1;",
+    "{",
+    "}",
+    ";",
+    "=",
+    ",",
+    "x",
+    "1",
+    "#",
+    "fn",
+    "f(",
+    "(",
+    "[",
+    "let",
+];
+
+fn tests_of(stem: &str, dump: fn(&str) -> String, cases: Vec<String>) {
     let r = root();
     let mut files = Vec::new();
     for dir in ["examples", "tests", "bench", "crates/anvil_front/std", "selfhost"] {
         programs(&r.join(dir), &mut files);
     }
     files.sort();
-    let work = std::env::temp_dir().join(format!("anvil-selfhost-lexer-{}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("anvil-selfhost-{stem}-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
-    for (n, text) in generated(17, 4000).iter().enumerate() {
+    for (n, text) in cases.iter().enumerate() {
         let p = work.join(format!("case{n:04}.anv"));
         std::fs::write(&p, text).unwrap();
         files.push(p);
@@ -242,19 +916,20 @@ fn the_lexer_written_in_anvil_lexes_as_the_compiler_does() {
     for p in &files {
         let text = std::fs::read_to_string(p).unwrap();
         let shown = p.strip_prefix(&r).unwrap_or(p).to_string_lossy().replace('\\', "/");
-        let want = format!("file {shown}\n{}", dump(&text));
+        let want = format!("== {shown}\n{}", dump(&text));
         expected.push((shown, text, want));
     }
-    // The native build lexes everything; the interpreter, the reference, the lexer's own source and
+    // The native build does everything; the interpreter, the reference, the selfhost sources and
     // the first generated cases (all of it takes it minutes).
-    let exe = work.join(format!("lexdump{}", std::env::consts::EXE_SUFFIX));
+    let driver = format!("selfhost/{stem}.anv");
+    let exe = work.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
     let built = Command::new(env!("CARGO_BIN_EXE_anvil"))
-        .args(["build", "selfhost/lexdump.anv", "-o"])
+        .args(["build", &driver, "-o"])
         .arg(&exe)
         .current_dir(&r)
         .output()
         .unwrap();
-    assert!(built.status.success(), "lexdump.anv does not build: {}", String::from_utf8_lossy(&built.stderr));
+    assert!(built.status.success(), "{driver} does not build: {}", String::from_utf8_lossy(&built.stderr));
     let native = run(&work, &expected, Command::new(&exe).current_dir(&r));
     let few: Vec<_> = expected
         .iter()
@@ -262,14 +937,21 @@ fn the_lexer_written_in_anvil_lexes_as_the_compiler_does() {
         .cloned()
         .collect();
     assert!(few.len() > 200);
-    let interpreted = run(
-        &work,
-        &few,
-        Command::new(env!("CARGO_BIN_EXE_anvil")).args(["run", "selfhost/lexdump.anv", "--"]).current_dir(&r),
-    );
+    let interpreted =
+        run(&work, &few, Command::new(env!("CARGO_BIN_EXE_anvil")).args(["run", &driver, "--"]).current_dir(&r));
     std::fs::remove_dir_all(&work).ok();
-    compare(&expected, &native, "the native build");
-    compare(&few, &interpreted, "the interpreter");
+    compare(&expected, &native, &format!("{driver}'s native build"));
+    compare(&few, &interpreted, &format!("{driver} interpreted"));
+}
+
+#[test]
+fn the_lexer_written_in_anvil_lexes_as_the_compiler_does() {
+    tests_of("lexdump", lex_dump, generated(LEX_PIECES, 17, 4000, 24, ""));
+}
+
+#[test]
+fn the_parser_written_in_anvil_parses_as_the_compiler_does() {
+    tests_of("parsedump", parse_dump, parse_cases());
 }
 
 /// Runs `how` on a list of the files of `expected`, giving what it printed.
@@ -278,14 +960,14 @@ fn run(work: &Path, expected: &[(String, String, String)], how: &mut Command) ->
     let list_path = work.join("files.txt");
     std::fs::write(&list_path, &list).unwrap();
     let out = how.arg(&list_path).output().unwrap();
-    assert!(out.status.success(), "lexdump.anv failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "the selfhost program failed: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// One block a file, each starting `file PATH`; the first that differs is the one shown.
+/// One block a file, each starting `== PATH`; the first that differs is the one shown.
 fn compare(expected: &[(String, String, String)], actual: &str, by: &str) {
     let mut blocks = actual.split_inclusive('\n').fold(Vec::<String>::new(), |mut v, line| {
-        if line.starts_with("file ") || v.is_empty() {
+        if line.starts_with("== ") || v.is_empty() {
             v.push(String::new());
         }
         v.last_mut().unwrap().push_str(line);
@@ -296,7 +978,7 @@ fn compare(expected: &[(String, String, String)], actual: &str, by: &str) {
         if want != got {
             let first = want.lines().zip(got.lines()).position(|(a, b)| a != b).unwrap_or(0);
             panic!(
-                "{shown} lexes differently in {by}; its text: {text:?}\nfirst difference at line {}:\n  compiler: {:?}\n  anvil:    {:?}\n\ncompiler's whole dump:\n{want}\nanvil's:\n{got}",
+                "{shown} differs in {by}; its text: {text:?}\nfirst difference at line {}:\n  compiler: {:?}\n  anvil:    {:?}\n\ncompiler's whole dump:\n{want}\nanvil's:\n{got}",
                 first + 1,
                 want.lines().nth(first),
                 got.lines().nth(first),

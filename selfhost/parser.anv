@@ -1,0 +1,2457 @@
+// Anvil's parser, written in Anvil: the same syntax tree and the same errors as the compiler's own
+// (crates/anvil_front/src/parser.rs), which crates/anvil_cli/tests/selfhost.rs compares with it.
+// The tree is uniform: every node has a kind, the bytes it covers, a text and its children, laid
+// out as the test lays out the compiler's tree. A missing part is a `none` node, a sequence a
+// `list`, a place with nothing of its own a `span`.
+import lexer.{Diag, Edit, Kind, Part, Token, diag, dump_errors, is_keyword, lex_all};
+
+// A node of the syntax tree.
+pub struct Node {
+    kind: str,
+    start: i64,
+    end: i64,
+    text: str,
+    kids: [Node],
+}
+
+// The items that parsed, and the first syntax error of each item that did not.
+pub struct Parsed {
+    file: Node,
+    errors: [Diag],
+}
+
+// A syntax error, and where the parser was when it found it: recovery starts from there.
+struct Fail {
+    diag: Diag,
+    pos: i64,
+}
+
+struct Got {
+    node: Node,
+    pos: i64,
+}
+
+struct Toks {
+    list: [Token],
+}
+
+fn node(kind: str, start: i64, end: i64, text: str, kids: [Node]) -> Node {
+    return Node { kind: kind, start: start, end: end, text: text, kids: kids };
+}
+
+fn leaf(kind: str, start: i64, end: i64, text: str) -> Node {
+    return Node { kind: kind, start: start, end: end, text: text, kids: [] };
+}
+
+fn bare(kind: str, kids: [Node]) -> Node {
+    return Node { kind: kind, start: 0, end: 0, text: "", kids: kids };
+}
+
+fn none() -> Node {
+    return bare(kind: "none", kids: []);
+}
+
+fn list(kids: [Node]) -> Node {
+    return bare(kind: "list", kids: kids);
+}
+
+fn span(start: i64, end: i64) -> Node {
+    return leaf(kind: "span", start: start, end: end, text: "");
+}
+
+fn lo(a: i64, b: i64) -> i64 {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+fn hi(a: i64, b: i64) -> i64 {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+fn Node.set(self, at: i64, kid: Node) -> Node {
+    var out: Node = self;
+    out.kids[at] = kid;
+    return out;
+}
+
+fn Node.spanned(self, start: i64, end: i64) -> Node {
+    var out: Node = self;
+    out.start = start;
+    out.end = end;
+    return out;
+}
+
+fn got(n: Node, pos: i64) -> Result[Got, Fail] {
+    return Ok(Got { node: n, pos: pos });
+}
+
+fn failed(d: Diag, pos: i64) -> Result[Got, Fail] {
+    return Err(Fail { diag: d, pos: pos });
+}
+
+fn Toks.at(self, i: i64) -> Token {
+    if i < self.list.len() {
+        return self.list[i];
+    }
+    return self.list[self.list.len() - 1];
+}
+
+// What the token at `i` is: its text for keywords and punctuation, else what kind it is.
+fn Toks.shape(self, i: i64) -> str {
+    match self.at(i).kind {
+        Ident(name: _) => { return "ident"; }
+        Int(value: _) => { return "int"; }
+        Float(value: _) => { return "float"; }
+        Str(value: _) => { return "str"; }
+        Bytes(value: _) => { return "bytes"; }
+        Interp(parts: _) => { return "interp"; }
+        Fixed(text) => { return text; }
+        Eof => { return "eof"; }
+    }
+}
+
+fn Toks.start(self, i: i64) -> i64 {
+    return self.at(i).start;
+}
+
+fn Toks.end(self, i: i64) -> i64 {
+    return self.at(i).end;
+}
+
+fn Toks.name(self, i: i64) -> str {
+    match self.at(i).kind {
+        Ident(name) => { return name; }
+        Int(value: _) => { return ""; }
+        Float(value: _) => { return ""; }
+        Str(value: _) => { return ""; }
+        Bytes(value: _) => { return ""; }
+        Interp(parts: _) => { return ""; }
+        Fixed(text: _) => { return ""; }
+        Eof => { return ""; }
+    }
+}
+
+fn Toks.number(self, i: i64) -> i64 {
+    match self.at(i).kind {
+        Int(value) => { return value; }
+        Ident(name: _) => { return 0; }
+        Float(value: _) => { return 0; }
+        Str(value: _) => { return 0; }
+        Bytes(value: _) => { return 0; }
+        Interp(parts: _) => { return 0; }
+        Fixed(text: _) => { return 0; }
+        Eof => { return 0; }
+    }
+}
+
+// The value of a string or the text of a number: what a leaf of the tree holds.
+fn Toks.value(self, i: i64) -> str {
+    match self.at(i).kind {
+        Str(value) => { return value; }
+        Int(value) => { return "{value}"; }
+        Float(value) => { return "{value}"; }
+        Bytes(value) => { return value.hex(); }
+        Ident(name) => { return name; }
+        Interp(parts: _) => { return ""; }
+        Fixed(text) => { return text; }
+        Eof => { return ""; }
+    }
+}
+
+fn Toks.parts(self, i: i64) -> [Part] {
+    match self.at(i).kind {
+        Interp(parts) => { return parts; }
+        Ident(name: _) => { return []; }
+        Int(value: _) => { return []; }
+        Float(value: _) => { return []; }
+        Str(value: _) => { return []; }
+        Bytes(value: _) => { return []; }
+        Fixed(text: _) => { return []; }
+        Eof => { return []; }
+    }
+}
+
+// A float as Rust's `Display` writes it, which the compiler's messages use: every digit written
+// out, no exponent, and no `.0` on a whole number.
+fn rust_float(v: f64) -> str {
+    let text: str = "{v}";
+    let e: i64 = text.find("e") else {
+        if text.ends_with(".0") {
+            return text[0..text.len() - 2];
+        }
+        return text;
+    };
+    let mantissa: str = text[0..e];
+    let power: i64 = text[e + 1..text.len()].parse_i64() else {
+        panic("a float's exponent that is not a number");
+    };
+    var whole: str = mantissa;
+    var fraction: str = "";
+    let point: i64 = mantissa.find(".") else {
+        return mantissa;
+    };
+    whole = mantissa[0..point];
+    fraction = mantissa[point + 1..mantissa.len()];
+    var digits: str = whole + fraction;
+    while digits.len() > 1 && digits.ends_with("0") {
+        digits = digits[0..digits.len() - 1];
+    }
+    // The value is 0.digits times ten to `place`.
+    let place: i64 = power + whole.len();
+    if place >= digits.len() {
+        var out: str = digits;
+        for _ in digits.len()..place {
+            out = out + "0";
+        }
+        return out;
+    }
+    if place <= 0 {
+        var out: str = "0.";
+        for _ in place..0 {
+            out = out + "0";
+        }
+        return out + digits;
+    }
+    return digits[0..place] + "." + digits[place..digits.len()];
+}
+
+fn Toks.describe(self, i: i64) -> str {
+    match self.at(i).kind {
+        Ident(name) => { return "identifier `{name}`"; }
+        Int(value) => { return "integer `{value}`"; }
+        Float(value) => { return "float `{rust_float(value)}`"; }
+        Str(value: _) => { return "string literal"; }
+        Interp(parts: _) => { return "string literal"; }
+        Bytes(value: _) => { return "bytes literal"; }
+        Eof => { return "end of file"; }
+        Fixed(text) => { return "`{text}`"; }
+    }
+}
+
+fn Toks.prev(self, i: i64) -> i64 {
+    if i > 0 {
+        return i - 1;
+    }
+    return 0;
+}
+
+// Past the token at `i`, unless it is the end.
+fn Toks.next(self, i: i64) -> i64 {
+    if self.shape(i) == "eof" {
+        return i;
+    }
+    return i + 1;
+}
+
+fn Toks.span(self, i: i64) -> Node {
+    return span(start: self.start(i), end: self.end(i));
+}
+
+fn unexpected(t: Toks, at: i64, expected: str) -> Diag {
+    return diag(
+        code: "E0100",
+        start: t.start(at),
+        end: t.end(at),
+        message: "expected {expected}, found {t.describe(at)}",
+    );
+}
+
+fn expect(t: Toks, at: i64, tok: str) -> Result[Got, Fail] {
+    if t.shape(at) == tok {
+        return got(n: t.span(at), pos: t.next(at));
+    }
+    var d: Diag = unexpected(t: t, at: at, expected: "`{tok}`");
+    if tok == ";" {
+        // Where it is missing, not where the next line happens to start.
+        let p: i64 = t.prev(at);
+        d.start = t.start(p);
+        d.end = t.end(p);
+        d = d.fix(description: "add `;`", start: t.end(p), end: t.end(p), text: ";");
+    }
+    return failed(d: d, pos: at);
+}
+
+fn keyword_use(word: str) -> str {
+    var what: str = "it is part of the language's syntax";
+    if word == "unit" {
+        what = "it declares a unit of measure";
+    } else if word == "test" {
+        what = "it starts a test block";
+    } else if word == "self" {
+        what = "it names the value a method is called on";
+    } else if word == "result" {
+        what = "it names the result in an ensures clause";
+    } else if word == "allow" {
+        what = "it switches off a finding";
+    } else if word == "requires" || word == "ensures" {
+        what = "it starts a contract clause";
+    } else if word == "uses" {
+        what = "it lists a function's effects";
+    } else if word == "noalloc" {
+        what = "it promises a function does not allocate";
+    } else if word == "extern" {
+        what = "it declares a C function";
+    } else if word == "interface" {
+        what = "it declares an interface";
+    } else if word == "const" {
+        what = "it declares a constant";
+    } else if word == "import" {
+        what = "it imports a file";
+    } else if word == "pub" {
+        what = "it makes an item public";
+    } else if word == "true" || word == "false" {
+        what = "it is a bool value";
+    }
+    return "`{word}` is a keyword: {what}";
+}
+
+fn ident(t: Toks, at: i64, what: str) -> Result[Got, Fail] {
+    let k: str = t.shape(at);
+    if k == "ident" {
+        return got(
+            n: leaf(kind: "ident", start: t.start(at), end: t.end(at), text: t.name(at)),
+            pos: at + 1,
+        );
+    }
+    if k == "result" {
+        return failed(
+            d: unexpected(t: t, at: at, expected: what).note("`result` is reserved for ensures clauses"),
+            pos: at,
+        );
+    }
+    if is_keyword(k) {
+        let d: Diag = diag(
+            code: "E0100",
+            start: t.start(at),
+            end: t.end(at),
+            message: "expected {what}, found `{k}`, which is a keyword and cannot be a name",
+        );
+        return failed(d: d.note("{keyword_use(k)}; choose another name, such as `{k}_`"), pos: at);
+    }
+    return failed(d: unexpected(t: t, at: at, expected: what), pos: at);
+}
+
+// A struct's field or a method: any name, and `result` too.
+fn member(t: Toks, at: i64, what: str) -> Result[Got, Fail] {
+    if t.shape(at) == "result" {
+        return got(
+            n: leaf(kind: "ident", start: t.start(at), end: t.end(at), text: "result"),
+            pos: at + 1,
+        );
+    }
+    return ident(t: t, at: at, what: what);
+}
+
+// Just past the `}` that closes the first `{` of the item starting at `start`, or -1.
+fn item_end(t: Toks, start: i64) -> i64 {
+    var depth: i64 = 0;
+    for i in start..t.list.len() {
+        let k: str = t.shape(i);
+        if k == "{{" {
+            depth = depth + 1;
+        } else if k == "}}" && depth == 1 {
+            return i + 1;
+        } else if k == "}}" {
+            depth = hi(a: depth - 1, b: 0);
+        } else if k == "eof" {
+            return -1;
+        }
+    }
+    return -1;
+}
+
+fn at_sample(t: Toks, at: i64) -> bool {
+    return t.shape(at) == "ident" && t.name(at) == "sample" && t.shape(at + 1) == "fn";
+}
+
+// Where recovery stops skipping: a token that starts an item.
+fn stops(t: Toks, at: i64) -> bool {
+    let k: str = t.shape(at);
+    for w in ["eof", "struct", "enum", "unit", "const", "test", "allow", "import", "pub", "extern", "interface"] {
+        if k == w {
+            return true;
+        }
+    }
+    return (k == "fn" && t.shape(at + 1) != "(") || at_sample(t: t, at: at);
+}
+
+fn all_imports(items: [Node]) -> bool {
+    for i in items {
+        if i.kind != "import" {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The items of a file's tokens, and the first syntax error of each item that did not parse.
+pub fn parse(tokens: [Token]) -> Parsed {
+    let t: Toks = Toks { list: tokens };
+    var items: [Node] = [];
+    var errors: [Diag] = [];
+    var pos: i64 = 0;
+    while t.shape(pos) != "eof" {
+        let start: i64 = pos;
+        if t.shape(pos) == "import" && !all_imports(items) {
+            errors.push(diag(
+                code: "E0100",
+                start: t.start(pos),
+                end: t.end(pos),
+                message: "imports come before every other item",
+            ));
+        }
+        match item(t: t, at: pos) {
+            Ok(value) => {
+                items.push(value.node);
+                pos = value.pos;
+            }
+            Err(error) => {
+                errors.push(error.diag);
+                pos = hi(a: error.pos, b: start + 1);
+                // Past the braces the broken item opened, so a keyword inside it does not start
+                // another broken item and another error.
+                let end: i64 = item_end(t: t, start: start);
+                if end > pos {
+                    pos = end;
+                }
+                while !stops(t: t, at: pos) {
+                    pos = t.next(pos);
+                }
+            }
+        }
+    }
+    return Parsed {
+        file: node(kind: "file", start: 0, end: 0, text: "", kids: items),
+        errors: errors,
+    };
+}
+
+fn made_public(n: Node, start: i64, end: i64) -> Node {
+    var out: Node = n;
+    out.text = "pub";
+    out.start = lo(a: n.start, b: start);
+    out.end = hi(a: n.end, b: end);
+    return out;
+}
+
+fn sample_fn(t: Toks, at: i64, allows: [Node]) -> Result[Got, Fail] {
+    let f: Got = fn_decl(t: t, at: at + 1, allows: allows, external: false)?;
+    let n: Node = f.node.set(at: 15, kid: t.span(at));
+    return got(
+        n: n.spanned(start: lo(a: t.start(at), b: n.start), end: hi(a: t.end(at), b: n.end)),
+        pos: f.pos,
+    );
+}
+
+fn item(t: Toks, at: i64) -> Result[Got, Fail] {
+    if at_sample(t: t, at: at) {
+        return sample_fn(t: t, at: at, allows: []);
+    }
+    let k: str = t.shape(at);
+    if k == "import" {
+        return import_decl(t: t, at: at);
+    }
+    if k == "pub" {
+        let i: i64 = at + 1;
+        var g: Got = Got { node: none(), pos: i };
+        let w: str = t.shape(i);
+        if at_sample(t: t, at: i) {
+            g = sample_fn(t: t, at: i, allows: [])?;
+        } else if w == "unit" {
+            g = unit_decl(t: t, at: i)?;
+        } else if w == "const" {
+            g = const_decl(t: t, at: i)?;
+        } else if w == "struct" {
+            g = struct_decl(t: t, at: i)?;
+        } else if w == "enum" {
+            g = enum_decl(t: t, at: i)?;
+        } else if w == "fn" {
+            g = fn_decl(t: t, at: i, allows: [], external: false)?;
+        } else if w == "extern" {
+            g = extern_decl(t: t, at: i, allows: [])?;
+        } else if w == "interface" {
+            g = interface_decl(t: t, at: i)?;
+        } else {
+            return failed(
+                d: unexpected(t: t, at: i, expected: "`fn`, `sample fn`, `extern`, `struct`, `enum`, `interface`, `unit` or `const` after `pub`"),
+                pos: i,
+            );
+        }
+        return got(n: made_public(n: g.node, start: t.start(at), end: t.end(at)), pos: g.pos);
+    }
+    if k == "unit" {
+        return unit_decl(t: t, at: at);
+    }
+    if k == "const" {
+        return const_decl(t: t, at: at);
+    }
+    if k == "struct" {
+        return struct_decl(t: t, at: at);
+    }
+    if k == "enum" {
+        return enum_decl(t: t, at: at);
+    }
+    if k == "fn" {
+        return fn_decl(t: t, at: at, allows: [], external: false);
+    }
+    if k == "extern" {
+        return extern_decl(t: t, at: at, allows: []);
+    }
+    if k == "interface" {
+        return interface_decl(t: t, at: at);
+    }
+    if k == "allow" {
+        return allowed_item(t: t, at: at);
+    }
+    if k == "test" {
+        return test_decl(t: t, at: at);
+    }
+    return failed(
+        d: unexpected(t: t, at: at, expected: "`fn`, `sample fn`, `extern`, `struct`, `enum`, `interface`, `unit`, `test`, `allow`, `import` or `pub`"),
+        pos: at,
+    );
+}
+
+// `allow ...` lines, then the function or constant they are for.
+fn allowed_item(t: Toks, at: i64) -> Result[Got, Fail] {
+    var allows: [Node] = [];
+    var i: i64 = at;
+    while t.shape(i) == "allow" {
+        let a: Got = allow_decl(t: t, at: i)?;
+        allows.push(a.node);
+        i = a.pos;
+    }
+    var public: i64 = -1;
+    if t.shape(i) == "pub" {
+        public = i;
+        i = i + 1;
+    }
+    var before: str = "function";
+    if t.shape(i) == "const" {
+        before = "constant";
+    }
+    for a in allows {
+        if a.kids[1].kind == "at" {
+            let d: Diag = diag(
+                code: "E0100",
+                start: a.kids[1].start,
+                end: a.kids[1].end,
+                message: "`allow mutants at` goes before a statement, not before a {before}",
+            );
+            return failed(
+                d: d.note("before a function or a constant, `allow mutants \"why\"` covers all of it"),
+                pos: i,
+            );
+        }
+    }
+    var g: Got = Got { node: none(), pos: i };
+    if t.shape(i) == "const" {
+        // `mutate` changes a constant's value: an allow can excuse that, nothing else.
+        for a in allows {
+            let lint: Node = a.kids[0];
+            if lint.text != "mutants" {
+                return failed(
+                    d: diag(code: "E0100", start: lint.start, end: lint.end, message: "only `allow mutants` can go before a `const`, not `allow {lint.text}`"),
+                    pos: i,
+                );
+            }
+        }
+        g = const_decl(t: t, at: i)?;
+        g.node = g.node.set(at: 3, kid: list(allows));
+    } else if at_sample(t: t, at: i) {
+        g = sample_fn(t: t, at: i, allows: allows)?;
+    } else if t.shape(i) == "fn" {
+        g = fn_decl(t: t, at: i, allows: allows, external: false)?;
+    } else if t.shape(i) == "extern" {
+        g = extern_decl(t: t, at: i, allows: allows)?;
+    } else {
+        return failed(
+            d: unexpected(t: t, at: i, expected: "`fn`, `const` or another `allow` (an allow applies to the function or constant after it)"),
+            pos: i,
+        );
+    }
+    if public >= 0 {
+        g.node = made_public(n: g.node, start: t.start(public), end: t.end(public));
+    }
+    return Ok(g);
+}
+
+fn import_decl(t: Toks, at: i64) -> Result[Got, Fail] {
+    var i: i64 = at + 1;
+    var path: [Node] = [];
+    let first: Got = ident(t: t, at: i, what: "a module name")?;
+    path.push(first.node);
+    i = first.pos;
+    while t.shape(i) == "." {
+        i = i + 1;
+        if t.shape(i) == "{{" {
+            break;
+        }
+        let p: Got = ident(t: t, at: i, what: "a module name")?;
+        path.push(p.node);
+        i = p.pos;
+    }
+    if t.shape(i) != "{{" {
+        return failed(
+            d: unexpected(t: t, at: i, expected: "`.{{` and the names to import").note("imports list their names: import geometry.{{area, Shape}};"),
+            pos: i,
+        );
+    }
+    i = i + 1;
+    var names: [Node] = [];
+    while t.shape(i) != "}}" {
+        let n: Got = ident(t: t, at: i, what: "a name to import")?;
+        names.push(n.node);
+        i = n.pos;
+        if t.shape(i) != "," {
+            break;
+        }
+        i = i + 1;
+    }
+    let close: Got = expect(t: t, at: i, tok: "}}")?;
+    i = close.pos;
+    if names.len() == 0 {
+        let p: i64 = t.prev(i);
+        return failed(
+            d: diag(code: "E0100", start: t.start(p), end: t.end(p), message: "an import names at least one item"),
+            pos: i,
+        );
+    }
+    let end: Got = expect(t: t, at: i, tok: ";")?;
+    return got(
+        n: node(kind: "import", start: lo(a: t.start(at), b: end.node.start), end: hi(a: t.end(at), b: end.node.end), text: "", kids: [list(path), list(names)]),
+        pos: end.pos,
+    );
+}
+
+fn const_decl(t: Toks, at: i64) -> Result[Got, Fail] {
+    let name: Got = ident(t: t, at: at + 1, what: "constant name")?;
+    let colon: Got = expect(t: t, at: name.pos, tok: ":")?;
+    let ty: Got = type_of(t: t, at: colon.pos, effects: true)?;
+    let assign: Got = expect(t: t, at: ty.pos, tok: "=")?;
+    let value: Got = expr(t: t, at: assign.pos, s: true)?;
+    let end: Got = expect(t: t, at: value.pos, tok: ";")?;
+    return got(
+        n: node(kind: "const", start: lo(a: t.start(at), b: end.node.start), end: hi(a: t.end(at), b: end.node.end), text: "", kids: [name.node, ty.node, value.node, list([])]),
+        pos: end.pos,
+    );
+}
+
+fn unit_decl(t: Toks, at: i64) -> Result[Got, Fail] {
+    let name: Got = ident(t: t, at: at + 1, what: "unit name")?;
+    var i: i64 = name.pos;
+    var def: Node = none();
+    if t.shape(i) == "=" {
+        let u: Got = unit_expr(t: t, at: i + 1)?;
+        def = u.node;
+        i = u.pos;
+    }
+    let end: Got = expect(t: t, at: i, tok: ";")?;
+    return got(
+        n: node(kind: "unit", start: lo(a: t.start(at), b: end.node.start), end: hi(a: t.end(at), b: end.node.end), text: "", kids: [name.node, def]),
+        pos: end.pos,
+    );
+}
+
+fn unit_expr(t: Toks, at: i64) -> Result[Got, Fail] {
+    var i: i64 = at;
+    var terms: [Node] = [];
+    var sign: i64 = 1;
+    var first: bool = true;
+    while true {
+        if first && t.shape(i) == "int" && t.number(i) == 1 && t.shape(i + 1) == "/" {
+            // `1/s`
+            i = i + 1;
+        } else {
+            let name: Got = ident(t: t, at: i, what: "unit name")?;
+            i = name.pos;
+            var exp: i64 = 1;
+            if t.shape(i) == "^" {
+                i = i + 1;
+                let neg: bool = t.shape(i) == "-";
+                if neg {
+                    i = i + 1;
+                }
+                if t.shape(i) == "int" && t.number(i) > 0 && t.number(i) <= 64 {
+                    exp = t.number(i);
+                    if neg {
+                        exp = -exp;
+                    }
+                    i = i + 1;
+                } else {
+                    return failed(
+                        d: unexpected(t: t, at: i, expected: "an exponent between 1 and 64"),
+                        pos: i,
+                    );
+                }
+            }
+            terms.push(leaf(
+                kind: "term",
+                start: name.node.start,
+                end: name.node.end,
+                text: "{name.node.text} {exp * sign}",
+            ));
+        }
+        first = false;
+        if t.shape(i) == "*" {
+            i = i + 1;
+            sign = 1;
+        } else if t.shape(i) == "/" {
+            i = i + 1;
+            sign = -1;
+        } else {
+            break;
+        }
+    }
+    let p: i64 = t.prev(i);
+    return got(
+        n: node(kind: "unitexpr", start: lo(a: t.start(at), b: t.start(p)), end: hi(a: t.end(at), b: t.end(p)), text: "", kids: terms),
+        pos: i,
+    );
+}
+
+// A type; `effects` is false after `->`, where a function type takes no `uses` or `noalloc`.
+fn type_of(t: Toks, at: i64, effects: bool) -> Result[Got, Fail] {
+    if t.shape(at) == "(" {
+        let inner: Got = type_of(t: t, at: at + 1, effects: true)?;
+        var i: i64 = inner.pos;
+        if t.shape(i) == "," {
+            var parts: [Node] = [inner.node];
+            while t.shape(i) == "," {
+                let p: Got = type_of(t: t, at: i + 1, effects: true)?;
+                parts.push(p.node);
+                i = p.pos;
+            }
+            let end: Got = expect(t: t, at: i, tok: ")")?;
+            return got(
+                n: node(kind: "tuple", start: lo(a: t.start(at), b: end.node.start), end: hi(a: t.end(at), b: end.node.end), text: "", kids: parts),
+                pos: end.pos,
+            );
+        }
+        let end: Got = expect(t: t, at: i, tok: ")")?;
+        return got(
+            n: inner.node.spanned(start: lo(a: t.start(at), b: end.node.start), end: hi(a: t.end(at), b: end.node.end)),
+            pos: end.pos,
+        );
+    }
+    if t.shape(at) == "fn" {
+        return fn_type(t: t, at: at, effects: effects);
+    }
+    if t.shape(at) == "[" {
+        let elem: Got = type_of(t: t, at: at + 1, effects: true)?;
+        let end: Got = expect(t: t, at: elem.pos, tok: "]")?;
+        return got(
+            n: node(kind: "array", start: lo(a: t.start(at), b: end.node.start), end: hi(a: t.end(at), b: end.node.end), text: "", kids: [elem.node]),
+            pos: end.pos,
+        );
+    }
+    let name: Got = ident(t: t, at: at, what: "a type")?;
+    var i: i64 = name.pos;
+    var start: i64 = name.node.start;
+    var end: i64 = name.node.end;
+    var unit_: Node = none();
+    var args: [Node] = [];
+    if t.shape(i) == "[" {
+        i = i + 1;
+        // Brackets after f64 hold a unit; after any other name, type arguments.
+        if name.node.text == "f64" {
+            let u: Got = unit_expr(t: t, at: i)?;
+            unit_ = u.node;
+            i = u.pos;
+        } else {
+            while true {
+                let a: Got = type_of(t: t, at: i, effects: true)?;
+                args.push(a.node);
+                i = a.pos;
+                if t.shape(i) != "," {
+                    break;
+                }
+                i = i + 1;
+            }
+        }
+        let close: Got = expect(t: t, at: i, tok: "]")?;
+        i = close.pos;
+        start = lo(a: start, b: close.node.start);
+        end = hi(a: end, b: close.node.end);
+    }
+    return got(
+        n: node(kind: "named", start: start, end: end, text: "", kids: [name.node, unit_, list(args)]),
+        pos: i,
+    );
+}
+
+// `fn(T, U) -> R uses io noalloc`.
+fn fn_type(t: Toks, at: i64, effects: bool) -> Result[Got, Fail] {
+    let open: Got = expect(t: t, at: at + 1, tok: "(")?;
+    var i: i64 = open.pos;
+    var params: [Node] = [];
+    while t.shape(i) != ")" {
+        let p: Got = type_of(t: t, at: i, effects: true)?;
+        params.push(p.node);
+        i = p.pos;
+        if t.shape(i) != "," {
+            break;
+        }
+        i = i + 1;
+    }
+    let close: Got = expect(t: t, at: i, tok: ")")?;
+    i = close.pos;
+    var ret: Node = none();
+    if t.shape(i) == "->" {
+        let r: Got = type_of(t: t, at: i + 1, effects: false)?;
+        ret = r.node;
+        i = r.pos;
+    }
+    var fx: [Node] = [];
+    var no_alloc: Node = none();
+    if effects {
+        let u: Got = type_uses(t: t, at: i)?;
+        fx = u.node.kids;
+        i = u.pos;
+        if t.shape(i) == "noalloc" {
+            no_alloc = t.span(i);
+            i = i + 1;
+        }
+    }
+    let p: i64 = t.prev(i);
+    return got(
+        n: node(kind: "fntype", start: lo(a: t.start(at), b: t.start(p)), end: hi(a: t.end(at), b: t.end(p)), text: "", kids: [list(params), ret, list(fx), no_alloc]),
+        pos: i,
+    );
+}
+
+fn is_effect(name: str) -> bool {
+    return name == "io" || name == "fs" || name == "clock" || name == "random";
+}
+
+// `uses io, fs` inside a type, where a comma may also end the type: after a comma, only an effect
+// name continues the list.
+fn type_uses(t: Toks, at: i64) -> Result[Got, Fail] {
+    if t.shape(at) != "uses" {
+        return got(n: list([]), pos: at);
+    }
+    let first: Got = ident(t: t, at: at + 1, what: "an effect name")?;
+    var effects: [Node] = [first.node];
+    var i: i64 = first.pos;
+    while t.shape(i) == "," && t.shape(i + 1) == "ident" && is_effect(t.name(i + 1)) {
+        let u: Got = ident(t: t, at: i + 1, what: "an effect name")?;
+        effects.push(u.node);
+        i = u.pos;
+    }
+    return got(n: list(effects), pos: i);
+}
+
+// `[T: ordered + text, U]` after a declared name, or nothing.
+fn type_param_list(t: Toks, at: i64) -> Result[Got, Fail] {
+    if t.shape(at) != "[" {
+        return got(n: list([]), pos: at);
+    }
+    var i: i64 = at + 1;
+    var out: [Node] = [];
+    while t.shape(i) != "]" {
+        let name: Got = ident(t: t, at: i, what: "a type parameter name")?;
+        i = name.pos;
+        var constraints: [Node] = [];
+        if t.shape(i) == ":" {
+            let c: Got = ident(t: t, at: i + 1, what: "a constraint: ordered, text or key")?;
+            constraints.push(c.node);
+            i = c.pos;
+            while t.shape(i) == "+" {
+                let more: Got = ident(t: t, at: i + 1, what: "a constraint: ordered, text or key")?;
+                constraints.push(more.node);
+                i = more.pos;
+            }
+        }
+        out.push(bare(kind: "tparam", kids: [name.node, list(constraints)]));
+        if t.shape(i) != "," {
+            break;
+        }
+        i = i + 1;
+    }
+    let close: Got = expect(t: t, at: i, tok: "]")?;
+    i = close.pos;
+    if out.len() == 0 {
+        let p: i64 = t.prev(i);
+        return failed(
+            d: diag(code: "E0100", start: t.start(p), end: t.end(p), message: "`[]` declares no type parameters"),
+            pos: i,
+        );
+    }
+    return got(n: list(out), pos: i);
+}
+
+// A function's node, its parts in the order the test prints the compiler's.
+fn fn_node(start: i64, end: i64, parts: [Node]) -> Node {
+    return node(kind: "fn", start: start, end: end, text: "", kids: parts);
+}
+
+// `interface Name { fn m(self, ...) -> R uses ...; ... }`
+fn interface_decl(t: Toks, at: i64) -> Result[Got, Fail] {
+    let name: Got = ident(t: t, at: at + 1, what: "interface name")?;
+    let open: Got = expect(t: t, at: name.pos, tok: "{{")?;
+    var i: i64 = open.pos;
+    var methods: [Node] = [];
+    while t.shape(i) != "}}" {
+        if t.shape(i) != "fn" {
+            return failed(
+                d: unexpected(t: t, at: i, expected: "`fn` and a method signature ending in `;`, or `}}`"),
+                pos: i,
+            );
+        }
+        let fstart: i64 = i;
+        let mname: Got = member(t: t, at: i + 1, what: "method name")?;
+        i = mname.pos;
+        if t.shape(i) == "[" {
+            return failed(
+                d: unexpected(t: t, at: i, expected: "`(`").note("interface methods are not generic"),
+                pos: i,
+            );
+        }
+        let m: Node = mname.node;
+        let self_ty: Node = node(
+            kind: "named",
+            start: m.start,
+            end: m.end,
+            text: "",
+            kids: [leaf(kind: "ident", start: m.start, end: m.end, text: "Self"), none(), list([])],
+        );
+        let ps: Got = param_list(t: t, at: i, self_ty: self_ty)?;
+        i = ps.pos;
+        var ret: Node = none();
+        if t.shape(i) == "->" {
+            let r: Got = type_of(t: t, at: i + 1, effects: false)?;
+            ret = r.node;
+            i = r.pos;
+        }
+        let insert: i64 = t.end(t.prev(i));
+        let u: Got = uses_clause(t: t, at: i)?;
+        i = u.pos;
+        var no_alloc: Node = none();
+        if t.shape(i) == "noalloc" {
+            no_alloc = t.span(i);
+            i = i + 1;
+        }
+        let semi: Got = expect(t: t, at: i, tok: ";")?;
+        i = semi.pos;
+        let body: Node = node(
+            kind: "block",
+            start: semi.node.start,
+            end: semi.node.end,
+            text: "",
+            kids: [],
+        );
+        methods.push(fn_node(
+            start: lo(a: t.start(fstart), b: semi.node.start),
+            end: hi(a: t.end(fstart), b: semi.node.end),
+            parts: [m, list([]), ps.node, ret, u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), no_alloc, none(), list([]), list([]), none(), none(), body, list([]), none(), none()],
+        ));
+    }
+    let end: Got = expect(t: t, at: i, tok: "}}")?;
+    return got(
+        n: node(kind: "interface", start: lo(a: t.start(at), b: end.node.start), end: hi(a: t.end(at), b: end.node.end), text: "", kids: [name.node, list(methods)]),
+        pos: end.pos,
+    );
+}
+
+// `(a: T, b: U)`. With a `self_ty` other than `none`, a method's: the first parameter is `self`.
+fn param_list(t: Toks, at: i64, self_ty: Node) -> Result[Got, Fail] {
+    let open: Got = expect(t: t, at: at, tok: "(")?;
+    var i: i64 = open.pos;
+    var out: [Node] = [];
+    if self_ty.kind != "none" {
+        if t.shape(i) != "self" {
+            return failed(
+                d: unexpected(t: t, at: i, expected: "`self`: a method's first parameter is `self`"),
+                pos: i,
+            );
+        }
+        let s: i64 = t.start(i);
+        let e: i64 = t.end(i);
+        out.push(bare(
+            kind: "param",
+            kids: [leaf(kind: "ident", start: s, end: e, text: "self"), self_ty.spanned(start: s, end: e)],
+        ));
+        i = i + 1;
+        if t.shape(i) != "," {
+            let close: Got = expect(t: t, at: i, tok: ")")?;
+            return got(n: list(out), pos: close.pos);
+        }
+        i = i + 1;
+    } else if t.shape(i) == "self" {
+        return failed(
+            d: unexpected(t: t, at: i, expected: "a parameter name").note("`self` is the first parameter of a method: fn Type.name(self)"),
+            pos: i,
+        );
+    }
+    while t.shape(i) != ")" {
+        let name: Got = ident(t: t, at: i, what: "parameter name")?;
+        let colon: Got = expect(t: t, at: name.pos, tok: ":")?;
+        let ty: Got = type_of(t: t, at: colon.pos, effects: true)?;
+        out.push(bare(kind: "param", kids: [name.node, ty.node]));
+        i = ty.pos;
+        if t.shape(i) != "," {
+            break;
+        }
+        i = i + 1;
+    }
+    let close: Got = expect(t: t, at: i, tok: ")")?;
+    return got(n: list(out), pos: close.pos);
+}
+
+fn struct_decl(t: Toks, at: i64) -> Result[Got, Fail] {
+    let name: Got = ident(t: t, at: at + 1, what: "struct name")?;
+    let tps: Got = type_param_list(t: t, at: name.pos)?;
+    let open: Got = expect(t: t, at: tps.pos, tok: "{{")?;
+    var i: i64 = open.pos;
+    var fields: [Node] = [];
+    while t.shape(i) != "}}" {
+        let f: Got = member(t: t, at: i, what: "field name")?;
+        let colon: Got = expect(t: t, at: f.pos, tok: ":")?;
+        let ty: Got = type_of(t: t, at: colon.pos, effects: true)?;
+        fields.push(bare(kind: "field", kids: [f.node, ty.node]));
+        i = ty.pos;
+        if t.shape(i) != "," {
+            break;
+        }
+        i = i + 1;
+    }
+    let end: Got = expect(t: t, at: i, tok: "}}")?;
+    return got(
+        n: node(kind: "struct", start: lo(a: t.start(at), b: end.node.start), end: hi(a: t.end(at), b: end.node.end), text: "", kids: [name.node, tps.node, list(fields)]),
+        pos: end.pos,
+    );
+}
+
+fn enum_decl(t: Toks, at: i64) -> Result[Got, Fail] {
+    let name: Got = ident(t: t, at: at + 1, what: "enum name")?;
+    let tps: Got = type_param_list(t: t, at: name.pos)?;
+    let open: Got = expect(t: t, at: tps.pos, tok: "{{")?;
+    var i: i64 = open.pos;
+    var variants: [Node] = [];
+    while t.shape(i) != "}}" {
+        let vname: Got = ident(t: t, at: i, what: "variant name")?;
+        i = vname.pos;
+        var fields: [Node] = [];
+        if t.shape(i) == "(" {
+            i = i + 1;
+            while t.shape(i) != ")" {
+                let f: Got = ident(t: t, at: i, what: "field name")?;
+                i = f.pos;
+                if t.shape(i) != ":" {
+                    return failed(
+                        d: unexpected(t: t, at: i, expected: "`:` and a type").note("variant fields are named: Circle(radius: f64[m])"),
+                        pos: i,
+                    );
+                }
+                let ty: Got = type_of(t: t, at: i + 1, effects: true)?;
+                fields.push(bare(kind: "field", kids: [f.node, ty.node]));
+                i = ty.pos;
+                if t.shape(i) != "," {
+                    break;
+                }
+                i = i + 1;
+            }
+            let close: Got = expect(t: t, at: i, tok: ")")?;
+            i = close.pos;
+        }
+        let p: i64 = t.prev(i);
+        let v: Node = vname.node;
+        variants.push(node(
+            kind: "variant",
+            start: lo(a: v.start, b: t.start(p)),
+            end: hi(a: v.end, b: t.end(p)),
+            text: "",
+            kids: [v, list(fields)],
+        ));
+        if t.shape(i) != "," {
+            break;
+        }
+        i = i + 1;
+    }
+    if variants.len() == 0 {
+        return failed(
+            d: unexpected(t: t, at: i, expected: "a variant name").note("an enum needs at least one variant"),
+            pos: i,
+        );
+    }
+    let end: Got = expect(t: t, at: i, tok: "}}")?;
+    return got(
+        n: node(kind: "enum", start: lo(a: t.start(at), b: end.node.start), end: hi(a: t.end(at), b: end.node.end), text: "", kids: [name.node, tps.node, list(variants)]),
+        pos: end.pos,
+    );
+}
+
+// `uses io, fs`, or nothing: a node holding the list of effects and the clause's span or `none`.
+fn uses_clause(t: Toks, at: i64) -> Result[Got, Fail] {
+    if t.shape(at) != "uses" {
+        return got(n: bare(kind: "uses", kids: [list([]), none()]), pos: at);
+    }
+    let first: Got = ident(t: t, at: at + 1, what: "an effect name")?;
+    var effects: [Node] = [first.node];
+    var i: i64 = first.pos;
+    while t.shape(i) == "," {
+        let u: Got = ident(t: t, at: i + 1, what: "an effect name")?;
+        effects.push(u.node);
+        i = u.pos;
+    }
+    let p: i64 = t.prev(i);
+    let whole: Node = span(
+        start: lo(a: t.start(at), b: t.start(p)),
+        end: hi(a: t.end(at), b: t.end(p)),
+    );
+    return got(n: bare(kind: "uses", kids: [list(effects), whole]), pos: i);
+}
+
+fn allow_decl(t: Toks, at: i64) -> Result[Got, Fail] {
+    let lint: Got = ident(t: t, at: at + 1, what: "a lint name, such as `untested`")?;
+    var i: i64 = lint.pos;
+    var column: Node = none();
+    if t.shape(i) == "ident" && t.name(i) == "at" {
+        let word: i64 = i;
+        i = i + 1;
+        if t.shape(i) == "int" && t.number(i) >= 1 {
+            column = leaf(
+                kind: "at",
+                start: lo(a: t.start(word), b: t.start(i)),
+                end: hi(a: t.end(word), b: t.end(i)),
+                text: "{t.number(i)}",
+            );
+            i = i + 1;
+        } else {
+            return failed(
+                d: unexpected(t: t, at: i, expected: "a column, as mutate reports a survivor (file:line:column): allow mutants at 25 \"why\""),
+                pos: i,
+            );
+        }
+    }
+    if t.shape(i) != "str" {
+        return failed(
+            d: unexpected(t: t, at: i, expected: "the reason in quotes: allow untested \"why\""),
+            pos: i,
+        );
+    }
+    var reason: str = t.value(i);
+    let first: i64 = i;
+    var pieces: [Node] = [t.span(i)];
+    i = i + 1;
+    // A long reason goes on in strings on the next lines, joined by a space.
+    while t.shape(i) == "str" {
+        pieces.push(t.span(i));
+        reason = reason + " " + t.value(i);
+        i = i + 1;
+    }
+    let last: Node = pieces[pieces.len() - 1];
+    let rs: i64 = lo(a: t.start(first), b: last.start);
+    let re: i64 = hi(a: t.end(first), b: last.end);
+    return got(
+        n: node(kind: "allow", start: lo(a: t.start(at), b: rs), end: hi(a: t.end(at), b: re), text: reason, kids: [lint.node, column, span(start: rs, end: re), list(pieces)]),
+        pos: i,
+    );
+}
+
+// `extern ["file.c"] fn name(params) -> Ret uses ... noalloc;`: a C function, no body.
+fn extern_decl(t: Toks, at: i64, allows: [Node]) -> Result[Got, Fail] {
+    var i: i64 = at + 1;
+    var source: Node = none();
+    if t.shape(i) == "str" {
+        source = leaf(kind: "source", start: t.start(i), end: t.end(i), text: t.value(i));
+        i = i + 1;
+    }
+    if t.shape(i) != "fn" {
+        return failed(
+            d: unexpected(t: t, at: i, expected: "`fn`, or the C file in quotes: extern \"lib.c\" fn name(...)"),
+            pos: i,
+        );
+    }
+    let f: Got = fn_decl(t: t, at: i, allows: allows, external: true)?;
+    let n: Node = f.node.set(
+        at: 8,
+        kid: node(kind: "extern", start: t.start(at), end: t.end(at), text: "", kids: [source]),
+    );
+    return got(
+        n: n.spanned(start: lo(a: t.start(at), b: n.start), end: hi(a: t.end(at), b: n.end)),
+        pos: f.pos,
+    );
+}
+
+// A function; an extern's signature ends in `;` instead of a body.
+fn fn_decl(t: Toks, at: i64, allows: [Node], external: bool) -> Result[Got, Fail] {
+    let first: Got = ident(t: t, at: at + 1, what: "function name")?;
+    var name: Node = first.node;
+    let tps: Got = type_param_list(t: t, at: first.pos)?;
+    var type_params: [Node] = tps.node.kids;
+    var i: i64 = tps.pos;
+    // `fn Circle.area(self)`, `fn Stack[T].top(self)`: a method of that type.
+    var receiver: Node = none();
+    var self_ty: Node = none();
+    if t.shape(i) == "." {
+        i = i + 1;
+        var args: [Node] = [];
+        for p in type_params {
+            let pn: Node = p.kids[0];
+            args.push(node(
+                kind: "named",
+                start: pn.start,
+                end: pn.end,
+                text: "",
+                kids: [pn, none(), list([])],
+            ));
+        }
+        self_ty = node(
+            kind: "named",
+            start: name.start,
+            end: name.end,
+            text: "",
+            kids: [name, none(), list(args)],
+        );
+        receiver = bare(kind: "receiver", kids: [name, list(type_params)]);
+        let m: Got = member(t: t, at: i, what: "method name")?;
+        name = m.node;
+        let more: Got = type_param_list(t: t, at: m.pos)?;
+        type_params = type_params + more.node.kids;
+        i = more.pos;
+    }
+    let ps: Got = param_list(t: t, at: i, self_ty: self_ty)?;
+    i = ps.pos;
+    var ret: Node = none();
+    if t.shape(i) == "->" {
+        let r: Got = type_of(t: t, at: i + 1, effects: false)?;
+        ret = r.node;
+        i = r.pos;
+    }
+    let insert: i64 = t.end(t.prev(i));
+    let u: Got = uses_clause(t: t, at: i)?;
+    i = u.pos;
+    var no_alloc: Node = none();
+    if t.shape(i) == "noalloc" {
+        no_alloc = t.span(i);
+        i = i + 1;
+    }
+    if external {
+        if t.shape(i) == "requires" || t.shape(i) == "ensures" {
+            return failed(
+                d: unexpected(t: t, at: i, expected: "`;`").note("an extern function cannot have contracts: wrap it in an Anvil function that checks them"),
+                pos: i,
+            );
+        }
+        let semi: Got = expect(t: t, at: i, tok: ";")?;
+        let body: Node = node(
+            kind: "block",
+            start: semi.node.start,
+            end: semi.node.end,
+            text: "",
+            kids: [],
+        );
+        return got(
+            n: fn_node(start: lo(a: t.start(at), b: semi.node.start), end: hi(a: t.end(at), b: semi.node.end), parts: [name, list(type_params), ps.node, ret, u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), no_alloc, none(), list([]), list([]), none(), none(), body, list(allows), none(), receiver]),
+            pos: semi.pos,
+        );
+    }
+    var requires_: [Node] = [];
+    var ensures_: [Node] = [];
+    var steps: Node = none();
+    var allocs: Node = none();
+    while true {
+        let k: str = t.shape(i);
+        if (k == "requires" || k == "ensures") && (steps.kind != "none" || allocs.kind != "none") {
+            return failed(
+                d: diag(code: "E0100", start: t.start(i), end: t.end(i), message: "the steps and allocs clauses come after every other clause"),
+                pos: i,
+            );
+        }
+        if k == "ident" && (t.name(i) == "steps" || t.name(i) == "allocs") {
+            let n: str = t.name(i);
+            if (n == "steps" && steps.kind != "none") || (n == "allocs" && allocs.kind != "none") {
+                return failed(
+                    d: diag(code: "E0100", start: t.start(i), end: t.end(i), message: "a function has at most one {n} clause"),
+                    pos: i,
+                );
+            }
+            let e: Got = expr(t: t, at: i + 1, s: false)?;
+            if n == "steps" {
+                steps = e.node;
+            } else {
+                allocs = e.node;
+            }
+            i = e.pos;
+        } else if k == "requires" {
+            if ensures_.len() > 0 {
+                return failed(
+                    d: diag(code: "E0100", start: t.start(i), end: t.end(i), message: "requires clauses come before ensures clauses"),
+                    pos: i,
+                );
+            }
+            let e: Got = expr(t: t, at: i + 1, s: false)?;
+            requires_.push(e.node);
+            i = e.pos;
+        } else if k == "ensures" {
+            let e: Got = expr(t: t, at: i + 1, s: false)?;
+            ensures_.push(e.node);
+            i = e.pos;
+        } else {
+            break;
+        }
+    }
+    let body: Got = block(t: t, at: i)?;
+    return got(
+        n: fn_node(start: lo(a: t.start(at), b: body.node.start), end: hi(a: t.end(at), b: body.node.end), parts: [name, list(type_params), ps.node, ret, u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), no_alloc, none(), list(requires_), list(ensures_), steps, allocs, body.node, list(allows), none(), receiver]),
+        pos: body.pos,
+    );
+}
+
+fn test_decl(t: Toks, at: i64) -> Result[Got, Fail] {
+    var i: i64 = at + 1;
+    if t.shape(i) != "str" {
+        return failed(d: unexpected(t: t, at: i, expected: "a test name in quotes"), pos: i);
+    }
+    let name: str = t.value(i);
+    let name_span: Node = t.span(i);
+    i = i + 1;
+    var inputs: [Node] = [];
+    var ranges: [Node] = [];
+    if t.shape(i) == "for" {
+        i = i + 1;
+        if t.shape(i) == "ident" && t.name(i) == "all" {
+            i = i + 1;
+        } else {
+            return failed(
+                d: unexpected(t: t, at: i, expected: "`all`").note("a property test names its inputs: test \"name\" for all n: i64 {{ ... }}"),
+                pos: i,
+            );
+        }
+        while true {
+            let pname: Got = ident(t: t, at: i, what: "an input name")?;
+            let colon: Got = expect(t: t, at: pname.pos, tok: ":")?;
+            let ty: Got = type_of(t: t, at: colon.pos, effects: true)?;
+            inputs.push(bare(kind: "param", kids: [pname.node, ty.node]));
+            i = ty.pos;
+            if t.shape(i) == "in" {
+                let low: Got = bit_or(t: t, at: i + 1, s: false)?;
+                let dots: Got = expect(t: t, at: low.pos, tok: "..")?;
+                let high: Got = bit_or(t: t, at: dots.pos, s: false)?;
+                ranges.push(bare(kind: "range", kids: [low.node, high.node]));
+                i = high.pos;
+            } else {
+                ranges.push(none());
+            }
+            if t.shape(i) != "," {
+                break;
+            }
+            i = i + 1;
+        }
+    }
+    let insert: i64 = t.end(t.prev(i));
+    let u: Got = uses_clause(t: t, at: i)?;
+    let body: Got = block(t: t, at: u.pos)?;
+    return got(
+        n: node(kind: "test", start: lo(a: t.start(at), b: body.node.start), end: hi(a: t.end(at), b: body.node.end), text: name, kids: [name_span, list(inputs), list(ranges), u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), body.node]),
+        pos: body.pos,
+    );
+}
+
+fn block(t: Toks, at: i64) -> Result[Got, Fail] {
+    let open: Got = expect(t: t, at: at, tok: "{{")?;
+    var i: i64 = open.pos;
+    var stmts: [Node] = [];
+    while t.shape(i) != "}}" {
+        if t.shape(i) == "eof" {
+            return failed(d: unexpected(t: t, at: i, expected: "`}}`"), pos: i);
+        }
+        let s: Got = stmt(t: t, at: i)?;
+        stmts.push(s.node);
+        i = s.pos;
+    }
+    let close: Got = expect(t: t, at: i, tok: "}}")?;
+    return got(
+        n: node(kind: "block", start: lo(a: open.node.start, b: close.node.start), end: hi(a: open.node.end, b: close.node.end), text: "", kids: stmts),
+        pos: close.pos,
+    );
+}
+
+fn stmt(t: Toks, at: i64) -> Result[Got, Fail] {
+    var allows: [Node] = [];
+    var i: i64 = at;
+    while t.shape(i) == "allow" {
+        let a: Got = allow_decl(t: t, at: i)?;
+        i = a.pos;
+        let lint: Node = a.node.kids[0];
+        let column: Node = a.node.kids[1];
+        if column.kind == "at" && lint.text != "mutants" {
+            return failed(
+                d: diag(code: "E0100", start: column.start, end: column.end, message: "only `allow mutants` takes a column"),
+                pos: i,
+            );
+        }
+        if lint.text != "mutants" {
+            let d: Diag = diag(
+                code: "E0100",
+                start: lint.start,
+                end: lint.end,
+                message: "`allow {lint.text}` goes before a function",
+            );
+            return failed(d: d.note("only `allow mutants` can excuse a single statement"), pos: i);
+        }
+        allows.push(a.node);
+    }
+    let s: Got = bare_stmt(t: t, at: i)?;
+    return got(n: s.node.set(at: 0, kid: list(allows)), pos: s.pos);
+}
+
+// `else why { ... }` after a binding's value, or `none`.
+fn let_else_tail(t: Toks, at: i64) -> Result[Got, Fail] {
+    if t.shape(at) != "else" {
+        return got(n: none(), pos: at);
+    }
+    var i: i64 = at + 1;
+    var binding: Node = none();
+    if t.shape(i) != "{{" {
+        let b: Got = ident(t: t, at: i, what: "a name or `{{`")?;
+        binding = b.node;
+        i = b.pos;
+    }
+    let body: Got = block(t: t, at: i)?;
+    return got(n: bare(kind: "else", kids: [binding, body.node]), pos: body.pos);
+}
+
+// A statement's node: its allows come first, set by `stmt`.
+fn stmt_node(t: Toks, at: i64, pos: i64, kind: str, text: str, parts: [Node]) -> Result[Got, Fail] {
+    let p: i64 = t.prev(pos);
+    return got(
+        n: node(kind: kind, start: lo(a: t.start(at), b: t.start(p)), end: hi(a: t.end(at), b: t.end(p)), text: text, kids: [list([])] + parts),
+        pos: pos,
+    );
+}
+
+fn binding_stmt(t: Toks, at: i64) -> Result[Got, Fail] {
+    var mutable: str = "let";
+    if t.shape(at) == "var" {
+        mutable = "var";
+    }
+    let kw: Node = t.span(at);
+    var i: i64 = at + 1;
+    var kind: str = "let";
+    var names: Node = none();
+    if t.shape(i) == "(" {
+        kind = "letparts";
+        i = i + 1;
+        let first: Got = ident(t: t, at: i, what: "variable name")?;
+        var all: [Node] = [first.node];
+        i = first.pos;
+        while t.shape(i) == "," {
+            let n: Got = ident(t: t, at: i + 1, what: "variable name")?;
+            all.push(n.node);
+            i = n.pos;
+        }
+        let close: Got = expect(t: t, at: i, tok: ")")?;
+        i = close.pos;
+        names = list(all);
+        if t.shape(i) != ":" {
+            return failed(
+                d: unexpected(t: t, at: i, expected: "`:` and a type").note("every binding states its type: let (n, rest): (i64, str) = split(s);"),
+                pos: i,
+            );
+        }
+    } else {
+        let n: Got = ident(t: t, at: i, what: "variable name")?;
+        names = n.node;
+        i = n.pos;
+        if t.shape(i) != ":" {
+            return failed(
+                d: unexpected(t: t, at: i, expected: "`:` and a type").note("every binding states its type: let speed: f64[m/s] = 3.0[m/s];"),
+                pos: i,
+            );
+        }
+    }
+    let ty: Got = type_of(t: t, at: i + 1, effects: true)?;
+    let assign: Got = expect(t: t, at: ty.pos, tok: "=")?;
+    let init: Got = expr(t: t, at: assign.pos, s: true)?;
+    let otherwise: Got = let_else_tail(t: t, at: init.pos)?;
+    let semi: Got = expect(t: t, at: otherwise.pos, tok: ";")?;
+    return stmt_node(
+        t: t,
+        at: at,
+        pos: semi.pos,
+        kind: kind,
+        text: mutable,
+        parts: [kw, names, ty.node, init.node, otherwise.node],
+    );
+}
+
+// Whether `(start..end).reversed()` comes next: a `(` holding a range, then `.reversed()`.
+fn reversed_range_ahead(t: Toks, at: i64) -> bool {
+    if t.shape(at) != "(" {
+        return false;
+    }
+    var depth: i64 = 0;
+    var k: i64 = 0;
+    var range: bool = false;
+    while true {
+        let s: str = t.shape(at + k);
+        if s == "(" || s == "[" || s == "{{" {
+            depth = depth + 1;
+        } else if s == ")" || s == "]" || s == "}}" {
+            depth = hi(a: depth - 1, b: 0);
+            if depth == 0 {
+                break;
+            }
+        } else if s == ".." && depth == 1 {
+            range = true;
+        } else if s == "eof" {
+            return false;
+        }
+        k = k + 1;
+    }
+    return range && t.shape(at + k + 1) == "." && t.shape(at + k + 2) == "ident" && t.name(at + k + 2) == "reversed" && t.shape(at + k + 3) == "(" && t.shape(at + k + 4) == ")";
+}
+
+fn for_stmt(t: Toks, at: i64) -> Result[Got, Fail] {
+    var i: i64 = at + 1;
+    // `for (a, b) in xs`: each element, a tuple, taken apart as `let (a, b)` would.
+    var parts: [Node] = [];
+    var var_: Node = none();
+    if t.shape(i) == "(" {
+        let open: i64 = i;
+        let first: Got = ident(t: t, at: i + 1, what: "loop variable")?;
+        parts.push(first.node);
+        i = first.pos;
+        while t.shape(i) == "," {
+            let p: Got = ident(t: t, at: i + 1, what: "loop variable")?;
+            parts.push(p.node);
+            i = p.pos;
+        }
+        let close: Got = expect(t: t, at: i, tok: ")")?;
+        i = close.pos;
+        var_ = leaf(kind: "ident", start: t.start(open), end: t.end(open), text: "_");
+    } else {
+        let v: Got = ident(t: t, at: i, what: "loop variable")?;
+        var_ = v.node;
+        i = v.pos;
+    }
+    let in_: Got = expect(t: t, at: i, tok: "in")?;
+    i = in_.pos;
+    let range_note: str = "a range hands out one number at a time: `for i in a..b`; parts are for arrays of tuples";
+    // `(start..end).reversed()`: the same range, counting down.
+    if reversed_range_ahead(t: t, at: i) {
+        if parts.len() > 0 {
+            return failed(
+                d: unexpected(t: t, at: i, expected: "an array").note(range_note),
+                pos: i,
+            );
+        }
+        let s: Got = bit_or(t: t, at: i + 1, s: false)?;
+        let dots: Got = expect(t: t, at: s.pos, tok: "..")?;
+        let e: Got = bit_or(t: t, at: dots.pos, s: false)?;
+        i = e.pos;
+        for tok in [")", ".", "reversed", "(", ")"] {
+            if tok == "reversed" {
+                if t.shape(i) != "ident" || t.name(i) != "reversed" {
+                    return failed(d: unexpected(t: t, at: i, expected: "``"), pos: i);
+                }
+                i = i + 1;
+            } else {
+                let x: Got = expect(t: t, at: i, tok: tok)?;
+                i = x.pos;
+            }
+        }
+        let body: Got = block(t: t, at: i)?;
+        return stmt_node(
+            t: t,
+            at: at,
+            pos: body.pos,
+            kind: "for",
+            text: "reversed",
+            parts: [var_, s.node, e.node, body.node],
+        );
+    }
+    // A range's ends may hold any arithmetic or bit operation, as `0..n >> 1`.
+    let s: Got = bit_or(t: t, at: i, s: false)?;
+    i = s.pos;
+    if parts.len() > 0 && t.shape(i) == ".." {
+        return failed(d: unexpected(t: t, at: i, expected: "`{{`").note(range_note), pos: i);
+    }
+    if t.shape(i) == ".." {
+        let e: Got = bit_or(t: t, at: i + 1, s: false)?;
+        let body: Got = block(t: t, at: e.pos)?;
+        return stmt_node(
+            t: t,
+            at: at,
+            pos: body.pos,
+            kind: "for",
+            text: "",
+            parts: [var_, s.node, e.node, body.node],
+        );
+    }
+    let body: Got = block(t: t, at: i)?;
+    return stmt_node(
+        t: t,
+        at: at,
+        pos: body.pos,
+        kind: "foreach",
+        text: "",
+        parts: [var_, list(parts), s.node, body.node],
+    );
+}
+
+fn match_stmt(t: Toks, at: i64) -> Result[Got, Fail] {
+    let scrutinee: Got = expr(t: t, at: at + 1, s: false)?;
+    let open: Got = expect(t: t, at: scrutinee.pos, tok: "{{")?;
+    var i: i64 = open.pos;
+    var arms: [Node] = [];
+    while t.shape(i) != "}}" {
+        if t.shape(i) == "eof" {
+            return failed(d: unexpected(t: t, at: i, expected: "`}}`"), pos: i);
+        }
+        let a: Got = arm(t: t, at: i)?;
+        arms.push(a.node);
+        i = a.pos;
+    }
+    let close: Got = expect(t: t, at: i, tok: "}}")?;
+    return stmt_node(
+        t: t,
+        at: at,
+        pos: close.pos,
+        kind: "match",
+        text: "",
+        parts: [scrutinee.node, list(arms), close.node],
+    );
+}
+
+fn bare_stmt(t: Toks, at: i64) -> Result[Got, Fail] {
+    let k: str = t.shape(at);
+    if k == "let" || k == "var" {
+        return binding_stmt(t: t, at: at);
+    }
+    if k == "if" {
+        return if_stmt(t: t, at: at);
+    }
+    if k == "while" {
+        let cond: Got = expr(t: t, at: at + 1, s: false)?;
+        let body: Got = block(t: t, at: cond.pos)?;
+        return stmt_node(
+            t: t,
+            at: at,
+            pos: body.pos,
+            kind: "while",
+            text: "",
+            parts: [cond.node, body.node],
+        );
+    }
+    if k == "for" {
+        return for_stmt(t: t, at: at);
+    }
+    if k == "match" {
+        return match_stmt(t: t, at: at);
+    }
+    if k == "return" {
+        var i: i64 = at + 1;
+        var value: Node = none();
+        if t.shape(i) != ";" {
+            let v: Got = expr(t: t, at: i, s: true)?;
+            value = v.node;
+            i = v.pos;
+        }
+        let semi: Got = expect(t: t, at: i, tok: ";")?;
+        return stmt_node(t: t, at: at, pos: semi.pos, kind: "return", text: "", parts: [value]);
+    }
+    if k == "break" || k == "continue" {
+        let semi: Got = expect(t: t, at: at + 1, tok: ";")?;
+        return stmt_node(t: t, at: at, pos: semi.pos, kind: k, text: "", parts: []);
+    }
+    let e: Got = expr(t: t, at: at, s: true)?;
+    if t.shape(e.pos) == "=" {
+        let value: Got = expr(t: t, at: e.pos + 1, s: true)?;
+        // `x = f() else { ... };`: the value of an Option or a Result, as a `let` takes it.
+        let otherwise: Got = let_else_tail(t: t, at: value.pos)?;
+        let semi: Got = expect(t: t, at: otherwise.pos, tok: ";")?;
+        return stmt_node(
+            t: t,
+            at: at,
+            pos: semi.pos,
+            kind: "assign",
+            text: "",
+            parts: [e.node, value.node, otherwise.node],
+        );
+    }
+    let semi: Got = expect(t: t, at: e.pos, tok: ";")?;
+    return stmt_node(t: t, at: at, pos: semi.pos, kind: "exprstmt", text: "", parts: [e.node]);
+}
+
+// A variant and its fields, if listed: `Rect(width, height: h)` or `Empty`.
+fn alt(t: Toks, at: i64) -> Result[Got, Fail] {
+    let variant: Got = ident(t: t, at: at, what: "a variant name")?;
+    var i: i64 = variant.pos;
+    var fields: Node = none();
+    var fields_span: Node = span(start: variant.node.end, end: variant.node.end);
+    if t.shape(i) == "(" {
+        let open: Node = t.span(i);
+        i = i + 1;
+        var fs: [Node] = [];
+        while t.shape(i) != ")" {
+            let field: Got = ident(t: t, at: i, what: "a field name")?;
+            i = field.pos;
+            var binding: Node = none();
+            if t.shape(i) == ":" {
+                let b: Got = ident(t: t, at: i + 1, what: "a name or _")?;
+                binding = b.node;
+                i = b.pos;
+            }
+            let p: i64 = t.prev(i);
+            let f: Node = field.node;
+            fs.push(node(
+                kind: "patfield",
+                start: lo(a: f.start, b: t.start(p)),
+                end: hi(a: f.end, b: t.end(p)),
+                text: "",
+                kids: [f, binding],
+            ));
+            if t.shape(i) != "," {
+                break;
+            }
+            i = i + 1;
+        }
+        let close: Got = expect(t: t, at: i, tok: ")")?;
+        i = close.pos;
+        fields_span = span(
+            start: lo(a: open.start, b: close.node.start),
+            end: hi(a: open.end, b: close.node.end),
+        );
+        fields = list(fs);
+    }
+    return got(n: bare(kind: "alt", kids: [variant.node, fields, fields_span]), pos: i);
+}
+
+fn arm(t: Toks, at: i64) -> Result[Got, Fail] {
+    let first: Got = alt(t: t, at: at)?;
+    var i: i64 = first.pos;
+    var also: [Node] = [];
+    while t.shape(i) == "|" {
+        let a: Got = alt(t: t, at: i + 1)?;
+        also.push(a.node);
+        i = a.pos;
+    }
+    if t.shape(i) != "=>" {
+        return failed(
+            d: unexpected(t: t, at: i, expected: "`=>`").note("match arms look like: Circle(radius) => {{ ... }} or Red | Green => {{ ... }}"),
+            pos: i,
+        );
+    }
+    let body: Got = block(t: t, at: i + 1)?;
+    let variant: Node = first.node.kids[0];
+    return got(
+        n: node(kind: "arm", start: lo(a: variant.start, b: body.node.start), end: hi(a: variant.end, b: body.node.end), text: "", kids: [variant, list(also), first.node.kids[1], first.node.kids[2], body.node]),
+        pos: body.pos,
+    );
+}
+
+// `if c { a } else { b }`, or `else if`, as a value; the caller gives it its span.
+fn if_value(t: Toks, at: i64) -> Result[Got, Fail] {
+    let cond: Got = expr(t: t, at: at + 1, s: false)?;
+    let open: Got = expect(t: t, at: cond.pos, tok: "{{")?;
+    let then: Got = expr(t: t, at: open.pos, s: true)?;
+    let close: Got = expect(t: t, at: then.pos, tok: "}}")?;
+    var i: i64 = close.pos;
+    if t.shape(i) != "else" {
+        let note: str = "an `if` that gives a value has an `else`, and each branch is one expression";
+        return failed(d: unexpected(t: t, at: i, expected: "`else`").note(note), pos: i);
+    }
+    i = i + 1;
+    let start: i64 = i;
+    var otherwise: Node = none();
+    if t.shape(i) == "if" {
+        let inner: Got = if_value(t: t, at: i)?;
+        let p: i64 = t.prev(inner.pos);
+        otherwise = inner.node.spanned(
+            start: lo(a: t.start(start), b: t.start(p)),
+            end: hi(a: t.end(start), b: t.end(p)),
+        );
+        i = inner.pos;
+    } else {
+        let o: Got = expect(t: t, at: i, tok: "{{")?;
+        let e: Got = expr(t: t, at: o.pos, s: true)?;
+        let c: Got = expect(t: t, at: e.pos, tok: "}}")?;
+        otherwise = e.node;
+        i = c.pos;
+    }
+    return got(n: bare(kind: "ifvalue", kids: [cond.node, then.node, otherwise]), pos: i);
+}
+
+fn if_stmt(t: Toks, at: i64) -> Result[Got, Fail] {
+    let cond: Got = expr(t: t, at: at + 1, s: false)?;
+    let then: Got = block(t: t, at: cond.pos)?;
+    var i: i64 = then.pos;
+    var otherwise: Node = none();
+    if t.shape(i) == "else" {
+        i = i + 1;
+        if t.shape(i) == "if" {
+            let s: Got = if_stmt(t: t, at: i)?;
+            otherwise = s.node;
+            i = s.pos;
+        } else {
+            let b: Got = block(t: t, at: i)?;
+            otherwise = bare(kind: "elseblock", kids: [b.node]);
+            i = b.pos;
+        }
+    }
+    return stmt_node(
+        t: t,
+        at: at,
+        pos: i,
+        kind: "if",
+        text: "",
+        parts: [cond.node, then.node, otherwise],
+    );
+}
+
+// ---- expressions ----
+
+fn bin(op: str, l: Node, r: Node) -> Node {
+    return node(
+        kind: "binary",
+        start: lo(a: l.start, b: r.start),
+        end: hi(a: l.end, b: r.end),
+        text: op,
+        kids: [l, r],
+    );
+}
+
+// An expression; `s` is false where a `{` ends it, as after `if` and `while`.
+fn expr(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let first: Got = and(t: t, at: at, s: s)?;
+    var l: Node = first.node;
+    var i: i64 = first.pos;
+    while t.shape(i) == "||" {
+        let r: Got = and(t: t, at: i + 1, s: s)?;
+        l = bin(op: "||", l: l, r: r.node);
+        i = r.pos;
+    }
+    return got(n: l, pos: i);
+}
+
+fn and(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let first: Got = cmp(t: t, at: at, s: s)?;
+    var l: Node = first.node;
+    var i: i64 = first.pos;
+    while t.shape(i) == "&&" {
+        let r: Got = cmp(t: t, at: i + 1, s: s)?;
+        l = bin(op: "&&", l: l, r: r.node);
+        i = r.pos;
+    }
+    return got(n: l, pos: i);
+}
+
+fn is_cmp(k: str) -> bool {
+    return k == "==" || k == "!=" || k == "<" || k == "<=" || k == ">" || k == ">=";
+}
+
+fn cmp(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let l: Got = bit_or(t: t, at: at, s: s)?;
+    let op: str = t.shape(l.pos);
+    if !is_cmp(op) {
+        return Ok(l);
+    }
+    let r: Got = bit_or(t: t, at: l.pos + 1, s: s)?;
+    if is_cmp(t.shape(r.pos)) {
+        return Err(chained(t: t, at: r.pos, op: op, l: l.node, r: r.node, s: s));
+    }
+    return got(n: bin(op: op, l: l.node, r: r.node), pos: r.pos);
+}
+
+fn is_eq(o: str) -> bool {
+    return o == "==" || o == "!=";
+}
+
+fn wrap(a: Node, b: Node) -> [Edit] {
+    return [
+        Edit { start: a.start, end: a.start, text: "(" },
+        Edit { start: b.end, end: b.end, text: ")" },
+    ];
+}
+
+// E0391 for `l op r` followed by more comparisons, which it reads to offer parentheses.
+fn chained(t: Toks, at: i64, op: str, l: Node, r: Node, s: bool) -> Fail {
+    var ops: [str] = [op];
+    var parts: [Node] = [l, r];
+    var i: i64 = at;
+    while is_cmp(t.shape(i)) {
+        if ops.len() == 3 {
+            break;
+        }
+        ops.push(t.shape(i));
+        i = i + 1;
+        var stop: bool = false;
+        match bit_or(t: t, at: i, s: s) {
+            Ok(value) => {
+                parts.push(value.node);
+                i = value.pos;
+            }
+            Err(error) => {
+                i = error.pos;
+                stop = true;
+            }
+        }
+        if stop {
+            break;
+        }
+    }
+    let last: Node = parts[parts.len() - 1];
+    var d: Diag = diag(
+        code: "E0391",
+        start: lo(a: parts[0].start, b: last.start),
+        end: hi(a: parts[0].end, b: last.end),
+        message: "comparisons cannot be chained",
+    );
+    if ops.len() == 3 && parts.len() == 4 && is_eq(ops[1]) && !is_eq(ops[0]) && !is_eq(ops[2]) {
+        let o: str = ops[1];
+        d = d.fixed(
+            kind: "mechanical",
+            description: "compare the two comparisons: `(a < b) {o} (c < d)`",
+            edits: wrap(a: parts[0], b: parts[1]) + wrap(a: parts[2], b: parts[3]),
+        );
+    } else if ops.len() == 2 && parts.len() == 3 && is_eq(ops[0]) != is_eq(ops[1]) {
+        var edits: [Edit] = wrap(a: parts[1], b: parts[2]);
+        if is_eq(ops[1]) {
+            edits = wrap(a: parts[0], b: parts[1]);
+        }
+        d = d.fixed(
+            kind: "changes_meaning",
+            description: "compare the comparison's bool with the other side",
+            edits: edits,
+        );
+    } else {
+        var any_eq: bool = false;
+        for o in ops {
+            if is_eq(o) {
+                any_eq = true;
+            }
+        }
+        if !any_eq {
+            d = d.note("for a range, write a < b && b < c");
+        }
+    }
+    return Fail { diag: d, pos: i };
+}
+
+// Bit operators bind as in C and Rust: shifts tighter than `&`, then `^`, then `|`, all tighter
+// than comparisons.
+fn bit_or(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let first: Got = bit_xor(t: t, at: at, s: s)?;
+    var l: Node = first.node;
+    var i: i64 = first.pos;
+    while t.shape(i) == "|" {
+        let r: Got = bit_xor(t: t, at: i + 1, s: s)?;
+        l = bin(op: "|", l: l, r: r.node);
+        i = r.pos;
+    }
+    return got(n: l, pos: i);
+}
+
+fn bit_xor(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let first: Got = bit_and(t: t, at: at, s: s)?;
+    var l: Node = first.node;
+    var i: i64 = first.pos;
+    while t.shape(i) == "^" {
+        let r: Got = bit_and(t: t, at: i + 1, s: s)?;
+        l = bin(op: "^", l: l, r: r.node);
+        i = r.pos;
+    }
+    return got(n: l, pos: i);
+}
+
+fn bit_and(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let first: Got = shift(t: t, at: at, s: s)?;
+    var l: Node = first.node;
+    var i: i64 = first.pos;
+    while t.shape(i) == "&" {
+        let r: Got = shift(t: t, at: i + 1, s: s)?;
+        l = bin(op: "&", l: l, r: r.node);
+        i = r.pos;
+    }
+    return got(n: l, pos: i);
+}
+
+fn shift(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let first: Got = add_s(t: t, at: at, s: s)?;
+    var l: Node = first.node;
+    var i: i64 = first.pos;
+    while t.shape(i) == "<<" || t.shape(i) == ">>" {
+        let op: str = t.shape(i);
+        let r: Got = add_s(t: t, at: i + 1, s: s)?;
+        i = r.pos;
+        let beside: [Diag] = sum_beside_shift(op: op, l: l, r: r.node);
+        if beside.len() > 0 {
+            return failed(d: beside[0], pos: i);
+        }
+        l = bin(op: op, l: l, r: r.node);
+    }
+    return got(n: l, pos: i);
+}
+
+fn is_sum(e: Node) -> bool {
+    return e.kind == "binary" && (e.text == "+" || e.text == "-");
+}
+
+// E0395 for a `+` or `-` written beside a shift without parentheses, or nothing.
+fn sum_beside_shift(op: str, l: Node, r: Node) -> [Diag] {
+    var message: str = "";
+    var edits: [Edit] = [];
+    var other: [Edit] = [];
+    var other_text: str = "";
+    if is_sum(l) {
+        let o: str = l.text;
+        var what: str = "difference";
+        if o == "+" {
+            what = "sum";
+        }
+        message = "this shifts the {what}: `{o}` binds tighter than `{op}`";
+        edits = wrap(a: l.kids[0], b: l.kids[1]);
+        other = wrap(a: l.kids[1], b: r);
+        other_text = "shift only what follows `{o}`";
+    } else if is_sum(r) {
+        let o: str = r.text;
+        var what: str = "difference";
+        var then: str = "subtract from";
+        if o == "+" {
+            what = "sum";
+            then = "add to";
+        }
+        message = "this shifts by the {what}: `{o}` binds tighter than `{op}`";
+        edits = wrap(a: r.kids[0], b: r.kids[1]);
+        other = wrap(a: l, b: r.kids[0]);
+        other_text = "{then} what the shift gives";
+    } else {
+        return [];
+    }
+    let d: Diag = diag(code: "E0395", start: lo(a: l.start, b: r.start), end: hi(a: l.end, b: r.end), message: message).note("parenthesise the reading you mean").fixed(kind: "mechanical", description: "keep the reading it has", edits: edits).fixed(
+        kind: "changes_meaning",
+        description: other_text,
+        edits: other,
+    );
+    return [d];
+}
+
+fn add_s(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let first: Got = mul(t: t, at: at, s: s)?;
+    var l: Node = first.node;
+    var i: i64 = first.pos;
+    while t.shape(i) == "+" || t.shape(i) == "-" {
+        let op: str = t.shape(i);
+        let r: Got = mul(t: t, at: i + 1, s: s)?;
+        l = bin(op: op, l: l, r: r.node);
+        i = r.pos;
+    }
+    return got(n: l, pos: i);
+}
+
+fn mul(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let first: Got = unary(t: t, at: at, s: s)?;
+    var l: Node = first.node;
+    var i: i64 = first.pos;
+    while t.shape(i) == "*" || t.shape(i) == "/" || t.shape(i) == "%" {
+        let op: str = t.shape(i);
+        let r: Got = unary(t: t, at: i + 1, s: s)?;
+        l = bin(op: op, l: l, r: r.node);
+        i = r.pos;
+    }
+    return got(n: l, pos: i);
+}
+
+fn unary(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let op: str = t.shape(at);
+    if op != "-" && op != "!" && op != "~" {
+        return postfix(t: t, at: at, s: s);
+    }
+    let e: Got = unary(t: t, at: at + 1, s: s)?;
+    let start: i64 = lo(a: t.start(at), b: e.node.start);
+    let end: i64 = hi(a: t.end(at), b: e.node.end);
+    // `-1.abs()` negates what the call gives, as the call binds tighter; written next to the
+    // number, the minus reads as part of it, so the two readings are told apart.
+    if op == "-" && e.node.kind == "method" {
+        let receiver: Node = e.node.kids[0];
+        if (receiver.kind == "int" || receiver.kind == "float") && t.end(at) == receiver.start {
+            let method: str = e.node.kids[1].text;
+            let d: Diag = diag(code: "E0394", start: start, end: end, message: "`-` here negates what `.{method}(...)` gives, not the number before it").note("a call binds tighter than `-`: parenthesise the reading you mean").fixed(kind: "changes_meaning", description: "call it on the negative number", edits: [Edit { start: t.start(at), end: t.start(at), text: "(" }, Edit { start: receiver.end, end: receiver.end, text: ")" }]).fixed(
+                kind: "changes_meaning",
+                description: "negate the result",
+                edits: [Edit { start: t.end(at), end: t.end(at), text: "(" }, Edit { start: end, end: end, text: ")" }],
+            );
+            return failed(d: d, pos: e.pos);
+        }
+    }
+    return got(
+        n: node(kind: "unary", start: start, end: end, text: op, kids: [e.node]),
+        pos: e.pos,
+    );
+}
+
+fn postfix(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let first: Got = primary(t: t, at: at, s: s)?;
+    var e: Node = first.node;
+    var i: i64 = first.pos;
+    while true {
+        let k: str = t.shape(i);
+        if k == "." {
+            i = i + 1;
+            // `t.0`: a tuple's part, named by its place.
+            if t.shape(i) == "int" {
+                let f: Node = leaf(
+                    kind: "ident",
+                    start: t.start(i),
+                    end: t.end(i),
+                    text: "{t.number(i)}",
+                );
+                e = node(
+                    kind: "field",
+                    start: lo(a: e.start, b: f.start),
+                    end: hi(a: e.end, b: f.end),
+                    text: "",
+                    kids: [e, f],
+                );
+                i = i + 1;
+                continue;
+            }
+            let f: Got = member(t: t, at: i, what: "field or method name")?;
+            i = f.pos;
+            if t.shape(i) == "(" {
+                let a: Got = call_args(t: t, at: i + 1)?;
+                i = a.pos;
+                let p: i64 = t.prev(i);
+                e = node(
+                    kind: "method",
+                    start: lo(a: e.start, b: t.start(p)),
+                    end: hi(a: e.end, b: t.end(p)),
+                    text: "",
+                    kids: [e, f.node, a.node],
+                );
+            } else {
+                e = node(
+                    kind: "field",
+                    start: lo(a: e.start, b: f.node.start),
+                    end: hi(a: e.end, b: f.node.end),
+                    text: "",
+                    kids: [e, f.node],
+                );
+            }
+        } else if k == "[" {
+            let x: Got = expr(t: t, at: i + 1, s: true)?;
+            i = x.pos;
+            if t.shape(i) == ".." {
+                let to: Got = expr(t: t, at: i + 1, s: true)?;
+                let end: Got = expect(t: t, at: to.pos, tok: "]")?;
+                i = end.pos;
+                e = node(
+                    kind: "slice",
+                    start: lo(a: e.start, b: end.node.start),
+                    end: hi(a: e.end, b: end.node.end),
+                    text: "",
+                    kids: [e, x.node, to.node],
+                );
+                continue;
+            }
+            let end: Got = expect(t: t, at: i, tok: "]")?;
+            i = end.pos;
+            e = node(
+                kind: "index",
+                start: lo(a: e.start, b: end.node.start),
+                end: hi(a: e.end, b: end.node.end),
+                text: "",
+                kids: [e, x.node],
+            );
+        } else if k == "?" {
+            e = node(
+                kind: "try",
+                start: lo(a: e.start, b: t.start(i)),
+                end: hi(a: e.end, b: t.end(i)),
+                text: "",
+                kids: [e],
+            );
+            i = i + 1;
+        } else {
+            return got(n: e, pos: i);
+        }
+    }
+    return got(n: e, pos: i);
+}
+
+// `fn(x: i64) -> i64 uses io noalloc { body }`, as a declaration with an empty name.
+fn lambda(t: Toks, at: i64) -> Result[Got, Fail] {
+    let open: Got = expect(t: t, at: at + 1, tok: "(")?;
+    var i: i64 = open.pos;
+    var ps: [Node] = [];
+    while t.shape(i) != ")" {
+        let name: Got = ident(
+            t: t,
+            at: i,
+            what: "parameter name: a function literal names and types its parameters",
+        )?;
+        let colon: Got = expect(t: t, at: name.pos, tok: ":")?;
+        let ty: Got = type_of(t: t, at: colon.pos, effects: true)?;
+        ps.push(bare(kind: "param", kids: [name.node, ty.node]));
+        i = ty.pos;
+        if t.shape(i) != "," {
+            break;
+        }
+        i = i + 1;
+    }
+    let close: Got = expect(t: t, at: i, tok: ")")?;
+    i = close.pos;
+    var ret: Node = none();
+    if t.shape(i) == "->" {
+        let r: Got = type_of(t: t, at: i + 1, effects: false)?;
+        ret = r.node;
+        i = r.pos;
+    }
+    let insert: i64 = t.end(t.prev(i));
+    let u: Got = uses_clause(t: t, at: i)?;
+    i = u.pos;
+    var no_alloc: Node = none();
+    if t.shape(i) == "noalloc" {
+        no_alloc = t.span(i);
+        i = i + 1;
+    }
+    if t.shape(i) == "requires" || t.shape(i) == "ensures" {
+        return failed(
+            d: unexpected(t: t, at: i, expected: "`{{`").note("a function literal has no contracts: check its arguments in its body, or name the function"),
+            pos: i,
+        );
+    }
+    let body: Got = block(t: t, at: i)?;
+    return got(
+        n: fn_node(start: lo(a: t.start(at), b: body.node.start), end: hi(a: t.end(at), b: body.node.end), parts: [leaf(kind: "ident", start: t.start(at), end: t.end(at), text: ""), list([]), list(ps), ret, u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), no_alloc, none(), list([]), list([]), none(), none(), body.node, list([]), none(), none()]),
+        pos: body.pos,
+    );
+}
+
+// Call arguments after `(`, through `)`.
+fn call_args(t: Toks, at: i64) -> Result[Got, Fail] {
+    var i: i64 = at;
+    var out: [Node] = [];
+    while t.shape(i) != ")" {
+        var name: Node = none();
+        if t.shape(i) == "ident" && t.shape(i + 1) == ":" {
+            let n: Got = ident(t: t, at: i, what: "argument name")?;
+            name = n.node;
+            i = n.pos + 1;
+        }
+        let value: Got = expr(t: t, at: i, s: true)?;
+        out.push(bare(kind: "arg", kids: [name, value.node]));
+        i = value.pos;
+        if t.shape(i) != "," {
+            break;
+        }
+        i = i + 1;
+    }
+    let close: Got = expect(t: t, at: i, tok: ")")?;
+    return got(n: list(out), pos: close.pos);
+}
+
+fn interp(t: Toks, at: i64) -> Result[Got, Fail] {
+    var out: [Node] = [];
+    for part in t.parts(at) {
+        match part {
+            Lit(text) => { out.push(leaf(kind: "lit", start: 0, end: 0, text: text)); }
+            Code(tokens) => {
+                let sub: Toks = Toks { list: tokens };
+                match expr(t: sub, at: 0, s: true) {
+                    Ok(value) => {
+                        if sub.shape(value.pos) != "eof" {
+                            return failed(
+                                d: unexpected(t: sub, at: value.pos, expected: "`}}` to end the interpolation"),
+                                pos: at + 1,
+                            );
+                        }
+                        out.push(value.node);
+                    }
+                    Err(error) => { return failed(d: error.diag, pos: at + 1); }
+                }
+            }
+        }
+    }
+    return got(n: bare(kind: "interp", kids: out), pos: at + 1);
+}
+
+// `[a, b]`, `[k: v]` or `[:]`, from the `[`.
+fn brackets(t: Toks, at: i64) -> Result[Got, Fail] {
+    var i: i64 = at + 1;
+    if t.shape(i) == ":" && t.shape(i + 1) == "]" {
+        return got(n: bare(kind: "map", kids: []), pos: i + 2);
+    }
+    var elems: [Node] = [];
+    var entries: [Node] = [];
+    while t.shape(i) != "]" {
+        let x: Got = expr(t: t, at: i, s: true)?;
+        i = x.pos;
+        // The first element decides: `[k: v, ...]` is a map, `[x, ...]` an array.
+        if entries.len() > 0 || (elems.len() == 0 && t.shape(i) == ":") {
+            let colon: Got = expect(t: t, at: i, tok: ":")?;
+            let v: Got = expr(t: t, at: colon.pos, s: true)?;
+            entries.push(bare(kind: "entry", kids: [x.node, v.node]));
+            i = v.pos;
+        } else {
+            elems.push(x.node);
+        }
+        if t.shape(i) != "," {
+            break;
+        }
+        i = i + 1;
+    }
+    let close: Got = expect(t: t, at: i, tok: "]")?;
+    if entries.len() == 0 {
+        return got(n: bare(kind: "arraylit", kids: elems), pos: close.pos);
+    }
+    return got(n: bare(kind: "map", kids: entries), pos: close.pos);
+}
+
+fn parens(t: Toks, at: i64) -> Result[Got, Fail] {
+    let e: Got = expr(t: t, at: at + 1, s: true)?;
+    var i: i64 = e.pos;
+    if t.shape(i) == "," {
+        var parts: [Node] = [e.node];
+        while t.shape(i) == "," {
+            let p: Got = expr(t: t, at: i + 1, s: true)?;
+            parts.push(p.node);
+            i = p.pos;
+        }
+        let close: Got = expect(t: t, at: i, tok: ")")?;
+        return got(n: bare(kind: "tuplelit", kids: parts), pos: close.pos);
+    }
+    let close: Got = expect(t: t, at: i, tok: ")")?;
+    return got(n: bare(kind: "paren", kids: [e.node]), pos: close.pos);
+}
+
+// A name: a variable, a call, or with `s` a struct literal.
+fn named(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let name: Got = ident(t: t, at: at, what: "a name")?;
+    var i: i64 = name.pos;
+    if t.shape(i) == "(" {
+        let a: Got = call_args(t: t, at: i + 1)?;
+        return got(n: bare(kind: "call", kids: [name.node, a.node]), pos: a.pos);
+    }
+    if s && t.shape(i) == "{{" {
+        i = i + 1;
+        var fields: [Node] = [];
+        while t.shape(i) != "}}" {
+            let f: Got = member(t: t, at: i, what: "field name")?;
+            let colon: Got = expect(t: t, at: f.pos, tok: ":")?;
+            let v: Got = expr(t: t, at: colon.pos, s: true)?;
+            fields.push(bare(kind: "fieldinit", kids: [f.node, v.node]));
+            i = v.pos;
+            if t.shape(i) != "," {
+                break;
+            }
+            i = i + 1;
+        }
+        let close: Got = expect(t: t, at: i, tok: "}}")?;
+        return got(n: bare(kind: "structlit", kids: [name.node, list(fields)]), pos: close.pos);
+    }
+    return got(n: bare(kind: "name", kids: [name.node]), pos: i);
+}
+
+fn primary(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
+    let k: str = t.shape(at);
+    var g: Got = Got { node: none(), pos: at + 1 };
+    if k == "int" || k == "str" || k == "bytes" {
+        g.node = leaf(kind: k, start: 0, end: 0, text: t.value(at));
+    } else if k == "float" {
+        var unit_: Node = none();
+        if t.shape(at + 1) == "[" {
+            let u: Got = unit_expr(t: t, at: at + 2)?;
+            let close: Got = expect(t: t, at: u.pos, tok: "]")?;
+            unit_ = u.node;
+            g.pos = close.pos;
+        }
+        g.node = node(kind: "float", start: 0, end: 0, text: t.value(at), kids: [unit_]);
+    } else if k == "true" || k == "false" {
+        g.node = leaf(kind: "bool", start: 0, end: 0, text: k);
+    } else if k == "interp" {
+        g = interp(t: t, at: at)?;
+    } else if k == "[" {
+        g = brackets(t: t, at: at)?;
+    } else if k == "result" {
+        g.node = leaf(kind: "result", start: 0, end: 0, text: "");
+    } else if k == "self" {
+        g.node = bare(
+            kind: "name",
+            kids: [leaf(kind: "ident", start: t.start(at), end: t.end(at), text: "self")],
+        );
+    } else if k == "fn" {
+        let f: Got = lambda(t: t, at: at)?;
+        g = Got { node: bare(kind: "lambda", kids: [f.node]), pos: f.pos };
+    } else if k == "if" {
+        g = if_value(t: t, at: at)?;
+    } else if k == "(" {
+        g = parens(t: t, at: at)?;
+    } else if k == "ident" {
+        g = named(t: t, at: at, s: s)?;
+    } else {
+        return failed(d: unexpected(t: t, at: at, expected: "an expression"), pos: at);
+    }
+    let p: i64 = t.prev(g.pos);
+    return got(
+        n: g.node.spanned(start: lo(a: t.start(at), b: t.start(p)), end: hi(a: t.end(at), b: t.end(p))),
+        pos: g.pos,
+    );
+}
+
+// `\`, line breaks, tabs and control characters written as escapes, so a text stays on its line.
+fn escaped(text: str) -> str {
+    let b: bytes = text.to_bytes();
+    var plain: bool = true;
+    for i in 0..b.len() {
+        if b[i] < 32 || b[i] == 127 || b[i] == '\\' {
+            plain = false;
+        }
+    }
+    if plain {
+        return text;
+    }
+    var out: bytes = b"";
+    for i in 0..b.len() {
+        let c: i64 = b[i];
+        if c == '\\' {
+            out = out + "\\\\";
+        } else if c == '\n' {
+            out = out + "\\n";
+        } else if c == '\r' {
+            out = out + "\\r";
+        } else if c == '\t' {
+            out = out + "\\t";
+        } else if c < 32 || c == 127 {
+            out = out + "\\x" + c.to_byte().hex();
+        } else {
+            out = out + c.to_byte();
+        }
+    }
+    let s: str = out.to_str() else {
+        panic("an escaped text that is not UTF-8");
+    };
+    return s;
+}
+
+fn dump_node(n: Node, depth: i64) -> str {
+    var out: str = "";
+    for _ in 0..depth {
+        out = out + "  ";
+    }
+    out = out + "{n.kind} {n.start} {n.end} {escaped(n.text)}\n";
+    for k in n.kids {
+        out = out + dump_node(n: k, depth: depth + 1);
+    }
+    return out;
+}
+
+// What the compiler's front gives for `text` up to the syntax tree: the lexer's errors, or the
+// tree and the parser's errors, as the test prints the compiler's own.
+pub fn dump(text: str) -> str {
+    match lex_all(text) {
+        Ok(value) => {
+            let p: Parsed = parse(value);
+            return "tree\n" + dump_node(n: p.file, depth: 0) + "errors\n" + dump_errors(p.errors);
+        }
+        Err(error) => { return dump_errors(error); }
+    }
+}

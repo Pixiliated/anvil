@@ -28,13 +28,18 @@ pub struct Token {
     end: i64,
 }
 
-// A fix of an error: put `text` in place of the bytes from `start` up to `end`.
-pub struct Fix {
-    kind: str,
-    description: str,
+// One change of a fix: `text` in place of the bytes from `start` up to `end`.
+pub struct Edit {
     start: i64,
     end: i64,
     text: str,
+}
+
+// A fix of an error, `mechanical` or `changes_meaning`, made of edits.
+pub struct Fix {
+    kind: str,
+    description: str,
+    edits: [Edit],
 }
 
 // An error: its code, the bytes it is about, what is wrong, notes and fixes.
@@ -57,25 +62,31 @@ struct Lexed {
     next: i64,
 }
 
-fn diag(code: str, start: i64, end: i64, message: str) -> Diag {
+// An error with no notes or fixes yet.
+pub fn diag(code: str, start: i64, end: i64, message: str) -> Diag {
     return Diag { code: code, start: start, end: end, message: message, notes: [], fixes: [] };
 }
 
-fn Diag.note(self, text: str) -> Diag {
+// The error with one more note.
+pub fn Diag.note(self, text: str) -> Diag {
     var out: Diag = self;
     out.notes.push(text);
     return out;
 }
 
-fn Diag.fix(self, description: str, start: i64, end: i64, text: str) -> Diag {
-    var out: Diag = self;
-    out.fixes.push(Fix {
+// The error with one more mechanical fix of a single edit.
+pub fn Diag.fix(self, description: str, start: i64, end: i64, text: str) -> Diag {
+    return self.fixed(
         kind: "mechanical",
         description: description,
-        start: start,
-        end: end,
-        text: text,
-    });
+        edits: [Edit { start: start, end: end, text: text }],
+    );
+}
+
+// The error with one more fix of any kind and any number of edits.
+pub fn Diag.fixed(self, kind: str, description: str, edits: [Edit]) -> Diag {
+    var out: Diag = self;
+    out.fixes.push(Fix { kind: kind, description: description, edits: edits });
     return out;
 }
 
@@ -138,7 +149,8 @@ fn text_of(b: bytes) -> str {
     return s;
 }
 
-fn is_keyword(word: str) -> bool {
+// Whether the word is one of the language's keywords.
+pub fn is_keyword(word: str) -> bool {
     for k in ["allow", "import", "pub", "fn", "enum", "match", "let", "var", "if", "else", "while", "for", "in", "return", "break", "continue", "struct", "unit", "const", "test", "requires", "ensures", "uses", "noalloc", "extern", "interface", "self", "true", "false", "result"] {
         if k == word {
             return true;
@@ -854,11 +866,14 @@ fn dump_tokens(tokens: [Token]) -> str {
 // What `lex_all` gives for `text`, a line a token (or a line for each part of an error), as the
 // test prints the compiler's own.
 pub fn dump(text: str) -> str {
-    var errors: [Diag] = [];
     match lex_all(text) {
         Ok(value) => { return dump_tokens(value); }
-        Err(error) => { errors = error; }
+        Err(error) => { return dump_errors(error); }
     }
+}
+
+// Errors, a line for each part, as the tests print the compiler's own.
+pub fn dump_errors(errors: [Diag]) -> str {
     var out: str = "";
     for d in errors {
         out = out + "error {d.code} {d.start} {d.end}\nmessage {d.message}\n";
@@ -866,7 +881,10 @@ pub fn dump(text: str) -> str {
             out = out + "note {n}\n";
         }
         for f in d.fixes {
-            out = out + "fix {f.kind} {f.description}\nedit {f.start} {f.end} x{f.text.to_bytes().hex()}\n";
+            out = out + "fix {f.kind} {f.description}\n";
+            for e in f.edits {
+                out = out + "edit {e.start} {e.end} x{e.text.to_bytes().hex()}\n";
+            }
         }
     }
     return out;

@@ -888,6 +888,13 @@ Short records of choices that are not obvious from the code. Newest last.
   the aim is the same answers, and the difference is a finding, not something to hide.
 - **Keywords and punctuation as their text.** One `Fixed(text)` variant, not seventy: a match
   with no catch-all arm would have to list every one wherever a token is looked at.
+- **A uniform syntax tree.** parser.anv builds nodes of a kind, a span, a text and children, laid
+  out as the test lays out the compiler's typed tree: a typed tree would need every match over 21
+  expression and 12 statement kinds to list them all, and a formatter walks a uniform tree as
+  easily.
+- **An error carries where the parser was.** Recovery restarts from the error's position, so the
+  Anvil parser returns it with the diagnostic rather than only the diagnostic; the test's breaks
+  check that the position is the compiler's.
 - **Native for everything, the interpreter for some.** Interpreting all 4,400 texts takes minutes;
   the native build does them in seconds, and the interpreter still lexes the lexer's own source
   and 200 generated texts, so both backends are held to the compiler's answers.

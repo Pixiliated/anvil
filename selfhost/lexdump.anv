@@ -1,5 +1,5 @@
 // Prints what the Anvil lexer in lexer.anv gives for each file a list names, one path a line:
-// `file PATH`, then a line a token or a line for each part of an error. With no list, it lexes
+// `== PATH`, then a line a token or a line for each part of an error. With no list, it lexes
 // standard input instead.
 import lexer.{dump};
 
@@ -20,10 +20,10 @@ fn main() uses io, fs {
             continue;
         }
         let text: str = read_file(path) else {
-            print("file {path}\nunreadable");
+            print("== {path}\nunreadable");
             continue;
         };
-        print("file {path}");
+        print("== {path}");
         print_raw(dump(text));
     }
 }

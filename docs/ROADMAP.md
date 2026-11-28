@@ -431,20 +431,26 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
-## M100: Anvil in Anvil, the lexer
+## M100: Anvil in Anvil, the lexer and the parser
 - [x] selfhost/lexer.anv: the compiler's lexer written in Anvil, every token, span, error, note
   and fix; selfhost/lexdump.anv prints them
-- [x] crates/anvil_cli/tests/selfhost.rs compares it with the compiler's, byte for byte, on every
-  `.anv` file of the repository and 4,000 generated texts that reach every lexer error (native
-  build on all of them, the interpreter on the lexer's own source and 200 of the texts); the
-  first comparison found no difference
-- [ ] What writing it found: no constant arrays, so a keyword table is built on every call (40 KB
-  of release C for a 30-word list); an 850-line program is 1.8 MB of release C and over a minute
-  to build; `fmt` puts a `for` over a long array, a long `||` chain and a chain of methods on a
-  call each on one line (up to 346 columns); the compiler trims `{ }` in strings with Rust's
-  Unicode whitespace where `s.trim()` takes ASCII only; `?` only on a whole `let` value; no
-  let-else that keeps the error
-- [ ] Next: the parser, then the formatter, each compared the same way
+- [x] selfhost/parser.anv: the compiler's parser written in Anvil on that lexer, the whole syntax
+  tree with every span, every error with its notes and fixes, and recovery at the next item;
+  selfhost/parsedump.anv prints them
+- [x] crates/anvil_cli/tests/selfhost.rs compares each with the compiler's, byte for byte, on every
+  `.anv` file of the repository and 4,000 generated texts (lexer pieces; or items and statements,
+  whole and broken), the native build on all of them and the interpreter on the selfhost
+  sources and 200 of the texts; both agreed on their first comparison
+- [ ] What writing them found: no constant arrays, so a keyword table is built on every call (40
+  KB of release C for a 30-word list); an 850-line program is 1.8 MB of release C and over a
+  minute to build; `fmt` puts a `for` over a long array, a long `||` chain and a chain of methods
+  on a call each on one line (up to 346 columns); the compiler trims `{ }` in strings with Rust's
+  Unicode whitespace where `s.trim()` takes ASCII only, and writes a float in "found float" with
+  Rust's text (`2`, not `2.0`); a `{` token is written `"{{"`; with no catch-all arm, each of the
+  six questions a parser asks of a token is an eight-arm match; with no references, every parse
+  function hands its position back; `?` only on a whole `let` value; no let-else that keeps the
+  error
+- [ ] Next: the formatter on this parser, compared the same way
 
 ## M99: Places inside a product (v0.100)
 - [x] `r * k` and `r * k + c` below an `h * w` worked out before keep no overflow check, from `<`
