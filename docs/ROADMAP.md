@@ -431,6 +431,22 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M101: Checking, up to the types (v0.102)
+- [x] selfhost/check.anv: the program read as the compiler reads it before checking types (the
+  root and its modules depth first, the standard library, E0601 with why a file cannot be read,
+  E0605 with the cycle, module names from the root's directory, the order to check them in), the
+  doc examples of every function (E0100), and each error written as `anvil check` writes it;
+  selfhost/checkdump.anv prints it
+- [x] crates/anvil_cli/tests/selfhost.rs compares it with the compiler on every `.anv` file of the
+  repository and 800 generated programs (up to five files in two directories, imports forward,
+  back, missing and of the standard library; whole and broken items; examples of every shape),
+  native and interpreted; it agreed on its first comparison, and deliberate breaks are caught
+- [x] Every selfhost file checks on its own
+- [ ] Left from writing it: a file that cannot be read is said in the test's own words, as
+  `FileError` does not carry the system's message; no way to list a directory, so the standard
+  library's module names are written out
+- [ ] Next: the declarations (units, structs, enums, signatures, constants), then the bodies
+
 ## M100: Anvil in Anvil (v0.101)
 - [x] selfhost/lexer.anv: the compiler's lexer written in Anvil, every token, span, error, note
   and fix; selfhost/lexdump.anv prints them

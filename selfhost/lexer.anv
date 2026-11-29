@@ -49,6 +49,8 @@ pub struct Diag {
     end: i64,
     message: str,
     notes: [str],
+    // Where each note points, by its first byte, or -1 for a note about no place.
+    note_at: [i64],
     fixes: [Fix],
 }
 
@@ -64,13 +66,27 @@ struct Lexed {
 
 // An error with no notes or fixes yet.
 pub fn diag(code: str, start: i64, end: i64, message: str) -> Diag {
-    return Diag { code: code, start: start, end: end, message: message, notes: [], fixes: [] };
+    return Diag {
+        code: code,
+        start: start,
+        end: end,
+        message: message,
+        notes: [],
+        note_at: [],
+        fixes: [],
+    };
 }
 
 // The error with one more note.
 pub fn Diag.note(self, text: str) -> Diag {
+    return self.note_on(text: text, at: -1);
+}
+
+// The error with one more note about the place starting at byte `at` (-1: no place).
+pub fn Diag.note_on(self, text: str, at: i64) -> Diag {
     var out: Diag = self;
     out.notes.push(text);
+    out.note_at.push(at);
     return out;
 }
 
@@ -808,6 +824,12 @@ pub fn lex(text: str) -> Result[[Token], Diag] {
         ));
     }
     return lex_range(src: src, from: 0, to: src.b.len());
+}
+
+// The tokens of the bytes of `text` from `start` up to `end`, ending with an end-of-file token at
+// `end`, or the first error: what a doc example is lexed with.
+pub fn lex_between(text: str, start: i64, end: i64) -> Result[[Token], Diag] {
+    return lex_range(src: Src { text: text, b: text.to_bytes() }, from: start, to: end);
 }
 
 // The tokens of `text`, or its errors: every brace error in a string at once (each is blanked

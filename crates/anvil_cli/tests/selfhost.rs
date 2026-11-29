@@ -1117,3 +1117,203 @@ fn compare(expected: &[(String, String, String)], actual: &str, by: &str) {
     }
     assert_eq!(blocks.len(), expected.len(), "{by} printed more files than it was given");
 }
+
+/// Why a module cannot be read, in the words checkdump.anv gives for each `FileError`.
+fn read_why(e: &std::io::Error) -> String {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        NotFound => "not found",
+        IsADirectory => "is a directory",
+        NotADirectory => "a part of the path is not a directory",
+        PermissionDenied => "permission denied",
+        InvalidData => "not UTF-8 text",
+        _ => "cannot be read",
+    }
+    .to_string()
+}
+
+/// What the compiler says of the program rooted at `shown` before checking its types, as
+/// checkdump.anv prints its own: the errors as `anvil check` writes them, or the files in the
+/// order they would be checked.
+fn check_dump(shown: &str, text: &str) -> String {
+    let r = root();
+    let src = SourceFile::new(shown, text);
+    let load = |name: &str| std::fs::read_to_string(r.join(name)).map_err(|e| read_why(&e));
+    match anvil_front::read_program(&src, &load) {
+        (_, Ok(order)) => {
+            let named: Vec<String> = order.iter().map(|(file, name)| format!("{file} as `{name}`")).collect();
+            format!("to the checker: {}\n", named.join(", "))
+        }
+        (sources, Err(diags)) => anvil_ops::errors_text(&sources, &diags),
+    }
+}
+
+/// What goes in the files of the generated programs: whole items, and functions whose doc
+/// examples are each one expression (after `//` with no space, between Unicode spaces, above
+/// `allow` lines, with a comment after it, or not a doc for a blank line between).
+const CHECK_WHOLE: &[&str] = &[
+    "fn whole(n: i64) -> i64 {\n    return n + 1;\n}\n",
+    "// Doubles.\n// example: twice(2) == 4\nfn twice(n: i64) -> i64 {\n    return n * 2;\n}\n",
+    "//example: 1 == 1\nfn tight() {}\n",
+    "// example:\u{3000}1 == 1\u{a0}\nfn wide() {}\n",
+    "// example: 1 == 1\nallow untested \"a reason\"\nfn allowed() {}\n",
+    "// example: x\n\nfn apart() {}\n",
+    "// example: P { a: 1 }.a == 1\nfn literal() {}\n",
+    "// Of a point.\n// example: P { a: 2 }.get() == 2\nfn P.get(self) -> i64 {\n    return self.a;\n}\n",
+    "struct P {\n    a: i64,\n}\n",
+    "// example: 1 == 1 // and a comment\nfn commented() {}\n",
+    "// example: \"{x}\" == \"\"\nfn braced() {}\n",
+    "fn main() {}\n",
+];
+
+/// Pieces with an error: broken items, and examples that are none, two expressions, or do not
+/// lex or parse, also above `allow` lines, in CRLF, indented, or on a method.
+const CHECK_BROKEN: &[&str] = &[
+    "// example:\nfn none() {}\n",
+    "// example:\n// example:\n// example: 1 2\n// example:\nfn many() {}\n",
+    "// example:   \nfn spaces() {}\n",
+    "// example: 1 2\nfn two() {}\n",
+    "// example: \"open\nfn unclosed() {}\n",
+    "// example: a +\nfn half() {}\n",
+    "// example:\u{3000}\nfn wide_none() {}\n",
+    "// example:\nallow untested \"a reason\"\nallow mutants \"another\"\nfn allowed_twice() {}\n",
+    "// example: 1 == 1\r\n// example:\r\nfn crlf() {}\r\n",
+    "    // example:\nfn indented() {}\n",
+    "// Of a point.\n// example:\nfn P.size(self) -> i64 {\n    return self.a;\n}\n",
+    "// example: \"{\" == \"\"\nfn brace_error() {}\n",
+    "// example: 1 == 1;\nfn semi() {}\n",
+    "// example: é\nfn accent() {}\n",
+    "fn broken( {\n}\n",
+    "struct S { a i64 }\n",
+    "fn x() {\n    let = 1;\n}\n",
+    "@\n",
+    "fn f() {\n    let s: str = \"{\";\n}\n",
+];
+
+/// Generated programs of up to five files in two directories, importing each other, the standard
+/// library, and modules that are not there; each program's root is `main.anv` in its own directory.
+fn check_programs(work: &Path, count: usize) -> Vec<PathBuf> {
+    let mut x: u64 = 53;
+    let mut next = |n: usize| {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 33) as usize % n.max(1)
+    };
+    // Imports of files further down (there, so most programs are read whole), and one time in
+    // six one that is not there or goes back up, making a cycle.
+    let main = ["a", "b", "lib.c", "lib.d", "std.list"];
+    let a = ["b", "lib.c", "lib.d", "std.math"];
+    let b = ["lib.c", "lib.d", "std.set"];
+    let c = ["d", "std.text"];
+    let d = ["std.heap", "std.expect"];
+    let top_bad = ["std.lists", "std.math.deep", "nope", "lib.nope", "main", "a", "b"];
+    let below_bad = ["a", "e", "c", "d"];
+    let mut roots = Vec::new();
+    for k in 0..count {
+        let dir = work.join(format!("p{k:04}"));
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        for (file, good, bad) in [
+            ("main.anv", &main[..], &top_bad[..]),
+            ("a.anv", &a[..], &top_bad[..]),
+            ("b.anv", &b[..], &top_bad[..]),
+            ("lib/c.anv", &c[..], &below_bad[..]),
+            ("lib/d.anv", &d[..], &below_bad[..]),
+        ] {
+            if file != "main.anv" && next(8) == 0 {
+                continue;
+            }
+            let mut text = String::new();
+            for _ in 0..next(4) {
+                let module = if next(6) == 0 { bad[next(bad.len())] } else { good[next(good.len())] };
+                text.push_str(&format!("import {module}.{{thing}};\n"));
+            }
+            // Mostly whole files, so most programs reach the imports they make.
+            for _ in 0..next(6) {
+                let piece = if next(8) == 0 {
+                    CHECK_BROKEN[next(CHECK_BROKEN.len())]
+                } else {
+                    CHECK_WHOLE[next(CHECK_WHOLE.len())]
+                };
+                text.push_str(piece);
+            }
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        roots.push(dir.join("main.anv"));
+    }
+    roots
+}
+
+#[test]
+fn the_checks_before_types_written_in_anvil_say_what_the_compiler_does() {
+    let r = root();
+    let mut files = Vec::new();
+    for dir in ["examples", "tests", "bench", "crates/anvil_front/std", "selfhost"] {
+        programs(&r.join(dir), &mut files);
+    }
+    files.sort();
+    let work = std::env::temp_dir().join(format!("anvil-selfhost-check-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    files.extend(check_programs(&work, 800));
+    let mut expected = Vec::new();
+    for p in &files {
+        let text = std::fs::read_to_string(p).unwrap();
+        let shown = p.strip_prefix(&r).unwrap_or(p).to_string_lossy().replace('\\', "/");
+        let want = format!("== {shown}\n{}", check_dump(&shown, &text));
+        expected.push((shown, text, want));
+    }
+    // Most generated programs must get past their imports, and many must not.
+    let generated = &expected[expected.len() - 800..];
+    let reached = generated.iter().filter(|e| e.2.contains("to the checker: ")).count();
+    let two_deep = generated.iter().filter(|e| e.2.contains("as `lib.c`") || e.2.contains("as `lib.d`")).count();
+    let cycles = generated.iter().filter(|e| e.2.contains("error[E0605]")).count();
+    let missing = generated.iter().filter(|e| e.2.contains("error[E0601]")).count();
+    let examples = generated.iter().filter(|e| e.2.contains("example")).count();
+    let more = generated.iter().filter(|e| e.2.contains("... and ")).count();
+    assert!(
+        reached > 100 && two_deep > 50 && cycles > 50 && missing > 100 && examples > 100 && more > 10,
+        "the generated programs reach too little: {reached} reach the checker, {two_deep} with modules two \
+         deep, {cycles} cycles, {missing} missing modules, {examples} examples, {more} repeated errors"
+    );
+    let driver = "selfhost/checkdump.anv";
+    let exe = work.join(format!("checkdump{}", std::env::consts::EXE_SUFFIX));
+    let built = Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .args(["build", driver, "-o"])
+        .arg(&exe)
+        .current_dir(&r)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{driver} does not build: {}", String::from_utf8_lossy(&built.stderr));
+    let run_with = |list: &[(String, String, String)], how: &mut Command| -> String {
+        let text: String = list.iter().map(|e| format!("{}\n", e.0)).collect();
+        let list_path = work.join("files.txt");
+        std::fs::write(&list_path, &text).unwrap();
+        let out = how.arg(&list_path).arg("crates/anvil_front/std/").output().unwrap();
+        assert!(out.status.success(), "{driver} failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let native = run_with(&expected, Command::new(&exe).current_dir(&r));
+    let few: Vec<_> = expected
+        .iter()
+        .filter(|e| e.0.starts_with("selfhost/") || e.0.starts_with("tests/errors/E06") || e.0.contains("/p00"))
+        .cloned()
+        .collect();
+    assert!(few.len() > 100);
+    let interpreted =
+        run_with(&few, Command::new(env!("CARGO_BIN_EXE_anvil")).args(["run", driver, "--"]).current_dir(&r));
+    std::fs::remove_dir_all(&work).ok();
+    compare(&expected, &native, &format!("{driver}'s native build"));
+    compare(&few, &interpreted, &format!("{driver} interpreted"));
+}
+
+#[test]
+fn every_selfhost_file_checks_on_its_own() {
+    // An imported module's unused imports are reported only when it is checked as the root.
+    let r = root();
+    let mut files = Vec::new();
+    programs(&r.join("selfhost"), &mut files);
+    files.sort();
+    for f in files {
+        let shown = f.strip_prefix(&r).unwrap().to_string_lossy().replace('\\', "/");
+        let out = Command::new(env!("CARGO_BIN_EXE_anvil")).args(["check", &shown]).current_dir(&r).output().unwrap();
+        assert!(out.status.success(), "{shown} does not check alone:\n{}", String::from_utf8_lossy(&out.stdout));
+    }
+}

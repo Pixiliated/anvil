@@ -1,0 +1,25 @@
+// Prints what check.anv says of each program a list names, one root file a line: `== PATH`, then
+// every error found before types are checked, as `anvil check` writes them, or the files it would
+// check, in order. The second argument is the standard library's directory.
+import check.{dump};
+
+fn main() uses io, fs {
+    let paths: [str] = args();
+    if paths.len() < 2 {
+        panic("give a list of files and the standard library's directory");
+    }
+    let list: str = read_file(paths[0]) else {
+        panic("cannot read the list of files");
+    };
+    for path in list.split("\n") {
+        if path.len() == 0 {
+            continue;
+        }
+        let text: str = read_file(path) else {
+            print("== {path}\nunreadable");
+            continue;
+        };
+        print("== {path}");
+        print_raw(dump(root: path, text: text, std: paths[1]));
+    }
+}

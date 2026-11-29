@@ -1,7 +1,7 @@
 // Anvil's formatter, written in Anvil on parser.anv: the canonical layout of a file, or why it
 // cannot be laid out, and the E0110 a file not in that layout gets, as the compiler's own
 // (crates/anvil_front/src/fmt.rs) gives them; crates/anvil_cli/tests/selfhost.rs compares the two.
-import lexer.{Diag, Edit, Kind, Part, Span, Token, char_len, code_point, comments, diag, dump_errors, is_space, lex, lex_all};
+import lexer.{Diag, Kind, Span, Token, char_len, code_point, comments, diag, dump_errors, is_space, lex, lex_all};
 import parser.{Node, Parsed, parse};
 
 // Lines longer than this split a statement's list value, one element per line, and keep a match

@@ -1,0 +1,549 @@
+// What `anvil check` does before it checks types, written in Anvil: it reads the program's files
+// (the root and every module it imports, depth first), parses each, finds missing modules and
+// import cycles, reads the examples in the docs of its functions, and writes each error as the
+// compiler writes it, with the line, a caret under what it is about, notes and fixes.
+import lexer.{Diag, char_len, code_point, diag, is_space, lex_all, lex_between};
+import parser.{Node, Parsed, parse, parse_example};
+
+// How many errors that say the same thing are written out in full.
+const SAME_ERRORS: i64 = 2;
+
+// A file of the program: its name as the program names it, its text, and where each line starts.
+pub struct Source {
+    name: str,
+    text: str,
+    b: bytes,
+    starts: [i64],
+}
+
+// An error of the program and the file, by its place in the program's files, it is in.
+pub struct Found {
+    file: i64,
+    diag: Diag,
+}
+
+// What reading a program found: its files, each one's syntax tree (an empty `file` node where it
+// does not parse), its module name (`""` for the root) and the modules it imports, the order to
+// check them in (each after those it imports), and the errors.
+pub struct Program {
+    sources: [Source],
+    trees: [Node],
+    parsed: [bool],
+    names: [str],
+    imports: [[i64]],
+    order: [i64],
+    found: [Found],
+}
+
+// A program being read: what it holds so far, and each file's state on the depth-first walk
+// (0 not yet visited, 1 on the path being walked, 2 done) and the path itself.
+struct Loading {
+    p: Program,
+    root: str,
+    std: str,
+    state: [i64],
+    stack: [i64],
+}
+
+// The file holding `text`, named `name`.
+pub fn source(name: str, text: str) -> Source {
+    let b: bytes = text.to_bytes();
+    var starts: [i64] = [0];
+    for i in 0..b.len() {
+        if b[i] == '\n' {
+            starts.push(i + 1);
+        }
+    }
+    return Source { name: name, text: text, b: b, starts: starts };
+}
+
+// The 0-based index of the line holding byte `at`.
+fn Source.line_index(self, at: i64) -> i64 {
+    var lo: i64 = 0;
+    var hi: i64 = self.starts.len();
+    // The last line starting at or before `at`.
+    while hi - lo > 1 {
+        let mid: i64 = (lo + hi) / 2;
+        if self.starts[mid] <= at {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+// How many characters the bytes from `from` up to `to` hold.
+fn Source.chars(self, from: i64, to: i64) -> i64 {
+    var n: i64 = 0;
+    for i in from..to {
+        if (self.b[i] & 192) != 128 {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+// The 1-based line of byte `at`.
+fn Source.line(self, at: i64) -> i64 {
+    return self.line_index(at) + 1;
+}
+
+// The 1-based column of byte `at`, in characters.
+fn Source.col(self, at: i64) -> i64 {
+    let start: i64 = self.starts[self.line_index(at)];
+    var to: i64 = at;
+    if to > self.b.len() {
+        to = self.b.len();
+    }
+    return self.chars(from: start, to: to) + 1;
+}
+
+// The text of 1-based line `line`, without its line break.
+fn Source.line_text(self, line: i64) -> str {
+    let start: i64 = self.starts[line - 1];
+    var end: i64 = self.b.len();
+    if line < self.starts.len() {
+        end = self.starts[line];
+    }
+    while end > start && (self.b[end - 1] == '\n' || self.b[end - 1] == '\r') {
+        end = end - 1;
+    }
+    return self.text[start..end];
+}
+
+// `file:line:col` of byte `at`, as panics and notes name a place.
+fn Source.site(self, at: i64) -> str {
+    return "{self.name}:{self.line(at)}:{self.col(at)}";
+}
+
+fn repeated(text: str, n: i64) -> str {
+    var out: str = "";
+    for _i in 0..n {
+        out = out + text;
+    }
+    return out;
+}
+
+fn at_least_one(n: i64) -> i64 {
+    if n < 1 {
+        return 1;
+    }
+    return n;
+}
+
+// The error as `anvil check` writes it: the code and message, the place, the line with a caret
+// under what it is about, then its notes, its fixes and where to read more.
+pub fn render(src: Source, d: Diag) -> str {
+    let line: i64 = src.line(d.start);
+    let col: i64 = src.col(d.start);
+    let text: str = src.line_text(line);
+    let pad: str = repeated(text: " ", n: "{line}".len());
+    var out: str = "error[{d.code}]: {d.message}\n  --> {src.name}:{line}:{col}\n";
+    out = out + pad + " |\n{line} | " + text + "\n";
+    var width: i64 = 0;
+    if src.line(d.end) == line {
+        width = at_least_one(src.col(d.end) - col);
+    } else {
+        let b: bytes = text.to_bytes();
+        var chars: i64 = 0;
+        for i in 0..b.len() {
+            if (b[i] & 192) != 128 {
+                chars = chars + 1;
+            }
+        }
+        width = at_least_one(chars - (col - 1));
+    }
+    out = out + pad + " | " + repeated(text: " ", n: col - 1) + repeated(text: "^", n: width) + "\n";
+    for k in 0..d.notes.len() {
+        if d.note_at[k] >= 0 {
+            out = out + pad + " = note: " + d.notes[k] + " (" + src.site(d.note_at[k]) + ")\n";
+        } else {
+            out = out + pad + " = note: " + d.notes[k] + "\n";
+        }
+    }
+    for f in d.fixes {
+        var kind: str = "fix";
+        if f.kind == "changes_meaning" {
+            kind = "fix (changes meaning, check intent first)";
+        }
+        out = out + pad + " = " + kind + ": " + f.description + "\n";
+    }
+    return out + pad + " = see: anvil explain " + d.code + "\n";
+}
+
+// Every error as `anvil check` writes them: each in full, but no more than two that say the
+// same thing, with how many more there were, and then how many in all.
+pub fn rendered(sources: [Source], found: [Found]) -> str {
+    var out: str = "";
+    var codes: [str] = [];
+    var messages: [str] = [];
+    var counts: [i64] = [];
+    for f in found {
+        var at: i64 = -1;
+        for k in 0..codes.len() {
+            if at < 0 && codes[k] == f.diag.code && messages[k] == f.diag.message {
+                at = k;
+            }
+        }
+        if at < 0 {
+            codes.push(f.diag.code);
+            messages.push(f.diag.message);
+            counts.push(0);
+            at = codes.len() - 1;
+        }
+        counts[at] = counts[at] + 1;
+        if counts[at] <= SAME_ERRORS {
+            out = out + render(src: sources[f.file], d: f.diag) + "\n";
+        }
+    }
+    for k in 0..codes.len() {
+        if counts[k] > SAME_ERRORS {
+            out = out + "... and {counts[k] - SAME_ERRORS} more error[{codes[k]}]: {messages[k]}\n";
+        }
+    }
+    return out + "{found.len()} error(s)\n";
+}
+
+// The directory part of a file name, with its last `/`; `""` for a name with none.
+fn dir_of(file: str) -> str {
+    let b: bytes = file.to_bytes();
+    var i: i64 = b.len();
+    while i > 0 {
+        if b[i - 1] == '/' {
+            return file[0..i];
+        }
+        i = i - 1;
+    }
+    return "";
+}
+
+// The file that `import a.b` names in the file `importer`: `a/b.anv` beside it, or for `std.x`
+// the standard library's `std/x.anv`.
+fn module_file(importer: str, module: str) -> str {
+    if module.starts_with("std.") {
+        return "std/" + module[4..module.len()].replace(old: ".", new: "/") + ".anv";
+    }
+    return dir_of(importer) + module.replace(old: ".", new: "/") + ".anv";
+}
+
+// Why a file could not be read, in the words checks of this program are compared in.
+fn why(error: FileError) -> str {
+    if error == FileError.NotFound {
+        return "not found";
+    }
+    if error == FileError.IsDirectory {
+        return "is a directory";
+    }
+    if error == FileError.NotDirectory {
+        return "a part of the path is not a directory";
+    }
+    if error == FileError.Denied {
+        return "permission denied";
+    }
+    if error == FileError.NotText {
+        return "not UTF-8 text";
+    }
+    return "cannot be read";
+}
+
+// The text of the file `file`, from the standard library's directory `std` for `std/...`; or why
+// it cannot be read.
+fn read(file: str, std: str) -> Result[str, str] uses fs {
+    if file.starts_with("std/") {
+        let names: [str] = ["expect", "heap", "list", "math", "set", "text"];
+        var known: bool = false;
+        for n in names {
+            if file == "std/" + n + ".anv" {
+                known = true;
+            }
+        }
+        if !known {
+            return Err("the standard library has no such module; it has " + names.join(", "));
+        }
+        match read_file(std + file[3..file.len()]) {
+            Ok(text) => { return Ok(text); }
+            Err(error) => { return Err("{file}: {why(error)}"); }
+        }
+    }
+    match read_file(file) {
+        Ok(text) => { return Ok(text); }
+        Err(error) => { return Err("{file}: {why(error)}"); }
+    }
+}
+
+fn empty_tree() -> Node {
+    return Node { kind: "file", start: 0, end: 0, text: "", kids: [] };
+}
+
+// The program with one more file, named `name` in the program and holding `text`, parsed.
+fn Loading.add(self, file: str, name: str, text: str) -> Loading {
+    var l: Loading = self;
+    let index: i64 = l.p.sources.len();
+    var tree: Node = empty_tree();
+    var parsed: bool = false;
+    match lex_all(text) {
+        Ok(tokens) => {
+            let got: Parsed = parse(tokens);
+            if got.errors.len() == 0 {
+                tree = got.file;
+                parsed = true;
+            } else {
+                for d in got.errors {
+                    l.p.found.push(Found { file: index, diag: d });
+                }
+            }
+        }
+        Err(errors) => {
+            for d in errors {
+                l.p.found.push(Found { file: index, diag: d });
+            }
+        }
+    }
+    l.p.sources.push(source(name: file, text: text));
+    l.p.trees.push(tree);
+    l.p.parsed.push(parsed);
+    l.p.names.push(name);
+    l.p.imports.push([]);
+    l.state.push(0);
+    return l;
+}
+
+// The index of the file `file` in the program, or -1.
+fn Loading.index_of(self, file: str) -> i64 {
+    for i in 0..self.p.sources.len() {
+        if self.p.sources[i].name == file {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// The program with module `m` and everything it imports read, depth first: each module goes into
+// the order after the ones it imports.
+fn Loading.visit(self, m: i64) -> Loading uses fs {
+    var l: Loading = self;
+    l.state[m] = 1;
+    l.stack.push(m);
+    let tree: Node = l.p.trees[m];
+    for item in tree.kids {
+        if item.kind != "import" {
+            continue;
+        }
+        let path: [Node] = item.kids[0].kids;
+        var parts: [str] = [];
+        for p in path {
+            parts.push(p.text);
+        }
+        let module: str = parts.join(".");
+        let start: i64 = path[0].start;
+        let end: i64 = path[path.len() - 1].end;
+        let file: str = module_file(importer: l.p.sources[m].name, module: module);
+        var target: i64 = l.index_of(file);
+        if target < 0 {
+            match read(file: file, std: l.std) {
+                Ok(text) => {
+                    // A module is named by its path from the root's directory: `lib.shapes`.
+                    var rel: str = file;
+                    let dir: str = dir_of(l.root);
+                    if rel.starts_with(dir) {
+                        rel = rel[dir.len()..rel.len()];
+                    }
+                    if rel.ends_with(".anv") {
+                        rel = rel[0..rel.len() - 4];
+                    }
+                    target = l.p.sources.len();
+                    l = l.add(file: file, name: rel.replace(old: "/", new: "."), text: text);
+                }
+                Err(reason) => {
+                    let d: Diag = diag(code: "E0601", start: start, end: end, message: "cannot find module `{module}`").note(reason);
+                    l.p.found.push(Found { file: m, diag: d });
+                    continue;
+                }
+            }
+        }
+        if l.state[target] == 1 {
+            var chain: [str] = [];
+            var on: bool = false;
+            for s in l.stack {
+                if s == target {
+                    on = true;
+                }
+                if on {
+                    chain.push(l.p.sources[s].name);
+                }
+            }
+            chain.push(l.p.sources[target].name);
+            let d: Diag = diag(
+                code: "E0605",
+                start: start,
+                end: end,
+                message: "import cycle: " + chain.join(" -> "),
+            );
+            l.p.found.push(Found { file: m, diag: d });
+        } else if l.state[target] == 0 && l.p.parsed[target] {
+            l = l.visit(target);
+        }
+        l.p.imports[m].push(target);
+    }
+    l.stack.pop();
+    l.state[m] = 2;
+    l.p.order.push(m);
+    return l;
+}
+
+// The doc lines right above the line holding byte `at`, each with where its text starts (after
+// `//` and one space), top to bottom; `allow` lines and the strings that go on with their reasons
+// are passed over.
+fn lines_above(text: str, b: bytes, at: i64) -> [Line] {
+    var out: [Line] = [];
+    var line_start: i64 = at;
+    while line_start > 0 && b[line_start - 1] != '\n' {
+        line_start = line_start - 1;
+    }
+    while line_start > 0 {
+        var prev_start: i64 = line_start - 1;
+        while prev_start > 0 && b[prev_start - 1] != '\n' {
+            prev_start = prev_start - 1;
+        }
+        var end: i64 = line_start - 1;
+        while end > prev_start && b[end - 1] == '\r' {
+            end = end - 1;
+        }
+        let lead: i64 = space_end(b: b, from: prev_start, to: end);
+        let trimmed: str = text[lead..end];
+        if trimmed.starts_with("allow ") || trimmed.starts_with("\"") {
+            line_start = prev_start;
+            continue;
+        }
+        if !trimmed.starts_with("//") {
+            break;
+        }
+        var from: i64 = lead + 2;
+        if from < end && b[from] == ' ' {
+            from = from + 1;
+        }
+        out.push(Line { at: from, text: text[from..end] });
+        line_start = prev_start;
+    }
+    var top_down: [Line] = [];
+    var k: i64 = out.len();
+    while k > 0 {
+        k = k - 1;
+        top_down.push(out[k]);
+    }
+    return top_down;
+}
+
+// A doc line: where its text starts and the text.
+struct Line {
+    at: i64,
+    text: str,
+}
+
+// Where the white space (as the compiler trims it) starting at byte `from` ends, before `to`.
+fn space_end(b: bytes, from: i64, to: i64) -> i64 {
+    var i: i64 = from;
+    while i < to && is_space(code_point(b: b, at: i)) {
+        i = i + char_len(b[i]);
+    }
+    return i;
+}
+
+// Where the bytes from `from` up to `to` end without the white space at their end.
+fn text_end(b: bytes, from: i64, to: i64) -> i64 {
+    var end: i64 = from;
+    var i: i64 = from;
+    while i < to {
+        let n: i64 = char_len(b[i]);
+        if !is_space(code_point(b: b, at: i)) {
+            end = i + n;
+        }
+        i = i + n;
+    }
+    return end;
+}
+
+// The errors in the examples of the docs of a file's functions: a line `// example: EXPR` must
+// hold one expression.
+fn example_errors(src: Source, tree: Node) -> [Diag] {
+    var errors: [Diag] = [];
+    for item in tree.kids {
+        if item.kind != "fn" {
+            continue;
+        }
+        for line in lines_above(text: src.text, b: src.b, at: item.kids[0].start) {
+            if !line.text.starts_with("example:") {
+                continue;
+            }
+            let from: i64 = line.at + 8;
+            let to: i64 = line.at + line.text.len();
+            let start: i64 = space_end(b: src.b, from: from, to: to);
+            let end: i64 = text_end(b: src.b, from: start, to: to);
+            if start == end {
+                errors.push(diag(
+                    code: "E0100",
+                    start: start,
+                    end: end,
+                    message: "an example needs an expression after `example:`",
+                ));
+                continue;
+            }
+            match lex_between(text: src.text, start: start, end: end) {
+                Ok(tokens) => {
+                    match parse_example(tokens) {
+                        Ok(_) => {}
+                        Err(error) => { errors.push(error); }
+                    }
+                }
+                Err(error) => { errors.push(error); }
+            }
+        }
+    }
+    return errors;
+}
+
+// The program rooted at the file named `root`, holding `text`, with the modules it imports read
+// from beside it and the standard library's from the directory `std`. Syntax errors in any file,
+// missing modules and import cycles stop it before its examples are read, as the compiler stops
+// before checking types.
+pub fn load(root: str, text: str, std: str) -> Program uses fs {
+    let none: Program = Program {
+        sources: [],
+        trees: [],
+        parsed: [],
+        names: [],
+        imports: [],
+        order: [],
+        found: [],
+    };
+    var l: Loading = Loading { p: none, root: root, std: std, state: [], stack: [] };
+    l = l.add(file: root, name: "", text: text);
+    if l.p.parsed[0] {
+        l = l.visit(0);
+    }
+    if l.p.found.len() > 0 {
+        return l.p;
+    }
+    for i in 0..l.p.sources.len() {
+        for d in example_errors(src: l.p.sources[i], tree: l.p.trees[i]) {
+            l.p.found.push(Found { file: i, diag: d });
+        }
+    }
+    return l.p;
+}
+
+// What `anvil check` says of the program rooted at `root` while its errors are ones found before
+// checking types: every error written out, or, when there are none, `to the checker` and the files
+// in the order they would be checked, each with its module name.
+pub fn dump(root: str, text: str, std: str) -> str uses fs {
+    let p: Program = load(root: root, text: text, std: std);
+    if p.found.len() == 0 {
+        var names: [str] = [];
+        for k in p.order {
+            names.push(p.sources[k].name + " as `" + p.names[k] + "`");
+        }
+        return "to the checker: " + names.join(", ") + "\n";
+    }
+    return rendered(sources: p.sources, found: p.found);
+}

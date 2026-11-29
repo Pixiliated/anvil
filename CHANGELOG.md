@@ -3,6 +3,19 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.102.0
+- What `anvil check` does before it checks types, written in Anvil (selfhost/check.anv): reading
+  the program's files and every module they import, depth first, with missing modules (E0601),
+  the standard library's, import cycles (E0605) and the order to check them in; the examples in
+  the docs of functions (E0100); and every error written as `anvil check` writes it, with its
+  line, caret, notes, fixes and how many more say the same. Compared with the compiler byte for
+  byte on every program of the repository and 800 generated programs of up to five files.
+- The selfhost lexer and parser give a doc example's tokens and expression; their notes can name a
+  place.
+- `anvil_front::read_program` reads a program as checking does and stops where checking would
+  start; `anvil_ops::errors_text` is the text `anvil check` writes for a list of errors.
+- The selfhost files each check on their own (two had imports only their own check reports).
+
 ## 0.101.0
 - Anvil's formatter written in Anvil (selfhost/formatter.anv, on the self-hosted parser): every
   layout, every E0110 and E0111, compared with the compiler's byte for byte on the repository and

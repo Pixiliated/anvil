@@ -524,9 +524,15 @@ fn rendered(sources: &[SourceFile], diags: &[Diagnostic]) -> String {
 /// diagnostic's `file` indexes.
 pub(crate) fn diagnostics(sources: &[SourceFile], diags: &[Diagnostic]) -> Report {
     let ds: Vec<_> = diags.iter().map(|d| diag::to_json(&sources[d.file], d)).collect();
+    Report::failed(json!({ "ok": false, "diagnostics": ds }), errors_text(sources, diags), EXIT_FAILED)
+}
+
+/// What `anvil check` writes for compile errors: each rendered (no more than SAME_ERRORS saying
+/// the same thing), then how many there were.
+pub fn errors_text(sources: &[SourceFile], diags: &[Diagnostic]) -> String {
     let mut text = rendered(sources, diags);
     text.push_str(&format!("{} error(s)\n", diags.len()));
-    Report::failed(json!({ "ok": false, "diagnostics": ds }), text, EXIT_FAILED)
+    text
 }
 
 /// The program rooted at `file`, with the modules it imports read from under `root`.

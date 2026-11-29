@@ -877,6 +877,18 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M101
+
+- **Checking in layers, each compared whole.** The checker is 7,600 lines whose passes lean on
+  each other; a layer that stops where the compiler's would stop can be compared with it byte
+  for byte, where a half-written checker could only be compared on the programs it happens to
+  finish. The first layer stops where `analyze` would start checking types.
+- **The compiler gained a seam, not a mode.** `read_program` is the first half of `analyze`
+  split off, which `analyze` now calls; nothing checks types differently for the test.
+- **A file that cannot be read, in the test's words.** `FileError` says what went wrong but not
+  the system's message, which differs by platform; the test's loader names each `ErrorKind` as
+  check.anv names each `FileError`, so everything else is still the compiler's own text.
+
 ## M100
 
 - **Compared as text, not tokens.** The Anvil lexer and the compiler's each print one line a

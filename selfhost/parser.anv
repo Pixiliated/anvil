@@ -3,7 +3,7 @@
 // The tree is uniform: every node has a kind, the bytes it covers, a text and its children, laid
 // out as the test lays out the compiler's tree. A missing part is a `none` node, a sequence a
 // `list`, a place with nothing of its own a `span`.
-import lexer.{Diag, Edit, Kind, Part, Token, diag, dump_errors, lex_all};
+import lexer.{Diag, Edit, Part, Token, diag, dump_errors, lex_all};
 
 // What a token is, as a number: its kinds, then punctuation, the comparisons and the keywords,
 // each run in order, so a run is tested by range.
@@ -972,6 +972,25 @@ fn all_imports(items: [Node]) -> bool {
 }
 
 // The items of a file's tokens, and the first syntax error of each item that did not parse.
+// A doc example's tokens as one expression, or why they are not one.
+pub fn parse_example(tokens: [Token]) -> Result[Node, Diag] {
+    let t: Toks = toks(tokens);
+    match expr(t: t, at: 0, s: true) {
+        Ok(value) => {
+            if t.code(value.pos) != EOF {
+                return Err(diag(
+                    code: "E0100",
+                    start: t.start(value.pos),
+                    end: t.end(value.pos),
+                    message: "an example is one expression, and this comes after it",
+                ));
+            }
+            return Ok(value.node);
+        }
+        Err(error) => { return Err(error.diag); }
+    }
+}
+
 pub fn parse(tokens: [Token]) -> Parsed {
     let t: Toks = toks(tokens);
     var items: [Node] = [];

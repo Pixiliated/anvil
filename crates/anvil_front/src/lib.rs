@@ -105,7 +105,37 @@ pub fn analyze_with(src: &SourceFile, load: Load) -> (Vec<SourceFile>, check::An
     analyze_lines(src, load, false)
 }
 
-fn analyze_lines(src: &SourceFile, load: Load, lines: bool) -> (Vec<SourceFile>, check::Analysis) {
+/// A program read before its types are checked: every file, parsed, in the order to check them,
+/// with each file's doc examples as tests.
+struct Read {
+    sources: Vec<SourceFile>,
+    asts: Vec<ast::File>,
+    names: Vec<String>,
+    imports: Vec<Vec<usize>>,
+    c_files: Vec<CFiles>,
+    order: Vec<usize>,
+    examples: Vec<Vec<ast::TestDecl>>,
+}
+
+/// The files of a program in the order they are checked, each with its module name, or the
+/// errors that stop reading it.
+pub type ReadOrder = Result<Vec<(String, String)>, Vec<Diagnostic>>;
+
+/// Reads the program rooted at `src` as `analyze_with` does before checking its types: the files
+/// in the order they would be checked, each with its module name (`""` for the root), or the
+/// errors that stop it first (syntax errors in any file, missing modules, import cycles, then
+/// examples that are not one expression). What selfhost/check.anv is compared with.
+pub fn read_program(src: &SourceFile, load: Load) -> (Vec<SourceFile>, ReadOrder) {
+    match read(src, load) {
+        Ok(r) => {
+            let order = r.order.iter().map(|m| (r.sources[*m].name.clone(), r.names[*m].clone())).collect();
+            (r.sources, Ok(order))
+        }
+        Err((sources, diags)) => (sources, Err(diags)),
+    }
+}
+
+fn read(src: &SourceFile, load: Load) -> Result<Read, (Vec<SourceFile>, Vec<Diagnostic>)> {
     let mut l = Loading {
         load,
         root: src.name.clone(),
@@ -132,8 +162,7 @@ fn analyze_lines(src: &SourceFile, load: Load, lines: bool) -> (Vec<SourceFile>,
         l.visit(0);
     }
     if !l.diags.is_empty() {
-        let a = check::Analysis { program: None, diags: l.diags, facts: check::Facts::default() };
-        return (l.sources, a);
+        return Err((l.sources, l.diags));
     }
     let asts: Vec<ast::File> = l.asts.into_iter().map(|a| a.expect("parsed")).collect();
     // Each file's doc examples become tests of it (run when it is the root).
@@ -148,22 +177,40 @@ fn analyze_lines(src: &SourceFile, load: Load, lines: bool) -> (Vec<SourceFile>,
         }));
     }
     if !bad.is_empty() {
-        let a = check::Analysis { program: None, diags: bad, facts: check::Facts::default() };
-        return (l.sources, a);
+        return Err((l.sources, bad));
     }
-    let modules: Vec<check::Module> = (0..l.sources.len())
+    Ok(Read {
+        sources: l.sources,
+        asts,
+        names: l.names,
+        imports: l.imports,
+        c_files: l.c_files,
+        order: l.order,
+        examples,
+    })
+}
+
+fn analyze_lines(src: &SourceFile, load: Load, lines: bool) -> (Vec<SourceFile>, check::Analysis) {
+    let r = match read(src, load) {
+        Ok(r) => r,
+        Err((sources, diags)) => {
+            let a = check::Analysis { program: None, diags, facts: check::Facts::default() };
+            return (sources, a);
+        }
+    };
+    let modules: Vec<check::Module> = (0..r.sources.len())
         .map(|i| check::Module {
-            src: &l.sources[i],
-            file: &asts[i],
-            name: l.names[i].clone(),
-            imports: l.imports[i].clone(),
-            c_files: l.c_files[i].clone(),
-            examples: &examples[i],
+            src: &r.sources[i],
+            file: &r.asts[i],
+            name: r.names[i].clone(),
+            imports: r.imports[i].clone(),
+            c_files: r.c_files[i].clone(),
+            examples: &r.examples[i],
         })
         .collect();
-    let a = check::analyze_modules(&modules, &l.order, lines);
+    let a = check::analyze_modules(&modules, &r.order, lines);
     drop(modules);
-    (l.sources, a)
+    (r.sources, a)
 }
 
 /// The file that `import shapes.circle` names in the file `importer`: `shapes/circle.anv` in the
