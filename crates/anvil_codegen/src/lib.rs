@@ -448,7 +448,13 @@ fn compile(
                 continue;
             }
             let types: Vec<Ty> = f.locals.iter().map(|l| l.ty.clone()).collect();
-            if let Some(bound) = range::small_bound(&types, f) {
+            // A copy doubles the code for the checks it leaves out: worth it while the function is
+            // small for each (Fibonacci's 13 words leave out 2), never for a parser's step of
+            // structs that leaves out one `i + 1`.
+            let bound = range::small_bound(&types, f)
+                .filter(|(_, gain)| code_words(program, f) <= SMALL_WORDS_PER_CHECK * gain)
+                .map(|(b, _)| b);
+            if let Some(bound) = bound {
                 let sig = be.func_signature(program, f);
                 let name = format!("anv{i}_{}_small", symbol_part(&f.name));
                 let small = be.module.declare_function(&name, Linkage::Local, &sig).map_err(|e| e.to_string())?;
@@ -1675,6 +1681,10 @@ struct Gen<'a, 'b> {
     /// Calls a test before their loop showed get small arguments every round: they call the
     /// small-argument version itself, with no choice made each round (see `SmallCall`).
     direct_small: HashSet<*const Expr>,
+    /// Locals whose one `let` runs at most once (it is in no loop): nothing is there to release.
+    fresh_lets: HashSet<LocalId>,
+    /// The hidden locals of `?`, each emptied as soon as its value is taken: nothing to release.
+    try_held: HashSet<LocalId>,
     /// Locals holding split views (see `views_only`): (text, from, to) an element, not texts.
     views: HashSet<LocalId>,
     /// Split loops' variables made no text (see `line_view_only`): the loop's `held` local, which
@@ -1796,6 +1806,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             function: String::new(),
             cleared: HashSet::new(),
             direct_small: HashSet::new(),
+            fresh_lets: HashSet::new(),
+            try_held: HashSet::new(),
             views: HashSet::new(),
             line_views: HashMap::new(),
             loops_in: 0,
@@ -1951,7 +1963,13 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.seal_block(check);
         let rc = self.b.ins().load(I, self.counts, v, OBJ_RC);
         let live = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, rc, 0);
-        self.b.ins().brif(live, count, &[], cold, &[]);
+        // A literal's text (static, count -1) keeps no count: no call for it either.
+        let other = self.b.create_block();
+        self.b.ins().brif(live, count, &[], other, &[]);
+        self.b.switch_to_block(other);
+        self.b.seal_block(other);
+        let fixed = self.b.ins().icmp_imm_s(IntCC::Equal, rc, -1);
+        self.b.ins().brif(fixed, done, &[], cold, &[]);
         self.b.switch_to_block(count);
         self.b.seal_block(count);
         let more = self.b.ins().iadd_imm_s(rc, 1);
@@ -1975,7 +1993,13 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.seal_block(check);
         let rc = self.b.ins().load(I, self.counts, v, OBJ_RC);
         let others = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, rc, 1);
-        self.b.ins().brif(others, count, &[], cold, &[]);
+        // A literal's text (static, count -1) is never freed: no call for it.
+        let other = self.b.create_block();
+        self.b.ins().brif(others, count, &[], other, &[]);
+        self.b.switch_to_block(other);
+        self.b.seal_block(other);
+        let fixed = self.b.ins().icmp_imm_s(IntCC::Equal, rc, -1);
+        self.b.ins().brif(fixed, done, &[], cold, &[]);
         self.b.switch_to_block(count);
         self.b.seal_block(count);
         let fewer = self.b.ins().iadd_imm_s(rc, -1);
@@ -2192,6 +2216,9 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.b.def_var(self.vars[l][k], z);
             }
         }
+        // A body that sums calls of itself runs its statements in rounds: every let may repeat.
+        let summing = fid.is_some_and(|i| self.be.summed.contains_key(&i));
+        self.fresh_lets = if summing { HashSet::new() } else { lets_run_once(&f.body, &f.params) };
         if self.be.c.is_some() {
             self.hold_arrays(f);
             let seeds: HashMap<LocalId, range::Range> = match self.assume_small {
@@ -2230,7 +2257,7 @@ impl<'a, 'b> Gen<'a, 'b> {
         // `result` aliases the return values, which the caller now owns; a borrowed parameter
         // is the caller's to release.
         for l in 0..self.vars.len() {
-            if Some(l) == f.result_local || self.borrowed_here.contains(&l) {
+            if Some(l) == f.result_local || self.borrowed_here.contains(&l) || self.try_held.contains(&l) {
                 continue;
             }
             let vals = self.use_local(l);
@@ -2796,6 +2823,23 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.vars[l].clone().into_iter().map(|v| self.b.use_var(v)).collect()
     }
 
+    /// Stores owned `vals` into all of local `l`, which surely holds nothing: nothing is released.
+    fn store_fresh(&mut self, l: LocalId, vals: &[Value]) {
+        for (k, x) in vals.iter().enumerate() {
+            self.b.def_var(self.vars[l][k], *x);
+            self.refresh_held((l, k));
+        }
+    }
+
+    /// Empties local `l`, whose values were handed on: nothing is released.
+    fn empty_local(&mut self, l: LocalId) {
+        for (k, s) in self.layouts[l].clone().into_iter().enumerate() {
+            let z = self.zero(s);
+            self.b.def_var(self.vars[l][k], z);
+            self.refresh_held((l, k));
+        }
+    }
+
     /// Stores owned `vals` into scalars `start..` of local `l`, releasing what was there.
     fn store_local(&mut self, l: LocalId, start: usize, vals: &[Value]) {
         for (k, x) in vals.iter().enumerate() {
@@ -3130,7 +3174,11 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             Stmt::Let(l, e) => {
                 let vals = self.expr(e);
-                self.store_local(*l, 0, &vals);
+                if self.fresh_lets.contains(l) {
+                    self.store_fresh(*l, &vals);
+                } else {
+                    self.store_local(*l, 0, &vals);
+                }
             }
             // `s = s + a + b`: appended in place (see ir::append_parts); each append consumes the
             // local's reference and gives back the text's new one.
@@ -5053,7 +5101,9 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             ExprKind::Try { held, inner, ret_enum } => {
                 let vals = self.expr(inner);
-                self.store_local(*held, 0, &vals);
+                // Emptied after every use, below, so nothing is there to release.
+                self.try_held.insert(*held);
+                self.store_fresh(*held, &vals);
                 let Ty::Enum(eid) = inner.ty else { unreachable!() };
                 let tag = self.b.use_var(self.vars[*held][0]);
                 let ok_b = self.b.create_block();
@@ -5066,19 +5116,17 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let mut payload = Vec::new();
                 for field in 0..self.program.enums[eid].variants[failure].fields.len() {
                     let (start, n) = variant_field_range(self.program, eid, failure, field);
-                    let vals = self.use_local(*held)[start..start + n].to_vec();
-                    let lay = self.layouts[*held][start..start + n].to_vec();
-                    self.retain(&lay, &vals);
-                    payload.extend(vals);
+                    payload.extend(self.use_local(*held)[start..start + n].to_vec());
                 }
+                // The error is handed on, not shared: the hidden local is left empty.
+                self.empty_local(*held);
                 let ret = self.enum_value(*ret_enum, failure, &payload);
                 self.b.ins().jump(self.exit, &args(&ret));
                 self.b.switch_to_block(ok_b);
                 self.b.seal_block(ok_b);
                 let (start, n) = variant_field_range(self.program, eid, 0, 0);
                 let vals = self.use_local(*held)[start..start + n].to_vec();
-                let lay = self.layouts[*held][start..start + n].to_vec();
-                self.retain(&lay, &vals);
+                self.empty_local(*held);
                 vals
             }
             // A counter plus 1 is at most its limit, and minus a number at least its start less it.
@@ -6815,6 +6863,111 @@ fn called_params(program: &Program) -> Vec<Vec<bool>> {
 /// takes it can still write it in place. A function literal is called only as a value, and owns
 /// its parameters as every value does; what it captured it can borrow the same way, since the
 /// closure holds those for the call (a call through a function value keeps it alive).
+/// The locals of a body with exactly one `let`, in no loop: that store runs at most once, while
+/// the local still holds nothing (locals start empty, and none is named before its `let`).
+fn lets_run_once(body: &[Stmt], params: &[LocalId]) -> HashSet<LocalId> {
+    fn walk(stmts: &[Stmt], in_loop: bool, lets: &mut HashMap<LocalId, usize>, looped: &mut HashSet<LocalId>) {
+        for s in stmts {
+            let mut exprs: Vec<&Expr> = Vec::new();
+            let mut named: Vec<LocalId> = Vec::new();
+            match s {
+                Stmt::Let(l, e) => {
+                    *lets.entry(*l).or_default() += 1;
+                    named.push(*l);
+                    exprs.push(e);
+                }
+                Stmt::Assign(l, path, e, _) => {
+                    named.push(*l);
+                    exprs.push(e);
+                    for step in path {
+                        if let Step::Index { index, .. } = step {
+                            exprs.push(index);
+                        }
+                    }
+                }
+                Stmt::Expr(e) | Stmt::Return(Some(e)) => exprs.push(e),
+                Stmt::If(c, t, e) => {
+                    exprs.push(c);
+                    walk(t, in_loop, lets, looped);
+                    walk(e, in_loop, lets, looped);
+                }
+                Stmt::While(c, b) => {
+                    mention(c, looped);
+                    walk(b, true, lets, looped);
+                }
+                Stmt::For(l, a, z, b) => {
+                    looped.insert(*l);
+                    mention(a, looped);
+                    mention(z, looped);
+                    walk(b, true, lets, looped);
+                }
+                Stmt::ForEach { var, held, iter, body } => {
+                    looped.extend([*var, *held]);
+                    mention(iter, looped);
+                    walk(body, true, lets, looped);
+                }
+                Stmt::Match { held, scrutinee, arms } => {
+                    named.push(*held);
+                    exprs.push(scrutinee);
+                    for a in arms {
+                        named.extend(a.bindings.iter().map(|(_, l)| *l));
+                        walk(&a.body, in_loop, lets, looped);
+                    }
+                }
+                Stmt::Drop(l) => named.push(*l),
+                Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::Reached(_) | Stmt::Line(_) => {}
+            }
+            if in_loop {
+                looped.extend(named);
+                for e in exprs {
+                    mention(e, looped);
+                }
+            }
+        }
+    }
+    fn mention(e: &Expr, out: &mut HashSet<LocalId>) {
+        out.extend(named_local(e));
+        for c in children(e) {
+            mention(c, out);
+        }
+    }
+    let (mut lets, mut looped) = (HashMap::new(), HashSet::new());
+    walk(body, false, &mut lets, &mut looped);
+    lets.into_iter().filter(|(l, n)| *n == 1 && !looped.contains(l) && !params.contains(l)).map(|(l, _)| l).collect()
+}
+
+/// The most code, in machine words of what its expressions give (see `code_words`), a function may
+/// have for each overflow check its small-argument version leaves out. The tests' and benchmarks'
+/// versioned functions have 46 at most; a parser's steps of structs have over a hundred.
+const SMALL_WORDS_PER_CHECK: usize = 64;
+
+/// How much code a body is, near enough: each expression counted by the machine words of its
+/// value (a `Result` of two structs is many), so a copy of it costs what it says.
+fn code_words(program: &Program, f: &Func) -> usize {
+    fn words(program: &Program, e: &Expr) -> usize {
+        layout(program, &e.ty).len().max(1) + children(e).into_iter().map(|c| words(program, c)).sum::<usize>()
+    }
+    fn walk(program: &Program, stmts: &[Stmt]) -> usize {
+        let mut n = 0;
+        for s in stmts {
+            n += match s {
+                Stmt::Let(_, e) | Stmt::Expr(e) | Stmt::Return(Some(e)) => words(program, e),
+                Stmt::Assign(_, _, e, _) => words(program, e),
+                Stmt::If(c, t, e) => words(program, c) + walk(program, t) + walk(program, e),
+                Stmt::While(c, b) => words(program, c) + walk(program, b),
+                Stmt::For(_, a, z, b) => words(program, a) + words(program, z) + walk(program, b),
+                Stmt::ForEach { iter, body, .. } => words(program, iter) + walk(program, body),
+                Stmt::Match { scrutinee, arms, .. } => {
+                    words(program, scrutinee) + arms.iter().map(|a| walk(program, &a.body)).sum::<usize>()
+                }
+                _ => 0,
+            };
+        }
+        n
+    }
+    walk(program, &f.body)
+}
+
 fn borrowed_params(program: &Program) -> Vec<Vec<bool>> {
     // Every candidate first; then, until nothing changes, those that hand themselves over where
     // the receiving parameter is not borrowed. A parameter passed on to one that is borrowed

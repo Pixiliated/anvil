@@ -417,11 +417,11 @@ const SMALL_BOUNDS: [i128; 3] = [1 << 31, 1 << 24, 1 << 16];
 const SMALL_LARGEST: usize = 400;
 
 /// For a release build: the bound B such that, when every `i64` parameter of `f` is within -B..=B,
-/// more of its arithmetic surely fits than otherwise, and by the most (the widest B on a tie);
-/// none when no bound proves anything more. A version of `f` assuming it then runs those calls
+/// more of its arithmetic surely fits than otherwise, and by the most (the widest B on a tie), with
+/// how many more; none when no bound proves anything more. A version of `f` assuming it then runs those calls
 /// with no overflow check where none could fail, as `1 / (i + j) * (i + j + 1)` from a loop
 /// over an array's indices.
-pub(crate) fn small_bound(types: &[Ty], f: &Func) -> Option<i128> {
+pub(crate) fn small_bound(types: &[Ty], f: &Func) -> Option<(i128, usize)> {
     let params: Vec<LocalId> = f.params.iter().copied().filter(|p| types[*p] == Ty::I64).collect();
     if params.is_empty() {
         return None;
@@ -449,7 +449,7 @@ pub(crate) fn small_bound(types: &[Ty], f: &Func) -> Option<i128> {
             best = Some((gain, bound));
         }
     }
-    best.map(|(_, b)| b)
+    best.map(|(g, b)| (b, g))
 }
 
 #[cfg(test)]

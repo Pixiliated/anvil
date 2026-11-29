@@ -273,7 +273,7 @@ CLAUDE.md points to it.
 | `crates/anvil_record` (`anvil-lang-record`) | the project record (SQLite) |
 | `tests/programs` | programs whose approved output is in `golden/`, run on both backends; `lib/` holds the modules they import |
 | `tests/errors` | one file per error code, with expected codes and fix checks |
-| `selfhost` | Anvil written in Anvil: the lexer and the parser, checked byte for byte against the compiler's own |
+| `selfhost` | Anvil written in Anvil: the lexer, the parser and the formatter, checked byte for byte against the compiler's own |
 
 Contributing: CONTRIBUTING.md. Changes by version: CHANGELOG.md.
 

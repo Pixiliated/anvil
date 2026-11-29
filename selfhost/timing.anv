@@ -1,0 +1,76 @@
+// Times the Anvil lexer, parser and formatter: reads every file a list names first, then lexes
+// them all, lexes and parses them all, and formats them all, `rounds` times, and prints the best
+// round of each.
+// `anvil build selfhost/timing.anv --release` and run it with the list and the rounds.
+import lexer.{lex_all};
+import parser.{parse};
+import formatter.{format};
+
+fn main() uses io, fs, clock {
+    let a: [str] = args();
+    let list: str = read_file(a[0]) else {
+        panic("cannot read the list of files");
+    };
+    let rounds: i64 = a[1].parse_i64() else {
+        panic("the second argument is how many rounds");
+    };
+    var texts: [str] = [];
+    var size: i64 = 0;
+    for path in list.split("\n") {
+        if path.len() == 0 {
+            continue;
+        }
+        let text: str = read_file(path) else {
+            continue;
+        };
+        size = size + text.len();
+        texts.push(text);
+    }
+    var best_lex: i64 = 0;
+    var best_both: i64 = 0;
+    var best_format: i64 = 0;
+    var tokens: i64 = 0;
+    var out: i64 = 0;
+    var nodes: i64 = 0;
+    for r in 0..rounds {
+        let start: i64 = clock_ns();
+        var counted: i64 = 0;
+        for text in texts {
+            match lex_all(text) {
+                Ok(value) => { counted = counted + value.len(); }
+                Err(error) => { counted = counted + error.len(); }
+            }
+        }
+        let lexed: i64 = clock_ns();
+        var parsed: i64 = 0;
+        for text in texts {
+            match lex_all(text) {
+                Ok(value) => { parsed = parsed + parse(value).file.kids.len(); }
+                Err(error) => { parsed = parsed + error.len(); }
+            }
+        }
+        let done: i64 = clock_ns();
+        var written: i64 = 0;
+        for text in texts {
+            match format(text) {
+                Ok(value) => { written = written + value.len(); }
+                Err(_) => { written = written + 1; }
+            }
+        }
+        let formatted: i64 = clock_ns();
+        if r == 0 || formatted - done < best_format {
+            best_format = formatted - done;
+        }
+        out = written;
+        if r == 0 || lexed - start < best_lex {
+            best_lex = lexed - start;
+        }
+        if r == 0 || done - lexed < best_both {
+            best_both = done - lexed;
+        }
+        tokens = counted;
+        nodes = parsed;
+    }
+    print("{texts.len()} files, {size} bytes, {tokens} tokens, {nodes} items");
+    print("lex {best_lex / 1000} us, lex and parse {best_both / 1000} us, format {best_format / 1000} us ({out} bytes out)");
+}

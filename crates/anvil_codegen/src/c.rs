@@ -132,7 +132,8 @@ ANV_INLINE uint64_t anv_bits(double d) { uint64_t b; memcpy(&b, &d, 8); return b
 
 /// The C compiler's options for release code: as fast as it goes without changing a result.
 #[cfg(windows)]
-pub(crate) const RELEASE_FLAGS: &[&str] = &["/nologo", "/O2", "/MT", "/fp:precise", "/GS-", "/W0", "/Brepro"];
+pub(crate) const RELEASE_FLAGS: &[&str] =
+    &["/nologo", "/O2", "/MT", "/fp:precise", "/GS-", "/W0", "/Brepro", "/cgthreads8"];
 #[cfg(not(windows))]
 pub(crate) const RELEASE_FLAGS: &[&str] =
     &["-O2", "-fPIC", "-w", "-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-math-errno"];

@@ -129,7 +129,7 @@ fn hex_digit(c: i64) -> i64 {
 }
 
 // How many bytes the character starting with byte `c` takes.
-fn char_len(c: i64) -> i64 {
+pub fn char_len(c: i64) -> i64 {
     if c < 128 {
         return 1;
     }
@@ -151,48 +151,49 @@ fn text_of(b: bytes) -> str {
 
 // Whether the word is one of the language's keywords.
 pub fn is_keyword(word: str) -> bool {
-    for k in ["allow", "import", "pub", "fn", "enum", "match", "let", "var", "if", "else", "while", "for", "in", "return", "break", "continue", "struct", "unit", "const", "test", "requires", "ensures", "uses", "noalloc", "extern", "interface", "self", "true", "false", "result"] {
-        if k == word {
-            return true;
-        }
+    // By length first: most names are no keyword's length, or differ from it at once.
+    let n: i64 = word.len();
+    if n == 2 {
+        return word == "fn" || word == "if" || word == "in";
     }
-    return false;
+    if n == 3 {
+        return word == "pub" || word == "let" || word == "var" || word == "for";
+    }
+    if n == 4 {
+        return word == "enum" || word == "else" || word == "unit" || word == "test" || word == "uses" || word == "self" || word == "true";
+    }
+    if n == 5 {
+        return word == "allow" || word == "match" || word == "while" || word == "break" || word == "const" || word == "false";
+    }
+    if n == 6 {
+        return word == "import" || word == "return" || word == "struct" || word == "extern" || word == "result";
+    }
+    if n == 7 {
+        return word == "ensures" || word == "noalloc";
+    }
+    if n == 8 {
+        return word == "continue" || word == "requires";
+    }
+    return n == 9 && word == "interface";
 }
 
-fn is_pair(two: str) -> bool {
-    for p in ["..", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>"] {
-        if p == two {
-            return true;
-        }
+// Whether bytes `c` then `d` are one of the two-byte operators.
+fn is_pair(c: i64, d: i64) -> bool {
+    if d == '=' {
+        return c == '=' || c == '!' || c == '<' || c == '>';
     }
-    return false;
+    if c == d {
+        return c == '.' || c == '&' || c == '|' || c == '<' || c == '>';
+    }
+    return d == '>' && (c == '-' || c == '=');
 }
 
 fn is_single(c: i64) -> bool {
-    let all: bytes = b"(){}[],:;.=<>+-*/%^!?&|~";
-    for i in 0..all.len() {
-        if all[i] == c {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn is_dot(t: Token) -> bool {
-    match t.kind {
-        Fixed(text) => { return text == "."; }
-        Ident(name: _) => { return false; }
-        Int(value: _) => { return false; }
-        Float(value: _) => { return false; }
-        Str(value: _) => { return false; }
-        Bytes(value: _) => { return false; }
-        Interp(parts: _) => { return false; }
-        Eof => { return false; }
-    }
+    return c == '(' || c == ')' || c == '{' || c == '}' || c == '[' || c == ']' || c == ',' || c == ':' || c == ';' || c == '.' || c == '=' || c == '<' || c == '>' || c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '^' || c == '!' || c == '?' || c == '&' || c == '|' || c == '~';
 }
 
 // The character starting at a code point's first byte `at`, as a number.
-fn code_point(b: bytes, at: i64) -> i64 {
+pub fn code_point(b: bytes, at: i64) -> i64 {
     let c: i64 = b[at];
     let n: i64 = char_len(c);
     if n == 1 {
@@ -206,7 +207,7 @@ fn code_point(b: bytes, at: i64) -> i64 {
 }
 
 // Whitespace as Rust's `char::is_whitespace` has it, which the compiler trims with.
-fn is_space(c: i64) -> bool {
+pub fn is_space(c: i64) -> bool {
     return (c >= 9 && c <= 13) || c == 32 || c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288;
 }
 
@@ -718,6 +719,8 @@ fn lex_number(src: Src, start: i64) -> Result[Lexed, Diag] {
 fn lex_range(src: Src, from: i64, to: i64) -> Result[[Token], Diag] {
     var out: [Token] = [];
     var i: i64 = from;
+    // Whether the last token is a `.`, so digits after it name a tuple's part.
+    var after_dot: bool = false;
     while i < to {
         let c: i64 = src.b[i];
         if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
@@ -744,7 +747,7 @@ fn lex_range(src: Src, from: i64, to: i64) -> Result[[Token], Diag] {
                 kind = Kind.Fixed(word);
             }
             got = Lexed { token: Token { kind: kind, start: start, end: i }, next: i };
-        } else if is_digit(c) && out.len() > 0 && is_dot(out[out.len() - 1]) {
+        } else if is_digit(c) && after_dot {
             // After a `.`, digits name a tuple's part: `t.0.1` is parts 0 then 1, never 0.1.
             while is_digit(src.at(i)) {
                 i = i + 1;
@@ -766,7 +769,7 @@ fn lex_range(src: Src, from: i64, to: i64) -> Result[[Token], Diag] {
             got = lex_raw(src: src, start: i)?;
         } else if c == '\'' {
             got = lex_char(src: src, start: i)?;
-        } else if i + 1 < to && src.b[i + 1] < 128 && is_pair(src.text[i..i + 2]) {
+        } else if i + 1 < to && is_pair(c: c, d: src.b[i + 1]) {
             got = Lexed {
                 token: Token { kind: Kind.Fixed(src.text[i..i + 2]), start: i, end: i + 2 },
                 next: i + 2,
@@ -785,6 +788,7 @@ fn lex_range(src: Src, from: i64, to: i64) -> Result[[Token], Diag] {
                 message: "unexpected character `{src.text[i..i + n]}`",
             ));
         }
+        after_dot = got.next == start + 1 && c == '.';
         out.push(got.token);
         i = got.next;
     }
@@ -885,6 +889,92 @@ pub fn dump_errors(errors: [Diag]) -> str {
             for e in f.edits {
                 out = out + "edit {e.start} {e.end} x{e.text.to_bytes().hex()}\n";
             }
+        }
+    }
+    return out;
+}
+
+// A comment's place: from `//` to the end of its line, the line break left out.
+pub struct Span {
+    start: i64,
+    end: i64,
+}
+
+// Just past the bytes literal whose `"` is at `start`, or -1 if it does not close on its line.
+fn bytes_end(src: Src, start: i64) -> i64 {
+    var i: i64 = start + 1;
+    while true {
+        let c: i64 = src.at(i);
+        if c == -1 || c == '\n' {
+            return -1;
+        }
+        if c == '"' {
+            return i + 1;
+        }
+        if c == '\\' {
+            i = i + 2;
+        } else {
+            i = i + 1;
+        }
+    }
+    return -1;
+}
+
+// Where the line holding `at` ends: its line break, or the end of the text.
+fn line_end(src: Src, at: i64) -> i64 {
+    var i: i64 = at;
+    while i < src.b.len() && src.b[i] != '\n' {
+        i = i + 1;
+    }
+    return i;
+}
+
+// The `//` comments of `text`, each to the end of its line (not taking the line break, nor a CR
+// before it). Strings are skipped, so `"a // b"` is not a comment. The formatter puts them back.
+pub fn comments(text: str) -> [Span] {
+    let src: Src = Src { text: text, b: text.to_bytes() };
+    let n: i64 = src.b.len();
+    var out: [Span] = [];
+    var i: i64 = 0;
+    while i < n {
+        let c: i64 = src.b[i];
+        if c == '"' && i > 0 && src.b[i - 1] == 'b' && (i < 2 || !is_word(src.b[i - 2])) {
+            // A bytes literal has no interpolation: its braces are bytes.
+            let past: i64 = bytes_end(src: src, start: i);
+            if past == -1 {
+                i = line_end(src: src, at: i);
+            } else {
+                i = past;
+            }
+        } else if c == '"' {
+            let past: i64 = string_end(src: src, start: i);
+            if past == -1 {
+                i = line_end(src: src, at: i);
+            } else {
+                i = past;
+            }
+        } else if c == '`' {
+            let close: i64 = text.find_from(t: "`", at: i + 1) else {
+                i = n;
+                continue;
+            };
+            i = close + 1;
+        } else if c == '\'' {
+            // `'"'` opens no string; a broken literal stops the lexer before this is asked.
+            if src.at(i + 1) == '\\' {
+                i = i + 4;
+            } else {
+                i = i + 3;
+            }
+        } else if c == '/' && src.at(i + 1) == '/' {
+            var end: i64 = line_end(src: src, at: i);
+            if end > i && src.b[end - 1] == '\r' {
+                end = end - 1;
+            }
+            out.push(Span { start: i, end: end });
+            i = end;
+        } else {
+            i = i + 1;
         }
     }
     return out;

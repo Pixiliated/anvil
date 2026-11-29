@@ -895,6 +895,23 @@ Short records of choices that are not obvious from the code. Newest last.
 - **An error carries where the parser was.** Recovery restarts from the error's position, so the
   Anvil parser returns it with the diagnostic rather than only the diagnostic; the test's breaks
   check that the position is the compiler's.
+- **A uniform syntax tree, codes for tokens.** The Anvil parser keeps each token's kind as a
+  number, its place and name in arrays laid out once: a token is ten words (every variant's
+  fields), and asking one for its shape copied them all, hundreds of times a file.
+- **The formatter threads its printer.** With no references, printing an expression hands the
+  printer back: a function literal's body marks comments used, and a returned function type the
+  parentheses the layout adds, as the compiler's shared cells do.
+- **Small-argument copies only where they pay.** A copy doubles a function's code for the checks
+  it leaves out; it is made when the function has at most 64 machine words of values for each
+  (Fibonacci 13 words for 2, every test's and benchmark's under 46; a parser's steps over 130).
+- **Fresh stores, moved `?`.** A `let` in no loop, its local's only one, stores into an empty
+  local: nothing to release. `?` hands its value on and empties its hidden local, so the end of
+  the function releases none of those. Together they took the parser's C from 26.5 MB to 14.7.
+- **Not: one call to release each local at the end of a large function.** It took 30 s off the
+  parser's build and made it a third slower to run: functions called for every token end there.
+- **Not: punctuation and keywords as literals, text freed inline.** Returning `"("` rather than
+  slicing it makes no text for most tokens, and an array's release could free its own text without
+  a call; neither moved the lexer past the 3.8% its runs move by, so neither was kept.
 - **Native for everything, the interpreter for some.** Interpreting all 4,400 texts takes minutes;
   the native build does them in seconds, and the interpreter still lexes the lexer's own source
   and 200 generated texts, so both backends are held to the compiler's answers.

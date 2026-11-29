@@ -1,0 +1,29 @@
+// Prints what the Anvil formatter in formatter.anv gives for each file a list names, one path a line:
+// `== PATH`, then the formatted text or why it cannot be formatted, and what checking its layout says. With no list, it formats
+// standard input instead.
+import formatter.{dump};
+
+fn main() uses io, fs {
+    let paths: [str] = args();
+    if paths.len() == 0 {
+        let text: str = read_stdin().to_str() else {
+            panic("standard input is not UTF-8");
+        };
+        print_raw(dump(text));
+        return;
+    }
+    let list: str = read_file(paths[0]) else {
+        panic("cannot read the list of files");
+    };
+    for path in list.split("\n") {
+        if path.len() == 0 {
+            continue;
+        }
+        let text: str = read_file(path) else {
+            print("== {path}\nunreadable");
+            continue;
+        };
+        print("== {path}");
+        print_raw(dump(text));
+    }
+}

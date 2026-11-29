@@ -402,7 +402,7 @@ void anvil_release(AnvObj *o) {
                     AnvObj *e = *(AnvObj **)(elem + a->ti->offsets[k]);
                     if (e && e->rc > 1)
                         e->rc--;
-                    else
+                    else if (e && e->rc != -1) /* a literal's text keeps no count */
                         anvil_release(e);
                 }
             }

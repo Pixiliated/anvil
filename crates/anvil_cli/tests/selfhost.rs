@@ -7,7 +7,7 @@
 use anvil_front::ast::*;
 use anvil_front::diag::{Diagnostic, FixKind};
 use anvil_front::lexer::{self, LexPart, Tok, Token};
-use anvil_front::span::Span;
+use anvil_front::span::{SourceFile, Span};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -952,6 +952,136 @@ fn the_lexer_written_in_anvil_lexes_as_the_compiler_does() {
 #[test]
 fn the_parser_written_in_anvil_parses_as_the_compiler_does() {
     tests_of("parsedump", parse_dump, parse_cases());
+}
+
+#[test]
+fn the_formatter_written_in_anvil_formats_as_the_compiler_does() {
+    tests_of("fmtdump", fmt_dump, fmt_cases());
+}
+
+/// What the compiler's formatter gives for `text`, as fmtdump.anv prints its own: the formatted
+/// text a line each, or why it cannot be formatted; then, for a file that parses, its layout check.
+fn fmt_dump(text: &str) -> String {
+    let src = SourceFile::new("case.anv", text);
+    let mut out = String::new();
+    match anvil_front::fmt::format(&src) {
+        Ok(f) => {
+            writeln!(out, "formatted {}", f.len()).unwrap();
+            let lines: Vec<&str> = f.split('\n').collect();
+            for l in &lines[..lines.len() - 1] {
+                writeln!(out, "| {l}").unwrap();
+            }
+        }
+        Err(d) => {
+            out.push_str("unformatted\n");
+            dump_errors(&[d], &mut out);
+        }
+    }
+    if let Ok(file) = anvil_front::parse(&src) {
+        match anvil_front::fmt::check_layout(&src, &file) {
+            None => out.push_str("layout ok\n"),
+            Some(d) => {
+                out.push_str("layout\n");
+                dump_errors(&[d], &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// Programs written to reach what the layout does rarely: each is formatted as it is.
+const FMT_CASES: &[&str] = &[
+    "/// doc\nallow untested \"x\"\n// between\nfn f() {}\n",
+    "allow untested \"x\"\n// doc\n// more\nallow mutants \"y\"\npub fn f() {}\n",
+    "import b.{z, A, a};\nimport a.{\n    x,\n    y,\n};\n\nfn main() {}\n",
+    "fn f(x: (i64)) -> i64 {\n    return x;\n}\n",
+    "fn f() -> fn(i64) -> i64 uses io {\n    return g;\n}\n",
+    "fn f() -> (fn(i64) -> i64) {\n    return g;\n}\n",
+    "fn main() {\n    let g: fn(i64) -> i64 = fn(x: i64) -> i64 {\n        // inside\n        return x; // after\n    };\n}\n",
+    "fn main() {\n    match s {\n        A => { return 1; }\n        B => {\n            // why\n            return 2;\n        }\n        C(x: y) | D(x: y) => { f(averyveryveryveryveryveryveryveryveryverylongname, anotherveryveryveryverylongname); }\n    }\n}\n",
+    "fn f(alpha_parameter: i64, beta_parameter: i64, gamma_parameter: i64, delta_parameter: i64) -> i64 {\n    return 1;\n}\n",
+    "extern \"lib.c\" fn c_function_with_long_name(alpha_parameter: i64, beta_parameter: i64, gamma: i64) -> i64 noalloc;\n",
+    "fn main() {\n    let value: i64 = something_long(first_argument_name: 1, second_argument_name: 2, third: 3) else why {\n        return;\n    };\n}\n",
+    "fn main() {\n    if ready && same(first_argument_name: 1, second_argument_name: 2, third_argument: 3, x: 4) {\n        go();\n    }\n}\n",
+    "fn main() {\n    while ready && same(first_argument_name: 1, second_argument_name: 2, third_argument: 3, x: 4) {\n        go();\n    }\n}\n",
+    "fn main() {\n    out = out + hunk_text(first_argument_name: 1, second_argument_name: 2, third_argument: 3);\n}\n",
+    "fn main() {\n    return Ok(Table { first_field_name: 1, second_field_name: 2, third_field_name: 3, more: 4 });\n}\n",
+    "fn main() {\n    let m: Map[str, i64] = [\"first key here\": 1, \"second key here\": 2, \"third key here\": 3, \"x\": 4];\n}\n",
+    "fn main() {\n    let t: (i64, i64, i64) = (first_long_value_name, second_long_value_name, third_long_value_name_x);\n}\n",
+    "fn main() {\n    let v: i64 = f(x)?;\n    g(first_argument_name_long, second_argument_name_long, third_argument_name_long)?;\n}\n",
+    "fn f(x: i64) -> i64\n    requires x > 0\n    ensures result > 0\n    steps 10\n    allocs 0\n{\n    return x;\n}\n",
+    "test \"p\" for all n: i64 in 0..10, xs: [i64] uses io, fs {\n}\n",
+    "unit m;\nunit s;\nunit N = kg * m / s ^ 2;\nconst A: i64 = 1;\nconst B: f64[m / s] = 2.0[m / s];\n",
+    "struct S[T: ordered + text] {\n    // first\n    a: T, // trailing\n\n\n    b: i64,\n}\n",
+    "enum E {\n    A,\n    // b\n    B(x: i64, y: str),\n}\n\ninterface I {\n    fn area(self) -> f64;\n}\n\ninterface J {\n}\n",
+    "fn main() {\n    let x: i64 = 1 +\n        // inside\n        2;\n}\n",
+    "fn main() {\n    let x: i64 = if a { 1 } else if b { 2 } else { 3 };\n    let y: i64 = -a.abs() + !b - ~c;\n}\n",
+    "fn main() {\n    for (a, b) in pairs { }\n    for i in (0..n).reversed() { }\n    for i in 0..n { }\n}\n",
+    "fn main() {}",
+    "fn main() {}  \n",
+    "fn main() {\r\n}\r\n",
+    "\n\n\nfn main() {\n\n\n    let x: i64 = 1;\n\n\n    x = 2;\n\n}\n\n\n",
+    "// only a comment\n",
+    "",
+    "fn S.m(self, x: i64) -> i64 {\n    return x;\n}\nfn S[T].n[U](self, u: U) {}\nsample fn make() -> S {\n    return S {};\n}\n",
+    // At the width exactly: an arm of 100 columns, a signature of one parameter, a condition.
+    "fn main() {\n    match s {\n        A => { return f(xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx); }\n        B => {}\n    }\n}\n",
+    "fn f(pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp: i64) -> i64 {\n    return 1;\n}\n",
+    // Over the width, one parameter still stays on the line.
+    "fn f(pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp: i64) -> i64 {\n    return 1;\n}\n",
+    "fn main() {\n    if ready && same(first: 1, second: 2, tttttttttttttttttttttttttttttttttttttttttttttttttttt: 3) {\n        go();\n    }\n}\n",
+    // A doc comment touching its `allow`.
+    "allow untested \"x\"// doc\nfn f() {}\n",
+];
+
+/// Texts for the formatter: programs written for it, every text the parser is tried on, and the
+/// repository's programs with their layout disturbed (lines joined or split, blank lines, comments
+/// in and out of place, indents lost), seeded.
+fn fmt_cases() -> Vec<String> {
+    let r = root();
+    let mut files = Vec::new();
+    for dir in ["examples", "tests/programs", "bench", "crates/anvil_front/std", "selfhost"] {
+        programs(&r.join(dir), &mut files);
+    }
+    files.sort();
+    let texts: Vec<String> = files.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+    let mut cases: Vec<String> = FMT_CASES.iter().map(|c| c.to_string()).collect();
+    cases.extend(parse_cases().into_iter().take(1500));
+    let mut x: u64 = 41;
+    let mut next = |n: usize| {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 33) as usize % n.max(1)
+    };
+    while cases.len() < 4000 {
+        let mut t = texts[next(texts.len())].clone();
+        for _ in 0..1 + next(4) {
+            let breaks: Vec<usize> = t.match_indices('\n').map(|(i, _)| i).collect();
+            if breaks.is_empty() {
+                break;
+            }
+            let at = breaks[next(breaks.len())];
+            let indent = t[at + 1..].len() - t[at + 1..].trim_start_matches(' ').len();
+            match next(9) {
+                // A line joined to the next.
+                0 | 1 => t.replace_range(at..at + 1 + indent, " "),
+                2 => t.insert_str(at, "\n\n\n"),
+                3 => t.insert_str(at + 1, "// note\n"),
+                4 => t.insert_str(at, " // after"),
+                5 => t.replace_range(at + 1..at + 1 + indent, ""),
+                6 => t.insert_str(at, "  "),
+                7 => {
+                    // A comment inside whatever the line holds.
+                    let line_end = t[at + 1..].find('\n').map_or(t.len(), |n| at + 1 + n);
+                    if let Some(sp) = t[at + 1 + indent..line_end].find(' ') {
+                        t.insert_str(at + 1 + indent + sp, " // inside\n");
+                    }
+                }
+                _ => t = t.replace('\n', "\r\n"),
+            }
+        }
+        cases.push(t);
+    }
+    cases
 }
 
 /// Runs `how` on a list of the files of `expected`, giving what it printed.

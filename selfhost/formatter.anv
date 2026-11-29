@@ -1,0 +1,1642 @@
+// Anvil's formatter, written in Anvil on parser.anv: the canonical layout of a file, or why it
+// cannot be laid out, and the E0110 a file not in that layout gets, as the compiler's own
+// (crates/anvil_front/src/fmt.rs) gives them; crates/anvil_cli/tests/selfhost.rs compares the two.
+import lexer.{Diag, Edit, Kind, Part, Span, Token, char_len, code_point, comments, diag, dump_errors, is_space, lex, lex_all};
+import parser.{Node, Parsed, parse};
+
+// Lines longer than this split a statement's list value, one element per line, and keep a match
+// arm with one statement from staying on one line.
+const WIDTH: i64 = 100;
+
+// The printer: the source, its comments and which are printed, where the layout put parentheses
+// of its own around a returned function type, and the text so far at an indent.
+struct Printer {
+    text: str,
+    b: bytes,
+    notes: [Span],
+    used: [bool],
+    wrapped: [i64],
+    out: str,
+    depth: i64,
+}
+
+// What printing gave: the printer as it is after, and the text.
+struct Said {
+    p: Printer,
+    text: str,
+}
+
+// A list value split for a long line: what opens it, its elements and what closes it.
+struct Parts {
+    p: Printer,
+    found: bool,
+    open: str,
+    items: [str],
+    close: str,
+}
+
+// Texts printed one after another, and the printer after them.
+struct Texts {
+    p: Printer,
+    items: [str],
+}
+
+// The printer, and a place in the source.
+struct At {
+    p: Printer,
+    at: i64,
+}
+
+// A signature as what opens its parameters, each parameter and what closes them.
+struct Sig {
+    p: Printer,
+    open: str,
+    params: [str],
+    close: str,
+}
+
+fn said(p: Printer, text: str) -> Said {
+    return Said { p: p, text: text };
+}
+
+fn no_parts(p: Printer) -> Parts {
+    return Parts { p: p, found: false, open: "", items: [], close: "" };
+}
+
+// ---- text as Rust's `str` methods see it ----
+
+// Where the whitespace at the start of `s` ends.
+fn space_end(b: bytes, from: i64, to: i64) -> i64 {
+    var i: i64 = from;
+    while i < to && is_space(code_point(b: b, at: i)) {
+        i = i + char_len(b[i]);
+    }
+    return i;
+}
+
+// Where `s` ends without the whitespace at its end.
+fn trimmed_end(b: bytes, from: i64, to: i64) -> i64 {
+    var e: i64 = to;
+    while e > from {
+        var p: i64 = e - 1;
+        while (b[p] & 192) == 128 {
+            p = p - 1;
+        }
+        if !is_space(code_point(b: b, at: p)) {
+            break;
+        }
+        e = p;
+    }
+    return e;
+}
+
+fn trim_end(s: str) -> str {
+    let b: bytes = s.to_bytes();
+    return s[0..trimmed_end(b: b, from: 0, to: b.len())];
+}
+
+fn trim_start(s: str) -> str {
+    let b: bytes = s.to_bytes();
+    return s[space_end(b: b, from: 0, to: b.len())..b.len()];
+}
+
+fn is_blank(s: str) -> bool {
+    let b: bytes = s.to_bytes();
+    return space_end(b: b, from: 0, to: b.len()) == b.len();
+}
+
+// ---- the printer ----
+
+fn Printer.line(self, text: str) -> Printer {
+    var p: Printer = self;
+    for _ in 0..p.depth {
+        p.out = p.out + "    ";
+    }
+    p.out = p.out + text + "\n";
+    return p;
+}
+
+fn Printer.blank(self) -> Printer {
+    if self.out.len() > 0 && !self.out.ends_with("\n\n") && !self.out.ends_with("{{\n") {
+        var p: Printer = self;
+        p.out = p.out + "\n";
+        return p;
+    }
+    return self;
+}
+
+fn Printer.deeper(self, by: i64) -> Printer {
+    var p: Printer = self;
+    p.depth = p.depth + by;
+    return p;
+}
+
+fn Printer.slice(self, start: i64, end: i64) -> str {
+    return self.text[start..end];
+}
+
+// Whether the source has an empty line between offsets `a` and `b`.
+fn Printer.blank_between(self, a: i64, b: i64) -> bool {
+    var from: i64 = a;
+    if b < a {
+        from = b;
+    }
+    let parts: [str] = self.text[from..b].split("\n");
+    if parts.len() < 3 {
+        return false;
+    }
+    for k in 1..parts.len() - 1 {
+        if is_blank(parts[k]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn Printer.comment_text(self, i: i64) -> str {
+    let c: Span = self.notes[i];
+    return trim_end(self.text[c.start..c.end]);
+}
+
+fn Printer.has_comments(self, from: i64, to: i64) -> bool {
+    for c in self.notes {
+        if c.start >= from && c.start < to {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The offset just after the first `{` at or after `from`.
+fn Printer.after_brace(self, from: i64) -> i64 {
+    var i: i64 = from;
+    while i < self.b.len() && self.b[i] != '{' {
+        i = i + 1;
+    }
+    if i + 1 < self.b.len() {
+        return i + 1;
+    }
+    return self.b.len();
+}
+
+// The source from `start` up to `end` without whitespace: units and unit literals.
+fn Printer.squash(self, start: i64, end: i64) -> str {
+    var out: bytes = b"";
+    var i: i64 = start;
+    while i < end {
+        let n: i64 = char_len(self.b[i]);
+        if !is_space(code_point(b: self.b, at: i)) {
+            out = out + self.b[i..i + n];
+        }
+        i = i + n;
+    }
+    let s: str = out.to_str() else {
+        panic("squashed text that is not UTF-8");
+    };
+    return s;
+}
+
+// Prints the unused comments that start in `from..to` on their own lines; gives where the last
+// one ended (or `from`).
+fn Printer.own_line_comments(self, from: i64, to: i64, first: bool) -> At {
+    var p: Printer = self;
+    var prev: i64 = from;
+    var at_first: bool = first;
+    for i in 0..p.notes.len() {
+        let c: Span = p.notes[i];
+        if p.used[i] || c.start < from || c.start >= to {
+            continue;
+        }
+        if !at_first && p.blank_between(a: prev, b: c.start) {
+            p = p.blank();
+        }
+        let t: str = p.comment_text(i);
+        p = p.line(t);
+        p.used[i] = true;
+        prev = c.end;
+        at_first = false;
+    }
+    return At { p: p, at: prev };
+}
+
+// The unused comment starting after `end` on the same source line, put at the end of the last line.
+fn Printer.trailing_comment(self, end: i64) -> At {
+    var line_end: i64 = self.b.len();
+    match self.text.find_from(t: "\n", at: end) {
+        Some(value) => { line_end = value; }
+        None => {}
+    }
+    for i in 0..self.notes.len() {
+        let c: Span = self.notes[i];
+        if !self.used[i] && c.start >= end && c.start < line_end {
+            var p: Printer = self;
+            let t: str = p.comment_text(i);
+            p.out = p.out[0..p.out.len() - 1] + " " + t + "\n";
+            p.used[i] = true;
+            return At { p: p, at: c.end };
+        }
+    }
+    return At { p: self, at: end };
+}
+
+fn is_item(n: Node) -> bool {
+    return n.kind == "import" || n.kind == "unit" || n.kind == "const" || n.kind == "struct" || n.kind == "enum" || n.kind == "fn" || n.kind == "interface" || n.kind == "test";
+}
+
+// Where an entry starts, its allows taken in.
+fn entry_start(e: Node) -> i64 {
+    var allows: [Node] = [];
+    if e.kind == "fn" {
+        allows = e.kids[14].kids;
+    } else if e.kind == "const" {
+        allows = e.kids[3].kids;
+    } else if e.kind == "field" {
+        return lo(a: e.kids[0].start, b: e.kids[1].start);
+    } else if !is_item(e) && e.kind != "variant" && e.kind != "arm" && e.kids.len() > 0 {
+        // A statement: its allows come first.
+        allows = e.kids[0].kids;
+    }
+    if allows.len() > 0 {
+        return lo(a: allows[0].start, b: e.start);
+    }
+    return e.start;
+}
+
+fn entry_end(e: Node) -> i64 {
+    var allows: [Node] = [];
+    if e.kind == "fn" {
+        allows = e.kids[14].kids;
+    } else if e.kind == "const" {
+        allows = e.kids[3].kids;
+    } else if e.kind == "field" {
+        return hi(a: e.kids[0].end, b: e.kids[1].end);
+    } else if !is_item(e) && e.kind != "variant" && e.kind != "arm" && e.kids.len() > 0 {
+        allows = e.kids[0].kids;
+    }
+    if allows.len() > 0 {
+        return hi(a: allows[0].end, b: e.end);
+    }
+    return e.end;
+}
+
+fn lo(a: i64, b: i64) -> i64 {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+fn hi(a: i64, b: i64) -> i64 {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+fn together(a: Node, b: Node) -> bool {
+    return (a.kind == "unit" && b.kind == "unit") || (a.kind == "const" && b.kind == "const") || (a.kind == "import" && b.kind == "import");
+}
+
+// A list of entries between `open` (just after `{`, or 0) and `close` (the `}`, or the end of the
+// file), with the comments around them; `mode` says what they are.
+fn Printer.entries(self, list: [Node], open: i64, close: i64, mode: str) -> Printer {
+    var p: Printer = self;
+    var prev: i64 = open;
+    for n in 0..list.len() {
+        let e: Node = list[n];
+        let start: i64 = entry_start(e);
+        let forced: bool = mode == "items" && n > 0 && !together(a: list[n - 1], b: e);
+        if forced {
+            p = p.blank();
+        }
+        var had: bool = false;
+        for i in 0..p.notes.len() {
+            if !p.used[i] && p.notes[i].start >= prev && p.notes[i].start < start {
+                had = true;
+            }
+        }
+        let after: At = p.own_line_comments(from: prev, to: start, first: n == 0 && !forced);
+        p = after.p;
+        if n > 0 && !forced && !had && p.blank_between(a: prev, b: start) {
+            p = p.blank();
+        }
+        if had && p.blank_between(a: after.at, b: start) {
+            p = p.blank();
+        }
+        p = p.entry(e: e, mode: mode);
+        let t: At = p.trailing_comment(entry_end(e));
+        p = t.p;
+        prev = t.at;
+    }
+    let last: At = p.own_line_comments(from: prev, to: close, first: list.len() == 0);
+    return last.p;
+}
+
+fn Printer.entry(self, e: Node, mode: str) -> Printer {
+    if mode == "items" {
+        return self.item(e);
+    }
+    if mode == "variants" {
+        if e.kids[1].kids.len() == 0 {
+            return self.line("{e.kids[0].text},");
+        }
+        let f: Said = self.field_list(e.kids[1].kids);
+        return f.p.line("{e.kids[0].text}({f.text}),");
+    }
+    if mode == "fields" {
+        let t: Said = self.ty(e.kids[1]);
+        return t.p.line("{e.kids[0].text}: {t.text},");
+    }
+    if mode == "methods" {
+        let s: Sig = self.signature_parts(e);
+        return s.p.line(s.open + s.params.join(", ") + s.close + ";");
+    }
+    if mode == "arms" {
+        return self.arm(e);
+    }
+    return self.stmt(e);
+}
+
+// ---- items ----
+
+fn vis(n: Node) -> str {
+    if n.text == "pub" {
+        return "pub ";
+    }
+    return "";
+}
+
+// `[T: ordered + text, U]`, or nothing.
+fn type_params(params: [Node]) -> str {
+    if params.len() == 0 {
+        return "";
+    }
+    var ps: [str] = [];
+    for p in params {
+        var cs: [str] = [];
+        for c in p.kids[1].kids {
+            cs.push(c.text);
+        }
+        if cs.len() == 0 {
+            ps.push(p.kids[0].text);
+        } else {
+            ps.push(p.kids[0].text + ": " + cs.join(" + "));
+        }
+    }
+    return "[" + ps.join(", ") + "]";
+}
+
+// ` uses io`, or nothing: effects in one order (io, fs, clock, random), other names last.
+fn effects_text(names: [Node]) -> str {
+    if names.len() == 0 {
+        return "";
+    }
+    var out: [str] = [];
+    for e in ["io", "fs", "clock", "random"] {
+        for n in names {
+            if n.text == e {
+                out.push(n.text);
+            }
+        }
+    }
+    for n in names {
+        if n.text != "io" && n.text != "fs" && n.text != "clock" && n.text != "random" {
+            out.push(n.text);
+        }
+    }
+    return " uses " + out.join(", ");
+}
+
+fn Printer.item(self, n: Node) -> Printer {
+    var p: Printer = self;
+    if n.kind == "import" {
+        var path: [str] = [];
+        for x in n.kids[0].kids {
+            path.push(x.text);
+        }
+        var names: [str] = [];
+        for x in n.kids[1].kids {
+            names.push(x.text);
+        }
+        // Names in a canonical order, so two imports of the same names read alike.
+        return p.line("import " + path.join(".") + ".{{" + names.sorted().join(", ") + "}};");
+    }
+    if n.kind == "unit" {
+        let def: Node = n.kids[1];
+        if def.kind == "none" {
+            return p.line("{vis(n)}unit {n.kids[0].text};");
+        }
+        return p.line("{vis(n)}unit {n.kids[0].text} = {p.squash(start: def.start, end: def.end)};");
+    }
+    if n.kind == "const" {
+        for a in n.kids[3].kids {
+            p = p.print_allow(a);
+        }
+        let ty: str = p.squash(start: n.kids[1].start, end: n.kids[1].end);
+        let v: Said = p.expr(n.kids[2]);
+        return v.p.line("{vis(n)}const {n.kids[0].text}: {ty} = {v.text};");
+    }
+    if n.kind == "struct" {
+        let head: str = "{vis(n)}struct {n.kids[0].text}{type_params(n.kids[1].kids)}";
+        return p.fields_block(head: head, fields: n.kids[2].kids, start: n.start, end: n.end);
+    }
+    if n.kind == "enum" {
+        let open: i64 = p.after_brace(n.kids[0].end);
+        let head: str = "{vis(n)}enum {n.kids[0].text}{type_params(n.kids[1].kids)}";
+        if n.kids[2].kids.len() == 0 && !p.has_comments(from: open, to: n.end) {
+            return p.line("{head} {{}}");
+        }
+        p = p.line("{head} {{").deeper(1);
+        p = p.entries(list: n.kids[2].kids, open: open, close: n.end - 1, mode: "variants");
+        return p.deeper(-1).line("}}");
+    }
+    if n.kind == "fn" {
+        return p.func(n);
+    }
+    if n.kind == "interface" {
+        let head: str = "{vis(n)}interface {n.kids[0].text}";
+        let open: i64 = p.after_brace(n.kids[0].end);
+        if n.kids[1].kids.len() == 0 && !p.has_comments(from: open, to: n.end) {
+            return p.line("{head} {{}}");
+        }
+        p = p.line("{head} {{").deeper(1);
+        p = p.entries(list: n.kids[1].kids, open: open, close: n.end - 1, mode: "methods");
+        return p.deeper(-1).line("}}");
+    }
+    // A test.
+    var inputs: str = "";
+    let params: [Node] = n.kids[1].kids;
+    if params.len() > 0 {
+        var ps: [str] = [];
+        for k in 0..params.len() {
+            let range: Node = n.kids[2].kids[k];
+            let t: Said = p.ty(params[k].kids[1]);
+            p = t.p;
+            if range.kind == "none" {
+                ps.push("{params[k].kids[0].text}: {t.text}");
+            } else {
+                let low: Said = p.expr(range.kids[0]);
+                let high: Said = low.p.expr(range.kids[1]);
+                p = high.p;
+                ps.push("{params[k].kids[0].text}: {t.text} in {low.text}..{high.text}");
+            }
+        }
+        inputs = " for all " + ps.join(", ");
+    }
+    let head: str = "test {p.slice(start: n.kids[0].start, end: n.kids[0].end)}{inputs}{effects_text(n.kids[3].kids)}";
+    return p.block(head: head, b: n.kids[6], tail: "");
+}
+
+// `struct Name { field: T, ... }`, one field per line.
+fn Printer.fields_block(self, head: str, fields: [Node], start: i64, end: i64) -> Printer {
+    let open: i64 = self.after_brace(start);
+    let close: i64 = end - 1;
+    if fields.len() == 0 && !self.has_comments(from: open, to: close) {
+        return self.line("{head} {{}}");
+    }
+    let p: Printer = self.line("{head} {{").deeper(1).entries(
+        list: fields,
+        open: open,
+        close: close,
+        mode: "fields",
+    );
+    return p.deeper(-1).line("}}");
+}
+
+// `allow LINT [at COL] "reason"`, each further piece of the reason on a line of its own, one
+// level in.
+fn Printer.print_allow(self, a: Node) -> Printer {
+    var at: str = "";
+    if a.kids[1].kind != "none" {
+        at = " at {a.kids[1].text}";
+    }
+    let pieces: [Node] = a.kids[3].kids;
+    var p: Printer = self.line("allow {a.kids[0].text}{at} {self.slice(start: pieces[0].start, end: pieces[0].end)}").deeper(1);
+    for k in 1..pieces.len() {
+        let piece: str = p.slice(start: pieces[k].start, end: pieces[k].end);
+        p = p.line(piece);
+    }
+    return p.deeper(-1);
+}
+
+fn Printer.func(self, f: Node) -> Printer {
+    var p: Printer = self;
+    for a in f.kids[14].kids {
+        p = p.print_allow(a);
+    }
+    let ext: Node = f.kids[8];
+    var external: str = "";
+    if ext.kind != "none" {
+        let source: Node = ext.kids[0];
+        if source.kind == "none" {
+            external = "extern ";
+        } else {
+            external = "extern {p.slice(start: source.start, end: source.end)} ";
+        }
+    }
+    var sample: str = "";
+    if f.kids[15].kind != "none" {
+        sample = "sample ";
+    }
+    let lead: str = vis(f) + sample + external;
+    let sig: Sig = p.signature_parts(f);
+    p = sig.p;
+    var head: str = lead + sig.open + sig.params.join(", ") + sig.close;
+    // Over WIDTH, a signature of two or more parameters takes one per line, as a call does.
+    var end: i64 = 2;
+    if ext.kind != "none" {
+        end = 1;
+    }
+    if p.depth * 4 + head.len() + end > WIDTH && sig.params.len() > 1 {
+        p = p.line(lead + sig.open).deeper(1);
+        for param in sig.params {
+            p = p.line(param + ",");
+        }
+        p = p.deeper(-1);
+        head = sig.close;
+    }
+    if ext.kind != "none" {
+        return p.line(head + ";");
+    }
+    let requires_: [Node] = f.kids[9].kids;
+    let ensures_: [Node] = f.kids[10].kids;
+    if requires_.len() == 0 && ensures_.len() == 0 && f.kids[11].kind == "none" && f.kids[12].kind == "none" {
+        return p.block(head: head, b: f.kids[13], tail: "");
+    }
+    p = p.line(head).deeper(1);
+    for e in requires_ {
+        let t: Said = p.expr(e);
+        p = t.p.line("requires " + t.text);
+    }
+    for e in ensures_ {
+        let t: Said = p.expr(e);
+        p = t.p.line("ensures " + t.text);
+    }
+    if f.kids[11].kind != "none" {
+        let t: Said = p.expr(f.kids[11]);
+        p = t.p.line("steps " + t.text);
+    }
+    if f.kids[12].kind != "none" {
+        let t: Said = p.expr(f.kids[12]);
+        p = t.p.line("allocs " + t.text);
+    }
+    return p.deeper(-1).block(head: "", b: f.kids[13], tail: "");
+}
+
+// A signature as what opens its parameters (`fn name[T](`), each parameter, and what closes them
+// (`) -> R uses ... noalloc`).
+fn Printer.signature_parts(self, f: Node) -> Sig {
+    var p: Printer = self;
+    var params: [str] = [];
+    for param in f.kids[2].kids {
+        if param.kids[0].text == "self" {
+            params.push("self");
+        } else {
+            let t: Said = p.ty(param.kids[1]);
+            p = t.p;
+            params.push(param.kids[0].text + ": " + t.text);
+        }
+    }
+    var owner: str = "";
+    var own: [Node] = f.kids[1].kids;
+    let receiver: Node = f.kids[16];
+    if receiver.kind != "none" {
+        let theirs: [Node] = receiver.kids[1].kids;
+        owner = receiver.kids[0].text + type_params(theirs) + ".";
+        own = own[theirs.len()..own.len()];
+    }
+    let open: str = "fn " + owner + f.kids[0].text + type_params(own) + "(";
+    var close: str = ")";
+    if f.kids[3].kind != "none" {
+        let r: Said = p.ret_ty(f.kids[3]);
+        p = r.p;
+        close = close + " -> " + r.text;
+    }
+    close = close + effects_text(f.kids[4].kids);
+    if f.kids[7].kind != "none" {
+        close = close + " noalloc";
+    }
+    return Sig { p: p, open: open, params: params, close: close };
+}
+
+// `head {`, the statements, `}` and `tail`; an empty block without comments is `head {}`. An
+// empty head puts `{` on a line of its own (after contracts).
+fn Printer.block(self, head: str, b: Node, tail: str) -> Printer {
+    let open: i64 = b.start + 1;
+    let close: i64 = b.end - 1;
+    var lead: str = "";
+    if head.len() > 0 {
+        lead = head + " ";
+    }
+    if b.kids.len() == 0 && !self.has_comments(from: open, to: close) {
+        return self.line(lead + "{{}}" + tail);
+    }
+    let p: Printer = self.line(lead + "{{").deeper(1).entries(
+        list: b.kids,
+        open: open,
+        close: close,
+        mode: "stmts",
+    );
+    return p.deeper(-1).line("}}" + tail);
+}
+
+// Like `block`, but leaves the closing `}` to the `else` that follows.
+fn Printer.block_open(self, head: str, b: Node) -> Printer {
+    let p: Printer = self.line(head + " {{").deeper(1);
+    return p.entries(list: b.kids, open: b.start + 1, close: b.end - 1, mode: "stmts").deeper(-1);
+}
+
+// ---- statements ----
+
+fn mutable(s: Node) -> str {
+    return s.text;
+}
+
+fn parts_of(names: Node) -> str {
+    var out: [str] = [];
+    for n in names.kids {
+        out.push(n.text);
+    }
+    return out.join(", ");
+}
+
+fn Printer.stmt(self, s: Node) -> Printer {
+    var p: Printer = self;
+    for a in s.kids[0].kids {
+        p = p.print_allow(a);
+    }
+    // `let ... else`, or `x = f() else { ... };`.
+    var lead: str = "";
+    var init: Node = s;
+    var other: Node = s;
+    var with_else: bool = false;
+    if (s.kind == "let" || s.kind == "letparts") && s.kids[5].kind != "none" {
+        let t: Said = p.ty(s.kids[3]);
+        p = t.p;
+        if s.kind == "let" {
+            lead = "{mutable(s)} {s.kids[2].text}: {t.text} = ";
+        } else {
+            lead = "{mutable(s)} ({parts_of(s.kids[2])}): {t.text} = ";
+        }
+        init = s.kids[4];
+        other = s.kids[5];
+        with_else = true;
+    } else if s.kind == "assign" && s.kids[3].kind != "none" {
+        let t: Said = p.expr(s.kids[1]);
+        p = t.p;
+        lead = t.text + " = ";
+        init = s.kids[2];
+        other = s.kids[3];
+        with_else = true;
+    }
+    if with_else {
+        var why: str = "";
+        if other.kids[0].kind != "none" {
+            why = " " + other.kids[0].text;
+        }
+        let value: Said = p.expr(init);
+        p = value.p;
+        let head: str = lead + value.text + " else" + why;
+        // Over WIDTH, a list value takes one element per line, as in any other statement.
+        if p.depth * 4 + head.len() + 2 > WIDTH && !value.text.contains("\n") {
+            let parts: Parts = p.list_parts(init);
+            p = parts.p;
+            if parts.found {
+                p = p.line(lead + parts.open).deeper(1);
+                for i in parts.items {
+                    p = p.line(i + ",");
+                }
+                return p.deeper(-1).block(
+                    head: parts.close + " else" + why,
+                    b: other.kids[1],
+                    tail: ";",
+                );
+            }
+        }
+        return p.block(head: head, b: other.kids[1], tail: ";");
+    }
+    let simple: Said = p.simple(s);
+    p = simple.p;
+    if simple.text.len() > 0 {
+        let t: str = simple.text;
+        let w: Parts = p.split_statement(s);
+        p = w.p;
+        // A function literal's body already has its lines: the statement is not split.
+        if w.found && p.depth * 4 + t.len() > WIDTH && !t.contains("\n") {
+            p = p.line(w.open).deeper(1);
+            for i in w.items {
+                p = p.line(i + ",");
+            }
+            return p.deeper(-1).line(w.close);
+        }
+        return p.line(t);
+    }
+    if s.kind == "if" {
+        return p.if_chain(s: s, prefix: "");
+    }
+    if s.kind == "while" {
+        let head: Said = p.cond_head(keyword: "while ", cond: s.kids[1]);
+        return head.p.block(head: head.text, b: s.kids[2], tail: "");
+    }
+    if s.kind == "for" {
+        let a: Said = p.expr(s.kids[2]);
+        let z: Said = a.p.expr(s.kids[3]);
+        p = z.p;
+        if s.text == "reversed" {
+            return p.block(
+                head: "for {s.kids[1].text} in ({a.text}..{z.text}).reversed()",
+                b: s.kids[4],
+                tail: "",
+            );
+        }
+        return p.block(head: "for {s.kids[1].text} in {a.text}..{z.text}", b: s.kids[4], tail: "");
+    }
+    if s.kind == "foreach" {
+        var names: str = s.kids[1].text;
+        if s.kids[2].kids.len() > 0 {
+            names = "(" + parts_of(s.kids[2]) + ")";
+        }
+        let it: Said = p.expr(s.kids[3]);
+        return it.p.block(head: "for {names} in {it.text}", b: s.kids[4], tail: "");
+    }
+    // A match.
+    let sc: Said = p.expr(s.kids[1]);
+    p = sc.p;
+    let head: str = "match " + sc.text;
+    let open: i64 = p.after_brace(s.kids[1].end);
+    let close: i64 = s.kids[3].start;
+    let arms: [Node] = s.kids[2].kids;
+    if arms.len() == 0 && !p.has_comments(from: open, to: close) {
+        return p.line(head + " {{}}");
+    }
+    p = p.line(head + " {{").deeper(1);
+    p = p.entries(list: arms, open: open, close: close, mode: "arms");
+    return p.deeper(-1).line("}}");
+}
+
+// A statement that is one line and holds no block; empty text for any other.
+fn Printer.simple(self, s: Node) -> Said {
+    if s.kind == "let" {
+        let t: Said = self.ty(s.kids[3]);
+        let v: Said = t.p.expr(s.kids[4]);
+        return said(p: v.p, text: "{mutable(s)} {s.kids[2].text}: {t.text} = {v.text};");
+    }
+    if s.kind == "letparts" {
+        let t: Said = self.ty(s.kids[3]);
+        let v: Said = t.p.expr(s.kids[4]);
+        return said(p: v.p, text: "{mutable(s)} ({parts_of(s.kids[2])}): {t.text} = {v.text};");
+    }
+    if s.kind == "assign" && s.kids[3].kind == "none" {
+        let a: Said = self.expr(s.kids[1]);
+        let v: Said = a.p.expr(s.kids[2]);
+        return said(p: v.p, text: "{a.text} = {v.text};");
+    }
+    if s.kind == "exprstmt" {
+        let e: Said = self.expr(s.kids[1]);
+        return said(p: e.p, text: e.text + ";");
+    }
+    if s.kind == "return" {
+        if s.kids[1].kind == "none" {
+            return said(p: self, text: "return;");
+        }
+        let e: Said = self.expr(s.kids[1]);
+        return said(p: e.p, text: "return {e.text};");
+    }
+    if s.kind == "break" {
+        return said(p: self, text: "break;");
+    }
+    if s.kind == "continue" {
+        return said(p: self, text: "continue;");
+    }
+    return said(p: self, text: "");
+}
+
+// A simple statement whose value is a list of two or more, split into the line that opens the
+// list, one line per element and the line that closes it.
+fn Printer.split_statement(self, s: Node) -> Parts {
+    var p: Printer = self;
+    var prefix: str = "";
+    var value: Node = s;
+    if s.kind == "let" || s.kind == "letparts" {
+        let t: Said = p.ty(s.kids[3]);
+        p = t.p;
+        if s.kind == "let" {
+            prefix = "{mutable(s)} {s.kids[2].text}: {t.text} = ";
+        } else {
+            prefix = "{mutable(s)} ({parts_of(s.kids[2])}): {t.text} = ";
+        }
+        value = s.kids[4];
+    } else if s.kind == "assign" && s.kids[3].kind == "none" {
+        let t: Said = p.expr(s.kids[1]);
+        p = t.p;
+        prefix = t.text + " = ";
+        value = s.kids[2];
+    } else if s.kind == "return" && s.kids[1].kind != "none" {
+        prefix = "return ";
+        value = s.kids[1];
+    } else if s.kind == "exprstmt" {
+        value = s.kids[1];
+    } else {
+        return no_parts(p);
+    }
+    var tail: str = ";";
+    if value.kind == "try" {
+        value = value.kids[0];
+        tail = "?;";
+    }
+    let parts: Parts = p.ending_list(value);
+    if !parts.found {
+        return parts;
+    }
+    return Parts {
+        p: parts.p,
+        found: true,
+        open: prefix + parts.open,
+        items: parts.items,
+        close: parts.close + tail,
+    };
+}
+
+// A value that is a list of two or more (array, call arguments, map entries, struct fields):
+// what opens it, its elements and what closes it.
+fn Printer.list_parts(self, value: Node) -> Parts {
+    var p: Printer = self;
+    let k: str = value.kind;
+    if k == "arraylit" && value.kids.len() > 1 {
+        let items: Texts = p.exprs(value.kids);
+        return Parts { p: items.p, found: true, open: "[", items: items.items, close: "]" };
+    }
+    if k == "tuplelit" {
+        let items: Texts = p.exprs(value.kids);
+        return Parts { p: items.p, found: true, open: "(", items: items.items, close: ")" };
+    }
+    if k == "call" || k == "method" {
+        var opener: str = "";
+        var args: [Node] = [];
+        if k == "call" {
+            opener = value.kids[0].text + "(";
+            args = value.kids[1].kids;
+        } else {
+            args = value.kids[2].kids;
+            if args.len() == 0 {
+                return no_parts(p);
+            }
+            let r: Said = p.expr(value.kids[0]);
+            p = r.p;
+            opener = r.text + "." + value.kids[1].text + "(";
+        }
+        if args.len() > 1 {
+            let items: Texts = p.arg_list(args);
+            return Parts { p: items.p, found: true, open: opener, items: items.items, close: ")" };
+        }
+        if args.len() == 1 {
+            // A call of one argument that is itself such a list opens with it: `Ok(Table {` ... `})`.
+            let inner: Parts = p.list_parts(args[0].kids[1]);
+            if !inner.found {
+                return inner;
+            }
+            var named: str = "";
+            if args[0].kids[0].kind != "none" {
+                named = args[0].kids[0].text + ": ";
+            }
+            return Parts {
+                p: inner.p,
+                found: true,
+                open: opener + named + inner.open,
+                items: inner.items,
+                close: inner.close + ")",
+            };
+        }
+        return no_parts(p);
+    }
+    if k == "map" && value.kids.len() > 1 {
+        let items: Texts = p.entry_list(value.kids);
+        return Parts { p: items.p, found: true, open: "[", items: items.items, close: "]" };
+    }
+    if k == "structlit" && value.kids[1].kids.len() > 1 {
+        var fs: [str] = [];
+        for f in value.kids[1].kids {
+            let v: Said = p.expr(f.kids[1]);
+            p = v.p;
+            fs.push(f.kids[0].text + ": " + v.text);
+        }
+        return Parts {
+            p: p,
+            found: true,
+            open: value.kids[0].text + " {{",
+            items: fs,
+            close: "}}",
+        };
+    }
+    return no_parts(p);
+}
+
+// `list_parts` of a statement's whole value or a condition, which may also be an operator ending
+// in such a list: `out + hunk_text(...)` opens it after what comes before it.
+fn Printer.ending_list(self, value: Node) -> Parts {
+    if value.kind == "binary" {
+        let inner: Parts = self.list_parts(value.kids[1]);
+        if !inner.found {
+            return inner;
+        }
+        let l: Said = inner.p.expr(value.kids[0]);
+        return Parts {
+            p: l.p,
+            found: true,
+            open: "{l.text} {value.text} {inner.open}",
+            items: inner.items,
+            close: inner.close,
+        };
+    }
+    return self.list_parts(value);
+}
+
+// The head of an `if` or a `while`, to go before ` {`: over WIDTH, a condition that ends in a
+// list opens it on the head's line and takes one element per line.
+fn Printer.cond_head(self, keyword: str, cond: Node) -> Said {
+    let c: Said = self.expr(cond);
+    var p: Printer = c.p;
+    let head: str = keyword + c.text;
+    if p.depth * 4 + head.len() + 2 <= WIDTH || head.contains("\n") {
+        return said(p: p, text: head);
+    }
+    let parts: Parts = p.ending_list(cond);
+    p = parts.p;
+    if !parts.found {
+        return said(p: p, text: head);
+    }
+    p = p.line(keyword + parts.open).deeper(1);
+    for i in parts.items {
+        p = p.line(i + ",");
+    }
+    return said(p: p.deeper(-1), text: parts.close);
+}
+
+// `if c { } else if c { } else { }`, starting with `prefix` (`} else ` for later links).
+fn Printer.if_chain(self, s: Node, prefix: str) -> Printer {
+    let head: Said = self.cond_head(keyword: prefix + "if ", cond: s.kids[1]);
+    let e: Node = s.kids[3];
+    if e.kind == "none" {
+        return head.p.block(head: head.text, b: s.kids[2], tail: "");
+    }
+    let p: Printer = head.p.block_open(head: head.text, b: s.kids[2]);
+    if e.kind == "elseblock" {
+        return p.block(head: "}} else", b: e.kids[0], tail: "");
+    }
+    return p.if_chain(s: e, prefix: "}} else ");
+}
+
+fn pattern(variant: Node, fields: Node) -> str {
+    if fields.kind == "none" {
+        return variant.text;
+    }
+    var fs: [str] = [];
+    for f in fields.kids {
+        if f.kids[1].kind == "none" {
+            fs.push(f.kids[0].text);
+        } else {
+            fs.push(f.kids[0].text + ": " + f.kids[1].text);
+        }
+    }
+    return variant.text + "(" + fs.join(", ") + ")";
+}
+
+fn Printer.arm(self, a: Node) -> Printer {
+    var p: Printer = self;
+    var pat: str = pattern(variant: a.kids[0], fields: a.kids[2]);
+    for v in a.kids[1].kids {
+        pat = pat + " | " + pattern(variant: v.kids[0], fields: v.kids[1]);
+    }
+    let head: str = pat + " =>";
+    let body: Node = a.kids[4];
+    if body.kids.len() == 1 && !p.has_comments(from: body.start + 1, to: body.end - 1) {
+        let only: Node = body.kids[0];
+        // A statement with an `allow` before it keeps its lines: one line has no room for it.
+        let t: Said = p.simple(only);
+        p = t.p;
+        if t.text.len() > 0 && only.kids[0].kids.len() == 0 {
+            let one: str = head + " {{ " + t.text + " }}";
+            if p.depth * 4 + one.len() <= WIDTH && !one.contains("\n") {
+                return p.line(one);
+            }
+        }
+    }
+    return p.block(head: head, b: body, tail: "");
+}
+
+// ---- expressions and types ----
+
+fn Printer.exprs(self, list: [Node]) -> Texts {
+    var p: Printer = self;
+    var out: [str] = [];
+    for e in list {
+        let t: Said = p.expr(e);
+        p = t.p;
+        out.push(t.text);
+    }
+    return Texts { p: p, items: out };
+}
+
+fn Printer.arg_list(self, args: [Node]) -> Texts {
+    var p: Printer = self;
+    var out: [str] = [];
+    for a in args {
+        let v: Said = p.expr(a.kids[1]);
+        p = v.p;
+        if a.kids[0].kind == "none" {
+            out.push(v.text);
+        } else {
+            out.push(a.kids[0].text + ": " + v.text);
+        }
+    }
+    return Texts { p: p, items: out };
+}
+
+fn Printer.entry_list(self, entries: [Node]) -> Texts {
+    var p: Printer = self;
+    var out: [str] = [];
+    for e in entries {
+        let k: Said = p.expr(e.kids[0]);
+        let v: Said = k.p.expr(e.kids[1]);
+        p = v.p;
+        out.push(k.text + ": " + v.text);
+    }
+    return Texts { p: p, items: out };
+}
+
+fn Printer.expr(self, e: Node) -> Said {
+    let k: str = e.kind;
+    if k == "int" || k == "str" || k == "bytes" || k == "interp" {
+        return said(p: self, text: self.slice(start: e.start, end: e.end));
+    }
+    if k == "float" {
+        if e.kids[0].kind == "none" {
+            return said(p: self, text: self.slice(start: e.start, end: e.end));
+        }
+        return said(p: self, text: self.squash(start: e.start, end: e.end));
+    }
+    if k == "bool" {
+        return said(p: self, text: e.text);
+    }
+    if k == "name" {
+        return said(p: self, text: e.kids[0].text);
+    }
+    if k == "result" {
+        return said(p: self, text: "result");
+    }
+    if k == "ifvalue" {
+        let b: Node = e.kids[2];
+        var otherwise: Said = self.expr(b);
+        if b.kind != "ifvalue" {
+            otherwise = said(p: otherwise.p, text: "{{ " + otherwise.text + " }}");
+        }
+        let c: Said = otherwise.p.expr(e.kids[0]);
+        let a: Said = c.p.expr(e.kids[1]);
+        return said(p: a.p, text: "if " + c.text + " {{ " + a.text + " }} else " + otherwise.text);
+    }
+    if k == "field" {
+        let base: Said = self.expr(e.kids[0]);
+        return said(p: base.p, text: base.text + "." + e.kids[1].text);
+    }
+    if k == "call" {
+        let a: Texts = self.arg_list(e.kids[1].kids);
+        return said(p: a.p, text: e.kids[0].text + "(" + a.items.join(", ") + ")");
+    }
+    if k == "method" {
+        let r: Said = self.expr(e.kids[0]);
+        let a: Texts = r.p.arg_list(e.kids[2].kids);
+        return said(p: a.p, text: r.text + "." + e.kids[1].text + "(" + a.items.join(", ") + ")");
+    }
+    if k == "index" {
+        let base: Said = self.expr(e.kids[0]);
+        let i: Said = base.p.expr(e.kids[1]);
+        return said(p: i.p, text: base.text + "[" + i.text + "]");
+    }
+    if k == "slice" {
+        let base: Said = self.expr(e.kids[0]);
+        let from: Said = base.p.expr(e.kids[1]);
+        let to: Said = from.p.expr(e.kids[2]);
+        return said(p: to.p, text: base.text + "[" + from.text + ".." + to.text + "]");
+    }
+    if k == "map" {
+        if e.kids.len() == 0 {
+            return said(p: self, text: "[:]");
+        }
+        let es: Texts = self.entry_list(e.kids);
+        return said(p: es.p, text: "[" + es.items.join(", ") + "]");
+    }
+    if k == "arraylit" {
+        let items: Texts = self.exprs(e.kids);
+        return said(p: items.p, text: "[" + items.items.join(", ") + "]");
+    }
+    if k == "try" {
+        let inner: Said = self.expr(e.kids[0]);
+        return said(p: inner.p, text: inner.text + "?");
+    }
+    if k == "tuplelit" {
+        let items: Texts = self.exprs(e.kids);
+        return said(p: items.p, text: "(" + items.items.join(", ") + ")");
+    }
+    if k == "structlit" {
+        let fields: [Node] = e.kids[1].kids;
+        if fields.len() == 0 {
+            return said(p: self, text: e.kids[0].text + " {{}}");
+        }
+        var p: Printer = self;
+        var fs: [str] = [];
+        for f in fields {
+            let v: Said = p.expr(f.kids[1]);
+            p = v.p;
+            fs.push(f.kids[0].text + ": " + v.text);
+        }
+        return said(p: p, text: e.kids[0].text + " {{ " + fs.join(", ") + " }}");
+    }
+    if k == "unary" {
+        let x: Said = self.expr(e.kids[0]);
+        return said(p: x.p, text: e.text + x.text);
+    }
+    if k == "binary" {
+        let l: Said = self.expr(e.kids[0]);
+        let r: Said = l.p.expr(e.kids[1]);
+        return said(p: r.p, text: l.text + " " + e.text + " " + r.text);
+    }
+    if k == "paren" {
+        let x: Said = self.expr(e.kids[0]);
+        return said(p: x.p, text: "(" + x.text + ")");
+    }
+    // A function literal.
+    return self.lambda(e.kids[0]);
+}
+
+// `fn(x: i64) -> i64 {`, the body's lines one level deeper than the line it starts on, and `}`
+// at that line's level: the text goes on the current line as one expression.
+fn Printer.lambda(self, f: Node) -> Said {
+    var p: Printer = self;
+    var params: [str] = [];
+    for param in f.kids[2].kids {
+        let t: Said = p.ty(param.kids[1]);
+        p = t.p;
+        params.push(param.kids[0].text + ": " + t.text);
+    }
+    var head: str = "fn(" + params.join(", ") + ")";
+    if f.kids[3].kind != "none" {
+        let r: Said = p.ret_ty(f.kids[3]);
+        p = r.p;
+        head = head + " -> " + r.text;
+    }
+    head = head + effects_text(f.kids[4].kids);
+    if f.kids[7].kind != "none" {
+        head = head + " noalloc";
+    }
+    let body: Node = f.kids[13];
+    let open: i64 = body.start + 1;
+    let close: i64 = body.end - 1;
+    if body.kids.len() == 0 && !p.has_comments(from: open, to: close) {
+        return said(p: p, text: head + " {{}}");
+    }
+    let depth: i64 = p.depth;
+    var inner: Printer = p;
+    inner.out = "";
+    inner.depth = depth + 1;
+    inner = inner.entries(list: body.kids, open: open, close: close, mode: "stmts");
+    var indent: str = "";
+    for _ in 0..depth {
+        indent = indent + "    ";
+    }
+    let text: str = head + " {{\n" + inner.out + indent + "}}";
+    p.used = inner.used;
+    p.wrapped = inner.wrapped;
+    return said(p: p, text: text);
+}
+
+// A return type: a function type there is in parentheses, so `uses` after it is the outer
+// function's.
+fn Printer.ret_ty(self, t: Node) -> Said {
+    if t.kind != "fntype" {
+        return self.ty(t);
+    }
+    var p: Printer = self;
+    // Written in parentheses already, whether the type's span takes them in or not.
+    let before: str = trim_end(p.text[0..t.start]);
+    let wrapped: bool = before.ends_with("(") || p.text[t.start..p.text.len()].starts_with("(");
+    if !wrapped {
+        var known: bool = false;
+        for w in p.wrapped {
+            if w == t.start {
+                known = true;
+            }
+        }
+        if !known {
+            p.wrapped.push(t.start);
+        }
+    }
+    let inner: Said = p.ty(t);
+    return said(p: inner.p, text: "(" + inner.text + ")");
+}
+
+fn Printer.ty(self, t: Node) -> Said {
+    if t.kind == "fntype" {
+        var p: Printer = self;
+        var ps: [str] = [];
+        for x in t.kids[0].kids {
+            let s: Said = p.ty(x);
+            p = s.p;
+            ps.push(s.text);
+        }
+        var out: str = "fn(" + ps.join(", ") + ")";
+        if t.kids[1].kind != "none" {
+            let r: Said = p.ret_ty(t.kids[1]);
+            p = r.p;
+            out = out + " -> " + r.text;
+        }
+        out = out + effects_text(t.kids[2].kids);
+        if t.kids[3].kind != "none" {
+            out = out + " noalloc";
+        }
+        return said(p: p, text: out);
+    }
+    if t.kind == "array" {
+        let inner: Said = self.ty(t.kids[0]);
+        return said(p: inner.p, text: "[" + inner.text + "]");
+    }
+    if t.kind == "tuple" {
+        var p: Printer = self;
+        var ps: [str] = [];
+        for x in t.kids {
+            let s: Said = p.ty(x);
+            p = s.p;
+            ps.push(s.text);
+        }
+        return said(p: p, text: "(" + ps.join(", ") + ")");
+    }
+    // A named type.
+    let args: [Node] = t.kids[2].kids;
+    if args.len() > 0 {
+        var p: Printer = self;
+        var a: [str] = [];
+        for x in args {
+            let s: Said = p.ty(x);
+            p = s.p;
+            a.push(s.text);
+        }
+        return said(p: p, text: t.kids[0].text + "[" + a.join(", ") + "]");
+    }
+    if t.kids[1].kind != "none" {
+        return said(p: self, text: self.squash(start: t.start, end: t.end));
+    }
+    return said(p: self, text: t.kids[0].text);
+}
+
+fn Printer.field_list(self, fields: [Node]) -> Said {
+    var p: Printer = self;
+    var out: [str] = [];
+    for f in fields {
+        let t: Said = p.ty(f.kids[1]);
+        p = t.p;
+        out.push(f.kids[0].text + ": " + t.text);
+    }
+    return said(p: p, text: out.join(", "));
+}
+
+// ---- the file ----
+
+// The file in canonical layout, or why it cannot be laid out: its first syntax error, or a
+// comment that has no place in the layout (E0111).
+pub fn format(text: str) -> Result[str, Diag] {
+    var tokens: [Token] = [];
+    match lex_all(text) {
+        Ok(value) => { tokens = value; }
+        Err(error) => { return Err(error[0]); }
+    }
+    let parsed: Parsed = parse(tokens);
+    if parsed.errors.len() > 0 {
+        return Err(parsed.errors[0]);
+    }
+    return format_file(text: text, file: parsed.file);
+}
+
+// A comment between a function's `allow` lines and the function: its doc, which goes above them.
+fn doc_after_allows(text: str, file: Node, comment: Span) -> [Diag] {
+    for item in file.kids {
+        if item.kind != "fn" {
+            continue;
+        }
+        let allows: [Node] = item.kids[14].kids;
+        if allows.len() == 0 {
+            continue;
+        }
+        let last: Node = allows[allows.len() - 1];
+        if !(last.end <= comment.start && comment.end <= item.start) {
+            continue;
+        }
+        let first: Node = allows[0];
+        var docs: str = "";
+        var rest: str = "";
+        for line in lines_kept(text[first.start..item.start]) {
+            if trim_start(line).starts_with("//") {
+                docs = docs + line;
+            } else {
+                rest = rest + line;
+            }
+        }
+        let d: Diag = diag(code: "E0111", start: comment.start, end: comment.end, message: "a doc comment goes above the function's `allow` lines, not between them and `fn`").note("the doc of a function is the comment lines right above it and its `allow` lines").fix(
+            description: "move the comment above the `allow` lines",
+            start: first.start,
+            end: item.start,
+            text: docs + rest,
+        );
+        return [d];
+    }
+    return [];
+}
+
+// The lines of `s`, each with its line break, as Rust's `split_inclusive('\n')` gives them.
+fn lines_kept(s: str) -> [str] {
+    var out: [str] = [];
+    var from: i64 = 0;
+    while from < s.len() {
+        match s.find_from(t: "\n", at: from) {
+            Some(value) => {
+                out.push(s[from..value + 1]);
+                from = value + 1;
+            }
+            None => {
+                out.push(s[from..s.len()]);
+                from = s.len();
+            }
+        }
+    }
+    return out;
+}
+
+// A token as a word, without its place: equal words for equal tokens.
+fn word(k: Kind) -> str {
+    match k {
+        Ident(name) => { return "i:" + name; }
+        Int(value) => { return "n:{value}"; }
+        Float(value) => { return "f:{value}"; }
+        Str(value) => { return "s:" + value.to_bytes().hex(); }
+        Bytes(value) => { return "b:" + value.hex(); }
+        Interp(parts) => {
+            var out: str = "p:";
+            for part in parts {
+                match part {
+                    Lit(text) => { out = out + "l" + text.to_bytes().hex() + "|"; }
+                    Code(tokens) => {
+                        out = out + "c(";
+                        for t in tokens {
+                            out = out + word(t.kind) + " ";
+                        }
+                        out = out + ")|";
+                    }
+                }
+            }
+            return out;
+        }
+        Fixed(text) => { return text; }
+        Eof => { return "eof"; }
+    }
+}
+
+fn closer(k: Kind) -> bool {
+    match k {
+        Fixed(text) => { return text == ")" || text == "]" || text == "}}"; }
+        Ident(name: _) => { return false; }
+        Int(value: _) => { return false; }
+        Float(value: _) => { return false; }
+        Str(value: _) => { return false; }
+        Bytes(value: _) => { return false; }
+        Interp(parts: _) => { return false; }
+        Eof => { return false; }
+    }
+}
+
+// Each token as a word, leaving out a comma that ends a list (the layout may add or remove one).
+fn words(tokens: [Token]) -> [Token] {
+    var out: [Token] = [];
+    for i in 0..tokens.len() {
+        let t: Token = tokens[i];
+        let comma: bool = word(t.kind) == ",";
+        if !(comma && i + 1 < tokens.len() && closer(tokens[i + 1].kind)) {
+            out.push(t);
+        }
+    }
+    return out;
+}
+
+pub fn format_file(text: str, file: Node) -> Result[str, Diag] {
+    let notes: [Span] = comments(text);
+    var used: [bool] = [];
+    for _ in 0..notes.len() {
+        used.push(false);
+    }
+    var p: Printer = Printer {
+        text: text,
+        b: text.to_bytes(),
+        notes: notes,
+        used: used,
+        wrapped: [],
+        out: "",
+        depth: 0,
+    };
+    p = p.entries(list: file.kids, open: 0, close: text.len(), mode: "items");
+    for i in 0..p.notes.len() {
+        if !p.used[i] {
+            let c: Span = p.notes[i];
+            let doc: [Diag] = doc_after_allows(text: text, file: file, comment: c);
+            if doc.len() > 0 {
+                return Err(doc[0]);
+            }
+            return Err(diag(code: "E0111", start: c.start, end: c.end, message: "this comment is inside a statement or signature, where the layout has no place for it").note("put it on its own line before the statement, or at the end of the line the statement ends on"));
+        }
+    }
+    // The layout must keep every token: a formatter that drops source text says so instead.
+    var was: [Token] = [];
+    var now: [Token] = [];
+    match lex(text) {
+        Ok(value) => { was = words(value); }
+        Err(error: _) => { return Ok(p.out); }
+    }
+    match lex(p.out) {
+        Ok(value) => { now = words(value); }
+        Err(error: _) => { return Ok(p.out); }
+    }
+    // Counted, not in order: the layout puts an import's names in order, and that is all it moves.
+    var left: Map[str, i64] = [:];
+    for t in now {
+        let w: str = word(t.kind);
+        let n: i64 = left.get_or_set(key: w, value: 0);
+        left.set(key: w, value: n + 1);
+    }
+    // The parentheses the layout puts around a function type returned are its own.
+    for paren in ["(", ")"] {
+        match left.get(paren) {
+            Some(value) => {
+                var n: i64 = value - p.wrapped.len();
+                if n < 0 {
+                    n = 0;
+                }
+                left.set(key: paren, value: n);
+            }
+            None => {}
+        }
+    }
+    var lost: i64 = -1;
+    for i in 0..was.len() {
+        let w: str = word(was[i].kind);
+        var n: i64 = 0;
+        match left.get(w) {
+            Some(value) => { n = value; }
+            None => {}
+        }
+        if n > 0 {
+            left.set(key: w, value: n - 1);
+        } else {
+            lost = i;
+            break;
+        }
+    }
+    var added: bool = false;
+    if lost == -1 {
+        for n in left.values() {
+            if n > 0 {
+                added = true;
+            }
+        }
+    }
+    if lost >= 0 || added {
+        var at: Token = was[was.len() - 1];
+        if lost >= 0 {
+            at = was[lost];
+        }
+        return Err(diag(code: "E0111", start: at.start, end: at.end, message: "the layout has no place for this, so formatting would drop it; this is a bug in anvil fmt").note("write the code another way around it, and report the file"));
+    }
+    return Ok(p.out);
+}
+
+// The names an import lists, as written up to its `}` (an import may run over several lines).
+fn import_names(text: str) -> [str] {
+    let open: i64 = text.find("{{") else {
+        return [];
+    };
+    var inner: str = text[open + 1..text.len()];
+    match inner.find("}}") {
+        Some(value) => { inner = inner[0..value]; }
+        None => {}
+    }
+    var out: [str] = [];
+    for n in inner.split(",") {
+        let name: str = trim_end(trim_start(n));
+        if name.len() > 0 {
+            out.push(name);
+        }
+    }
+    return out;
+}
+
+// E0110 when `text` is not in canonical layout, with the whole-file replacement as a mechanical
+// fix; E0111 when it cannot be formatted. Only for a file that parses; none when it is laid out.
+pub fn check_layout(text: str, file: Node) -> [Diag] {
+    var formatted: str = "";
+    match format_file(text: text, file: file) {
+        Ok(value) => { formatted = value; }
+        Err(error) => { return [error]; }
+    }
+    if formatted == text {
+        return [];
+    }
+    // Point at the first line that differs.
+    let a: [str] = lines_kept(text);
+    let b: [str] = lines_kept(formatted);
+    var offset: i64 = 0;
+    var line: i64 = 1;
+    for k in 0..lo(a: a.len(), b: b.len()) {
+        if a[k] != b[k] {
+            break;
+        }
+        offset = offset + a[k].len();
+        line = line + 1;
+    }
+    var end: i64 = text.len();
+    match text.find_from(t: "\n", at: offset) {
+        Some(value) => { end = value; }
+        None => {}
+    }
+    end = hi(a: end, b: offset);
+    // What the line is laid out as, so the rule shows without reading the whole formatted file.
+    var wanted: str = formatted[lo(a: formatted.len(), b: offset)..formatted.len()];
+    match wanted.find("\n") {
+        Some(value) => { wanted = wanted[0..value]; }
+        None => {}
+    }
+    if wanted.ends_with("\r") {
+        wanted = wanted[0..wanted.len() - 1];
+    }
+    wanted = trim_end(wanted);
+    var d: Diag = diag(
+        code: "E0110",
+        start: offset,
+        end: end,
+        message: "not in canonical layout: `anvil fmt` lays it out; the first difference is on line {line}",
+    );
+    let here: str = text[offset..end];
+    let rest: [str] = lines_kept(text[offset..text.len()]);
+    if rest.len() > 0 && rest[0].ends_with("\r\n") {
+        d = d.note("its lines end in CRLF; Anvil files end each line in LF alone");
+    } else if here == wanted && end == text.len() {
+        // The line reads as it should: what differs is the line break after it.
+        d = d.note("the file does not end with a line break; every line ends in LF");
+    } else if trim_end(here) == wanted && here != wanted {
+        d = d.note("the line ends in spaces; no line does");
+    } else if !is_blank(wanted) {
+        d = d.note("laid out, line {line} reads: {trim_start(wanted)}");
+        // Only when the line itself differs: a CRLF line is reported as that alone.
+        if trim_start(wanted).starts_with("import ") {
+            let written: [str] = import_names(text[offset..text.len()]);
+            let laid: [str] = import_names(wanted);
+            if written != laid {
+                d = d.note("imported names are listed in byte order: capitals before lowercase");
+            } else {
+                d = d.note("an import is written on one line, however long");
+            }
+        }
+    }
+    d = d.note("the rest of the file checks: this is reported last").fix(
+        description: "format the file (anvil fmt)",
+        start: 0,
+        end: text.len(),
+        text: formatted,
+    );
+    return [d];
+}
+
+// What the formatter gives for `text`, as the test prints the compiler's own: the formatted
+// text a line each, or its error; then, for a file that parses, what checking its layout says.
+pub fn dump(text: str) -> str {
+    var out: str = "";
+    match format(text) {
+        Ok(value) => {
+            out = "formatted {value.len()}\n";
+            let lines: [str] = value.split("\n");
+            for k in 0..lines.len() - 1 {
+                out = out + "| " + lines[k] + "\n";
+            }
+        }
+        Err(error) => { out = "unformatted\n" + dump_errors([error]); }
+    }
+    match lex_all(text) {
+        Ok(value) => {
+            let parsed: Parsed = parse(value);
+            if parsed.errors.len() == 0 {
+                let found: [Diag] = check_layout(text: text, file: parsed.file);
+                if found.len() == 0 {
+                    out = out + "layout ok\n";
+                } else {
+                    out = out + "layout\n" + dump_errors(found);
+                }
+            }
+        }
+        Err(error: _) => {}
+    }
+    return out;
+}

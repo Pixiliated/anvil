@@ -3,6 +3,19 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.101.0
+- Anvil's formatter written in Anvil (selfhost/formatter.anv, on the self-hosted parser): every
+  layout, every E0110 and E0111, compared with the compiler's byte for byte on the repository and
+  4,000 texts. Built for release, it formats the repository in the compiler's time (231 ms
+  against 234); the Anvil parser takes 1.05x the compiler's, the lexer 1.18x.
+- Release builds of programs of many structs build about 4x as fast: a `let`'s first store in no
+  loop releases nothing; `?` moves its value out of its hidden local instead of copying it, and
+  that local is not released at the end; no small-argument copy of a function whose code is large
+  for the checks it would leave out; the C compiler takes eight threads. The lexer and parser
+  written in Anvil: 26.5 MB of C to 9.4 MB, 12 minutes to 3; with the formatter as well, 68 s on
+  a quieter machine.
+- Retaining or releasing a literal's text (static, never freed) makes no call.
+
 ## 0.100.0
 - A release build leaves out the overflow check of `r * k` and `r * k + c` once `h * w` has been
   worked out unconditionally, all 0 or more, `r` at most `h` and `k` at most `w`, and for the sum
