@@ -1668,6 +1668,8 @@ struct Gen<'a, 'b> {
     /// loop when the test held (`unique::written_when`): inside such an `if`, they need no check.
     owned_when: Vec<(*const Expr, Vec<unique::Key>)>,
     exit: Block,
+    /// One zero of each type, made in the entry block (see `function`).
+    zeros: Vec<(Type, Value)>,
     local_types: Vec<Ty>,
     /// Flags for loads and stores of runtime objects: aligned and never trapping.
     trusted: MemFlagsData,
@@ -1798,6 +1800,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             loop_ifs: Vec::new(),
             owned_when: Vec::new(),
             exit,
+            zeros: Vec::new(),
             local_types,
             trusted,
             header,
@@ -2115,10 +2118,18 @@ impl<'a, 'b> Gen<'a, 'b> {
     }
 
     fn zero(&mut self, s: Scalar) -> Value {
-        if s.ty == types::F64 {
+        self.zero_of(s.ty)
+    }
+
+    /// The zero of `ty` made in the entry block, or a new one for a type it has none of.
+    fn zero_of(&mut self, ty: Type) -> Value {
+        if let Some(&(_, z)) = self.zeros.iter().find(|(t, _)| *t == ty) {
+            return z;
+        }
+        if ty == types::F64 {
             self.b.ins().f64const(0.0)
         } else {
-            self.b.ins().iconst(s.ty, 0)
+            self.b.ins().iconst(ty, 0)
         }
     }
 
@@ -2148,6 +2159,21 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.append_block_params_for_function_params(entry);
         self.b.switch_to_block(entry);
         self.b.seal_block(entry);
+        // A local is set to null at its start, where it is dropped and where it is moved from:
+        // the same zero at each, so where it is null from every side a block takes no parameter
+        // for it. A local kept to the end is null on most ways there; given a new zero at each,
+        // every local passed through every join, which in a function of many struct locals was
+        // most of what it did.
+        let mut tys = vec![I, types::I8, types::F64];
+        for s in self.layouts.iter().flatten() {
+            if !tys.contains(&s.ty) {
+                tys.push(s.ty);
+            }
+        }
+        for ty in tys {
+            let z = if ty == types::F64 { self.b.ins().f64const(0.0) } else { self.b.ins().iconst(ty, 0) };
+            self.zeros.push((ty, z));
+        }
         let params: Vec<Value> = self.b.block_params(entry).to_vec();
         let mut i = 0;
         let n = f.captures.unwrap_or(0);
@@ -2260,9 +2286,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             if Some(l) == f.result_local || self.borrowed_here.contains(&l) || self.try_held.contains(&l) {
                 continue;
             }
-            let vals = self.use_local(l);
-            let lay = self.layouts[l].clone();
-            self.release(&lay, &vals);
+            self.release_local(l);
         }
         self.b.ins().return_(&results);
         self.b.seal_all_blocks();
@@ -2713,10 +2737,20 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
     }
 
-    /// Continues codegen in a block nothing jumps to, after an unconditional transfer.
+    /// Continues codegen in a block nothing jumps to, after an unconditional transfer. Every
+    /// local in it is the entry's zero: what it holds there cannot matter, and a block with no
+    /// way in would otherwise give each local it reads a zero of its own, so that the join it
+    /// falls through to (the end of the `if` whose branch returned) sees two values of every
+    /// local and takes each as a parameter, and so does every join after it.
     fn dead_block(&mut self) {
         let dead = self.b.create_block();
         self.b.switch_to_block(dead);
+        for l in 0..self.vars.len() {
+            for (k, s) in self.layouts[l].clone().into_iter().enumerate() {
+                let z = self.zero(s);
+                self.b.def_var(self.vars[l][k], z);
+            }
+        }
     }
 
     /// Stores the fields an arm binds for variant `variant` of enum `eid`, held in `held`.
@@ -2807,7 +2841,7 @@ impl<'a, 'b> Gen<'a, 'b> {
         // The local's last read hands its array over, as a move does: let go of it here.
         if moved {
             self.release_one(arr);
-            let zero = self.b.ins().iconst(I, 0);
+            let zero = self.zero_of(I);
             self.b.def_var(self.vars[l][0], zero);
         }
         match ok {
@@ -2815,6 +2849,18 @@ impl<'a, 'b> Gen<'a, 'b> {
             Some(ok) => {
                 let Ty::Enum(eid) = ty else { unreachable!("parse_i64 gives an option") };
                 self.option(*eid, ok, |_| vec![v])
+            }
+        }
+    }
+
+    /// Releases what local `l` holds, reading only its words that hold references: a number it
+    /// holds is not carried to where it is released (the end of the function, most often), which
+    /// every way there would otherwise pass along.
+    fn release_local(&mut self, l: LocalId) {
+        for (k, s) in self.layouts[l].clone().into_iter().enumerate() {
+            if s.heap {
+                let v = self.b.use_var(self.vars[l][k]);
+                self.release_one(v);
             }
         }
     }
@@ -3651,10 +3697,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             Stmt::Drop(l) if self.borrowed_here.contains(l) => {}
             Stmt::Drop(l) => {
                 self.known.unique.retain(|(local, _)| local != l);
-                let vals = self.use_local(*l);
-                let lay = self.layouts[*l].clone();
-                self.release(&lay, &vals);
-                for (k, s) in lay.into_iter().enumerate() {
+                self.release_local(*l);
+                for (k, s) in self.layouts[*l].clone().into_iter().enumerate() {
                     if s.heap {
                         let z = self.zero(s);
                         self.b.def_var(self.vars[*l][k], z);
@@ -7126,5 +7170,33 @@ mod tests {
         assert_eq!(of("bumped"), [false]);
         assert_eq!(of("same"), [false]);
         assert_eq!(of("via"), [false]);
+    }
+
+    #[test]
+    fn a_function_end_takes_only_its_result() {
+        // Struct locals moved on or dropped before each return, and an `if` whose branch returns:
+        // every local is null wherever the end is reached from, so the end takes no word of any.
+        // Before, each local was a parameter of the end and of every join on the way to it (a
+        // checker's `resolve` passed a thousand words through each of its joins).
+        let src = "struct Big {\n    a: [i64],\n    b: [i64],\n    c: [i64],\n}\n\n\
+                   struct Got {\n    c: Big,\n    n: i64,\n}\n\n\
+                   fn Big.step(self, x: i64) -> Got {\n    if x > 3 {\n        return Got { c: self, n: 1 };\n    }\n    var c: Big = self;\n    c.a.push(x);\n    return Got { c: c, n: 2 };\n}\n\n\
+                   fn Big.run(self, x: i64) -> Got {\n    if x == 1 {\n        let g: Got = self.step(x);\n        return g.c.step(x + 1);\n    }\n    if x == 2 {\n        var c: Big = self;\n        let g: Got = c.step(x);\n        c = g.c;\n        let h: Got = c.step(x);\n        c = h.c;\n        return Got { c: c, n: h.n };\n    }\n    return Got { c: self, n: 0 };\n}\n\n\
+                   fn main() uses io {\n    var b: Big = Big { a: [], b: [], c: [] };\n    for i in 0..5 {\n        b = b.run(i).c;\n    }\n    print(b.a.len());\n}\n";
+        let p = anvil_front::compile(&SourceFile::new("t.anv", src.to_string())).unwrap_or_else(|d| panic!("{d:?}"));
+        let c = super::c_source(&p).unwrap();
+        // The definition, not the declaration before it.
+        let body: Vec<&str> = c
+            .lines()
+            .skip_while(|l| !(l.contains("_Big_run(uint64_t a0") && l.ends_with('{')))
+            .take_while(|l| *l != "}")
+            .collect();
+        let body = body.join("\n");
+        let jumps: Vec<&str> = body.lines().filter(|l| l.contains("goto b0;")).collect();
+        assert!(jumps.len() >= 2, "the returns go to the end:\n{body}");
+        for j in jumps {
+            // A Got is four words: Big's three references and the number.
+            assert_eq!(j.matches("uint64_t t").count(), 4, "the end takes more than the result: {j}");
+        }
     }
 }

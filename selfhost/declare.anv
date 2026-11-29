@@ -1,0 +1,2522 @@
+// What `anvil check` does with a program's declarations, written in Anvil: after reading the
+// program (check.anv), each module in the order it is checked brings in the names it imports and
+// declares its units, structs, enums, functions, methods and constants, with every type they
+// name resolved and every constant worked out, as the compiler does before it checks a body
+// (crates/anvil_front/src/check.rs, `declare_module`). Generic items and interfaces are the next
+// layer: a program that declares any is left to it.
+import check.{Found, Program, load, rendered};
+import lexer.{Diag, Edit, char_len, code_point, diag, is_space};
+import parser.{Node, escaped};
+
+// What a type is, as a number.
+const T_ERROR: i64 = 0;
+const T_VOID: i64 = 1;
+const T_I64: i64 = 2;
+const T_F64: i64 = 3;
+const T_BOOL: i64 = 4;
+const T_STR: i64 = 5;
+const T_BYTES: i64 = 6;
+const T_STRUCT: i64 = 7;
+const T_ARRAY: i64 = 8;
+const T_MAP: i64 = 9;
+const T_ENUM: i64 = 10;
+const T_FN: i64 = 11;
+
+// The types every program has, by the number each is interned as: they come first, in this order.
+const ERROR: i64 = 0;
+const VOID: i64 = 1;
+const I64: i64 = 2;
+const F64: i64 = 3;
+const BOOL: i64 = 4;
+const STR: i64 = 5;
+const BYTES: i64 = 6;
+
+// What a constant's value is.
+const V_INT: i64 = 0;
+const V_FLOAT: i64 = 1;
+const V_BOOL: i64 = 2;
+const V_STR: i64 = 3;
+
+// How many numbers and texts a tuple key holds at most.
+const MAX_KEY_PARTS: i64 = 32;
+
+// The checker's names for the scratch tables of names declared so far.
+const ITEMS: i64 = 0;
+const VARIANTS: i64 = 1;
+const FIELDS: i64 = 2;
+
+// A type, interned: two types are the same when their numbers are. `a` is a struct's or an enum's
+// number, an array's element, a map's key or a function's result; `b` a map's value.
+struct Ty {
+    kind: i64,
+    a: i64,
+    b: i64,
+    dims: Map[str, i64],
+    params: [i64],
+    effects: i64,
+    no_alloc: bool,
+}
+
+struct Field {
+    name: str,
+    ty: i64,
+}
+
+// A struct, declared or a tuple (`parts`, of no module: `module` is -1).
+struct StructDef {
+    name: str,
+    fields: [Field],
+    module: i64,
+    public: bool,
+    parts: [i64],
+    tuple: bool,
+}
+
+struct Variant {
+    name: str,
+    fields: [Field],
+}
+
+// An enum, declared or built in (Option, Result and FileError, of no module: `module` is -1).
+struct EnumDef {
+    name: str,
+    variants: [Variant],
+    module: i64,
+    public: bool,
+}
+
+// A function's signature: what it takes, gives, may do and promises.
+struct Sig {
+    params: [Field],
+    ret: i64,
+    effects: i64,
+    no_alloc: bool,
+}
+
+// A constant's value: one of `i`, `f`, `b` and `s`, as `kind` says, and its type.
+struct Val {
+    kind: i64,
+    i: i64,
+    f: f64,
+    b: bool,
+    s: str,
+    ty: i64,
+}
+
+// A constant worked out, and where it is declared (its module and the first byte of its name).
+struct Const {
+    value: Val,
+    module: i64,
+    at: i64,
+}
+
+// A name brought in by an import: where it is written, and which import of the module it is.
+struct Imported {
+    start: i64,
+    end: i64,
+    k: i64,
+}
+
+// What a module declares itself (never what it imports), and which of it is pub.
+struct Exports {
+    consts: Map[str, Const],
+    funcs: Map[str, i64],
+    structs: Map[str, i64],
+    enums: Map[str, i64],
+    units: Map[str, Map[str, i64]],
+    public: Map[str, bool],
+}
+
+// The checker: the program's types, structs, enums, signatures and methods, what each module
+// checked so far exports, the errors, and the names the module being checked can see.
+struct Ck {
+    types: [Ty],
+    type_ids: Map[str, i64],
+    structs: [StructDef],
+    enums: [EnumDef],
+    tuples: Map[str, i64],
+    builtins: Map[str, i64],
+    sigs: [Sig],
+    methods: Map[str, i64],
+    exports: [Exports],
+    found: [Found],
+    module: i64,
+    funcs: Map[str, i64],
+    struct_index: Map[str, i64],
+    enum_index: Map[str, i64],
+    units: Map[str, Map[str, i64]],
+    unit_at: Map[str, i64],
+    consts: Map[str, Const],
+    imported: Map[str, Imported],
+    failed: Map[str, bool],
+    seen_items: Map[str, i64],
+    seen_variants: Map[str, i64],
+    seen_fields: Map[str, i64],
+}
+
+// What a step of checking gives besides the checker: a type, a unit, effects, a value or a yes.
+struct Typed {
+    c: Ck,
+    ty: i64,
+}
+
+struct Unitd {
+    c: Ck,
+    ok: bool,
+    dims: Map[str, i64],
+}
+
+struct Aliased {
+    c: Ck,
+    ok: bool,
+    dims: Map[str, i64],
+    visiting: Map[str, bool],
+}
+
+struct Fx {
+    c: Ck,
+    effects: i64,
+}
+
+struct Named {
+    c: Ck,
+    ok: bool,
+}
+
+struct Folded {
+    c: Ck,
+    ok: bool,
+    v: Val,
+}
+
+struct Seen {
+    hit: bool,
+    seen: [i64],
+}
+
+struct Problem {
+    start: i64,
+    end: i64,
+    item: str,
+    ty: str,
+}
+
+// A module checked: the checker after it, and what it declares, one line per item.
+struct Moduled {
+    c: Ck,
+    lines: [str],
+}
+
+// A program's declarations: the errors in the order checking sorts them, and what each module
+// declares, in the order the modules are checked.
+pub struct Declared {
+    found: [Found],
+    tables: [[str]],
+}
+
+// ---- names ----
+
+fn type_names() -> [str] {
+    return ["i64", "f64", "bool", "str", "bytes", "Option", "Result", "Map", "FileError", "Self"];
+}
+
+fn builtin_names() -> [str] {
+    return [
+        "print",
+        "print_raw",
+        "assert",
+        "panic",
+        "sqrt",
+        "abs",
+        "to_f64",
+        "to_i64",
+        "clock_ns",
+        "random_below",
+        "random_f64",
+        "random_seed",
+        "args",
+        "read_line",
+        "read_stdin",
+        "read_file",
+        "write_file",
+        "bytes_of",
+        "read_bytes",
+        "write_bytes",
+        "eprint",
+        "eprint_raw",
+        "exit",
+        "env",
+        "list_dir",
+        "Some",
+        "None",
+        "Ok",
+        "Err",
+    ];
+}
+
+fn effect_names() -> [str] {
+    return ["io", "fs", "clock", "random"];
+}
+
+fn lint_names() -> [str] {
+    return ["untested", "unreached", "contract", "undocumented", "mutants"];
+}
+
+fn holds(names: [str], name: str) -> bool {
+    for n in names {
+        if n == name {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Edit distance counting a swap of adjacent letters as one edit (optimal string alignment).
+fn distance(a: str, b: str) -> i64 {
+    let x: [str] = a.chars();
+    let y: [str] = b.chars();
+    let w: i64 = y.len() + 1;
+    var d: [i64] = [];
+    for i in 0..x.len() + 1 {
+        for j in 0..w {
+            if i == 0 {
+                d.push(j);
+            } else if j == 0 {
+                d.push(i);
+            } else {
+                d.push(0);
+            }
+        }
+    }
+    for i in 1..x.len() + 1 {
+        for j in 1..w {
+            var cost: i64 = 1;
+            if x[i - 1] == y[j - 1] {
+                cost = 0;
+            }
+            var v: i64 = d[(i - 1) * w + j] + 1;
+            if d[i * w + j - 1] + 1 < v {
+                v = d[i * w + j - 1] + 1;
+            }
+            if d[(i - 1) * w + j - 1] + cost < v {
+                v = d[(i - 1) * w + j - 1] + cost;
+            }
+            if i > 1 && j > 1 && x[i - 1] == y[j - 2] && x[i - 2] == y[j - 1] && d[(i - 2) * w + j - 2] + 1 < v {
+                v = d[(i - 2) * w + j - 2] + 1;
+            }
+            d[i * w + j] = v;
+        }
+    }
+    return d[x.len() * w + y.len()];
+}
+
+// The candidate within a small edit distance of `name` (the nearest, then the first bytewise), for
+// "did you mean" fixes; `""` when none is near.
+fn closest(name: str, candidates: [str]) -> str {
+    var limit: i64 = name.len() / 3;
+    if limit < 1 {
+        limit = 1;
+    }
+    var best: str = "";
+    var best_d: i64 = -1;
+    for c in candidates {
+        if c == name {
+            continue;
+        }
+        let d: i64 = distance(a: name, b: c);
+        if d > limit {
+            continue;
+        }
+        if best_d < 0 || d < best_d || (d == best_d && c < best) {
+            best = c;
+            best_d = d;
+        }
+    }
+    return best;
+}
+
+// The error with a "did you mean" fix, when a candidate is near, replacing the bytes it is about.
+fn suggest(d: Diag, name: str, candidates: [str]) -> Diag {
+    let s: str = closest(name: name, candidates: candidates);
+    if s == "" {
+        return d;
+    }
+    return d.fixed(
+        kind: "changes_meaning",
+        description: "did you mean `{s}`?",
+        edits: [Edit { start: d.start, end: d.end, text: s }],
+    );
+}
+
+fn public_word(p: bool) -> str {
+    if p {
+        return "pub ";
+    }
+    return "";
+}
+
+// ---- units ----
+
+fn term(name: str, e: i64) -> str {
+    if e == 1 {
+        return name;
+    }
+    return "{name}^{e}";
+}
+
+// A unit as the compiler writes it: its positive exponents joined by `*`, then each negative one as
+// `/x^n` (`1/s` with nothing above); `""` for none.
+fn unit_text(u: Map[str, i64]) -> str {
+    let names: [str] = u.keys();
+    let exps: [i64] = u.values();
+    var num: [str] = [];
+    var den: [str] = [];
+    for i in 0..names.len() {
+        if exps[i] > 0 {
+            num.push(term(name: names[i], e: exps[i]));
+        } else if exps[i] < 0 {
+            den.push(term(name: names[i], e: -exps[i]));
+        }
+    }
+    if num.len() == 0 && den.len() == 0 {
+        return "";
+    }
+    var out: str = "1";
+    if num.len() > 0 {
+        out = num.join("*");
+    }
+    for d in den {
+        out = out + "/" + d;
+    }
+    return out;
+}
+
+fn unit_pow(u: Map[str, i64], exp: i64) -> Map[str, i64] {
+    let names: [str] = u.keys();
+    let exps: [i64] = u.values();
+    var out: Map[str, i64] = [:];
+    for i in 0..names.len() {
+        out.set(key: names[i], value: exps[i] * exp);
+    }
+    return out;
+}
+
+fn unit_mul(a: Map[str, i64], b: Map[str, i64]) -> Map[str, i64] {
+    var out: Map[str, i64] = a;
+    let names: [str] = b.keys();
+    let exps: [i64] = b.values();
+    for i in 0..names.len() {
+        var e: i64 = exps[i];
+        match out.get(names[i]) {
+            Some(have) => { e = e + have; }
+            None => {}
+        }
+        if e == 0 {
+            if out.has(names[i]) {
+                out.remove(names[i]);
+            }
+        } else {
+            out.set(key: names[i], value: e);
+        }
+    }
+    return out;
+}
+
+fn unit_div(a: Map[str, i64], b: Map[str, i64]) -> Map[str, i64] {
+    return unit_mul(a: a, b: unit_pow(u: b, exp: -1));
+}
+
+// ---- types ----
+
+fn plain(kind: i64) -> Ty {
+    return Ty { kind: kind, a: 0, b: 0, dims: [:], params: [], effects: 0, no_alloc: false };
+}
+
+fn ty_key(t: Ty) -> str {
+    var params: [str] = [];
+    for p in t.params {
+        params.push("{p}");
+    }
+    let shown: str = params.join(",");
+    return "{t.kind}:{t.a}:{t.b}:{unit_text(t.dims)}:{shown}:{t.effects}:{t.no_alloc}";
+}
+
+// The number of type `t`, interned the first time it is met.
+fn Ck.intern(self, t: Ty) -> Typed {
+    let key: str = ty_key(t);
+    match self.type_ids.get(key) {
+        Some(id) => { return Typed { c: self, ty: id }; }
+        None => {}
+    }
+    var c: Ck = self;
+    let id: i64 = c.types.len();
+    c.types.push(t);
+    c.type_ids.set(key: key, value: id);
+    return Typed { c: c, ty: id };
+}
+
+fn Ck.f64_of(self, dims: Map[str, i64]) -> Typed {
+    var t: Ty = plain(T_F64);
+    t.dims = dims;
+    return self.intern(t);
+}
+
+fn Ck.array_of(self, elem: i64) -> Typed {
+    var t: Ty = plain(T_ARRAY);
+    t.a = elem;
+    return self.intern(t);
+}
+
+fn Ck.map_of(self, key: i64, value: i64) -> Typed {
+    var t: Ty = plain(T_MAP);
+    t.a = key;
+    t.b = value;
+    return self.intern(t);
+}
+
+fn Ck.struct_ty(self, id: i64) -> Typed {
+    var t: Ty = plain(T_STRUCT);
+    t.a = id;
+    return self.intern(t);
+}
+
+fn Ck.enum_ty(self, id: i64) -> Typed {
+    var t: Ty = plain(T_ENUM);
+    t.a = id;
+    return self.intern(t);
+}
+
+fn Ck.fn_of(self, params: [i64], ret: i64, effects: i64, no_alloc: bool) -> Typed {
+    var t: Ty = plain(T_FN);
+    t.params = params;
+    t.a = ret;
+    t.effects = effects;
+    t.no_alloc = no_alloc;
+    return self.intern(t);
+}
+
+fn effects_text(effects: i64) -> [str] {
+    var out: [str] = [];
+    let names: [str] = effect_names();
+    for i in 0..names.len() {
+        if ((effects >> i) & 1) == 1 {
+            out.push(names[i]);
+        }
+    }
+    return out;
+}
+
+// A type as the compiler shows it in messages.
+fn Ck.show(self, id: i64) -> str {
+    let t: Ty = self.types[id];
+    let k: i64 = t.kind;
+    if k == T_VOID {
+        return "nothing";
+    }
+    if k == T_I64 {
+        return "i64";
+    }
+    if k == T_F64 {
+        if t.dims.len() == 0 {
+            return "f64";
+        }
+        return "f64[{unit_text(t.dims)}]";
+    }
+    if k == T_BOOL {
+        return "bool";
+    }
+    if k == T_STR {
+        return "str";
+    }
+    if k == T_BYTES {
+        return "bytes";
+    }
+    if k == T_STRUCT {
+        return self.structs[t.a].name;
+    }
+    if k == T_ARRAY {
+        return "[" + self.show(t.a) + "]";
+    }
+    if k == T_MAP {
+        return "Map[" + self.show(t.a) + ", " + self.show(t.b) + "]";
+    }
+    if k == T_ENUM {
+        return self.enums[t.a].name;
+    }
+    if k == T_FN {
+        var params: [str] = [];
+        for p in t.params {
+            params.push(self.show(p));
+        }
+        var out: str = "fn(" + params.join(", ") + ")";
+        if self.types[t.a].kind == T_FN {
+            out = out + " -> (" + self.show(t.a) + ")";
+        } else if t.a != VOID {
+            out = out + " -> " + self.show(t.a);
+        }
+        let effects: [str] = effects_text(t.effects);
+        if effects.len() > 0 {
+            out = out + " uses " + effects.join(", ");
+        }
+        if t.no_alloc {
+            out = out + " noalloc";
+        }
+        return out;
+    }
+    return "<error>";
+}
+
+// The tuple of `parts` (two or more), made on first use: a struct named as the type is written,
+// whose fields are `0`, `1`, ... in order, of no module.
+fn Ck.tuple_of(self, parts: [i64]) -> Typed {
+    var key: [str] = [];
+    for p in parts {
+        key.push("{p}");
+    }
+    let k: str = key.join(",");
+    match self.tuples.get(k) {
+        Some(id) => { return self.struct_ty(id); }
+        None => {}
+    }
+    var shown: [str] = [];
+    var fields: [Field] = [];
+    for i in 0..parts.len() {
+        shown.push(self.show(parts[i]));
+        fields.push(Field { name: "{i}", ty: parts[i] });
+    }
+    var c: Ck = self;
+    let id: i64 = c.structs.len();
+    c.structs.push(StructDef {
+        name: "(" + shown.join(", ") + ")",
+        fields: fields,
+        module: -1,
+        public: true,
+        parts: parts,
+        tuple: true,
+    });
+    c.tuples.set(key: k, value: id);
+    return c.struct_ty(id);
+}
+
+fn Ck.builtin_enum(self, key: str, name: str, variants: [Variant]) -> Typed {
+    match self.builtins.get(key) {
+        Some(id) => { return self.enum_ty(id); }
+        None => {}
+    }
+    var c: Ck = self;
+    let id: i64 = c.enums.len();
+    c.enums.push(EnumDef { name: name, variants: variants, module: -1, public: true });
+    c.builtins.set(key: key, value: id);
+    return c.enum_ty(id);
+}
+
+fn Ck.option_of(self, t: i64) -> Typed {
+    let name: str = "Option[" + self.show(t) + "]";
+    let variants: [Variant] = [
+        Variant { name: "Some", fields: [Field { name: "value", ty: t }] },
+        Variant { name: "None", fields: [] },
+    ];
+    return self.builtin_enum(key: "Option[{t}]", name: name, variants: variants);
+}
+
+fn Ck.result_of(self, t: i64, e: i64) -> Typed {
+    let name: str = "Result[" + self.show(t) + ", " + self.show(e) + "]";
+    let variants: [Variant] = [
+        Variant { name: "Ok", fields: [Field { name: "value", ty: t }] },
+        Variant { name: "Err", fields: [Field { name: "error", ty: e }] },
+    ];
+    return self.builtin_enum(key: "Result[{t}, {e}]", name: name, variants: variants);
+}
+
+// ---- the checker ----
+
+fn no_exports() -> Exports {
+    return Exports { consts: [:], funcs: [:], structs: [:], enums: [:], units: [:], public: [:] };
+}
+
+// A checker for a program of `files` files, with the types every program has.
+fn checker(files: i64) -> Ck {
+    var exports: [Exports] = [];
+    for _i in 0..files {
+        exports.push(no_exports());
+    }
+    var c: Ck = Ck {
+        types: [],
+        type_ids: [:],
+        structs: [],
+        enums: [],
+        tuples: [:],
+        builtins: [:],
+        sigs: [],
+        methods: [:],
+        exports: exports,
+        found: [],
+        module: 0,
+        funcs: [:],
+        struct_index: [:],
+        enum_index: [:],
+        units: [:],
+        unit_at: [:],
+        consts: [:],
+        imported: [:],
+        failed: [:],
+        seen_items: [:],
+        seen_variants: [:],
+        seen_fields: [:],
+    };
+    for k in [T_ERROR, T_VOID, T_I64, T_F64, T_BOOL, T_STR, T_BYTES] {
+        c = c.intern(plain(k)).c;
+    }
+    var variants: [Variant] = [];
+    for v in ["NotFound", "IsDirectory", "Denied", "NotText", "Failed", "NotDirectory"] {
+        variants.push(Variant { name: v, fields: [] });
+    }
+    return c.builtin_enum(key: "FileError", name: "FileError", variants: variants).c;
+}
+
+fn Ck.err(self, d: Diag) -> Ck {
+    var c: Ck = self;
+    c.found.push(Found { file: c.module, diag: d });
+    return c;
+}
+
+// The place of byte `at` in the module being checked, as one number.
+fn Ck.here(self, at: i64) -> i64 {
+    return self.module * 4294967296 + at;
+}
+
+// Starts checking module `m`: its own names, nothing imported yet.
+fn Ck.begin(self, m: i64) -> Ck {
+    var c: Ck = self;
+    c.module = m;
+    c.funcs = [:];
+    c.struct_index = [:];
+    c.enum_index = [:];
+    c.units = [:];
+    c.unit_at = [:];
+    c.consts = [:];
+    c.imported = [:];
+    c.failed = [:];
+    return c;
+}
+
+fn Ck.seen(self, which: i64) -> Map[str, i64] {
+    if which == ITEMS {
+        return self.seen_items;
+    }
+    if which == VARIANTS {
+        return self.seen_variants;
+    }
+    return self.seen_fields;
+}
+
+fn Ck.with_seen(self, which: i64, seen: Map[str, i64]) -> Ck {
+    var c: Ck = self;
+    if which == ITEMS {
+        c.seen_items = seen;
+    } else if which == VARIANTS {
+        c.seen_variants = seen;
+    } else {
+        c.seen_fields = seen;
+    }
+    return c;
+}
+
+// Whether the name `name` (an identifier node) is new among the names of its kind declared so far
+// (the table `which`), and for items not imported either: E0201 when it is not.
+fn Ck.new_name(self, name: Node, what: str, which: i64) -> Named {
+    let n: str = name.text;
+    if what == "unit" || what == "type" || what == "function" || what == "constant" {
+        match self.imported.get(n) {
+            Some(prev) => {
+                let d: Diag = diag(code: "E0201", start: name.start, end: name.end, message: "{what} `{n}` is also imported").note_on(
+                    text: "imported here",
+                    at: prev.start,
+                );
+                return Named { c: self.err(d), ok: false };
+            }
+            None => {}
+        }
+    }
+    var seen: Map[str, i64] = self.seen(which);
+    match seen.get(n) {
+        Some(prev) => {
+            let d: Diag = diag(code: "E0201", start: name.start, end: name.end, message: "{what} `{n}` is declared twice").note_on(
+                text: "first declared here",
+                at: prev,
+            );
+            return Named { c: self.err(d), ok: false };
+        }
+        None => {}
+    }
+    seen.set(key: n, value: name.start);
+    return Named { c: self.with_seen(which: which, seen: seen), ok: true };
+}
+
+// ---- resolving units and types ----
+
+fn term_name(t: Node) -> str {
+    match t.text.find(" ") {
+        Some(i) => { return t.text[0..i]; }
+        None => { return t.text; }
+    }
+}
+
+fn term_exp(t: Node) -> i64 {
+    match t.text.find(" ") {
+        Some(i) => {
+            match t.text[i + 1..t.text.len()].parse_i64() {
+                Some(e) => { return e; }
+                None => { return 1; }
+            }
+        }
+        None => { return 1; }
+    }
+}
+
+// The unit named `name`, written from `start` to `end`: E0200 when there is none.
+fn Ck.lookup_unit(self, name: str, start: i64, end: i64) -> Unitd {
+    match self.units.get(name) {
+        Some(u) => { return Unitd { c: self, ok: true, dims: u }; }
+        None => {}
+    }
+    if self.failed.has(name) {
+        return Unitd { c: self, ok: false, dims: [:] };
+    }
+    var d: Diag = diag(code: "E0200", start: start, end: end, message: "unknown unit `{name}`");
+    let s: str = closest(name: name, candidates: self.units.keys());
+    if s != "" {
+        d = d.fixed(
+            kind: "changes_meaning",
+            description: "did you mean `{s}`?",
+            edits: [Edit { start: start, end: end, text: s }],
+        );
+    } else {
+        d = d.note("declare it at the top level: unit {name};");
+    }
+    return Unitd { c: self.err(d), ok: false, dims: [:] };
+}
+
+// The unit a written unit (a `unitexpr` node) comes to: every name it uses must be a unit.
+fn Ck.unit_expr(self, e: Node) -> Unitd {
+    var c: Ck = self;
+    var u: Map[str, i64] = [:];
+    var ok: bool = true;
+    for t in e.kids {
+        let got: Unitd = c.lookup_unit(name: term_name(t), start: t.start, end: t.end);
+        c = got.c;
+        if got.ok {
+            u = unit_mul(a: u, b: unit_pow(u: got.dims, exp: term_exp(t)));
+        } else {
+            ok = false;
+        }
+    }
+    return Unitd { c: c, ok: ok, dims: u };
+}
+
+// The unit `name` is an alias of, worked out from the units it names (themselves aliases, in any
+// order): E0201 for one defined in terms of itself.
+fn Ck.resolve_alias(self, name: str, aliases: Map[str, Node], visiting: Map[str, bool]) -> Aliased {
+    match self.units.get(name) {
+        Some(u) => { return Aliased { c: self, ok: true, dims: u, visiting: visiting }; }
+        None => {}
+    }
+    let expr: Node = aliases.get(name) else {
+        return Aliased { c: self, ok: false, dims: [:], visiting: visiting };
+    };
+    if visiting.has(name) {
+        let d: Diag = diag(
+            code: "E0201",
+            start: expr.start,
+            end: expr.end,
+            message: "unit `{name}` is defined in terms of itself",
+        );
+        return Aliased { c: self.err(d), ok: false, dims: [:], visiting: visiting };
+    }
+    var v: Map[str, bool] = visiting;
+    v.set(key: name, value: true);
+    var c: Ck = self;
+    var u: Map[str, i64] = [:];
+    for t in expr.kids {
+        let n: str = term_name(t);
+        var dims: Map[str, i64] = [:];
+        if aliases.has(n) && !c.units.has(n) {
+            let got: Aliased = c.resolve_alias(name: n, aliases: aliases, visiting: v);
+            c = got.c;
+            v = got.visiting;
+            if !got.ok {
+                return Aliased { c: c, ok: false, dims: [:], visiting: v };
+            }
+            dims = got.dims;
+        } else {
+            let got: Unitd = c.lookup_unit(name: n, start: t.start, end: t.end);
+            c = got.c;
+            if !got.ok {
+                return Aliased { c: c, ok: false, dims: [:], visiting: v };
+            }
+            dims = got.dims;
+        }
+        u = unit_mul(a: u, b: unit_pow(u: dims, exp: term_exp(t)));
+    }
+    c.units.set(key: name, value: u);
+    return Aliased { c: c, ok: true, dims: u, visiting: v };
+}
+
+// The effects a `uses` clause lists (its identifier nodes): E0201 for one listed twice, E0332 for
+// one that is not an effect.
+fn Ck.effects(self, listed: [Node]) -> Fx {
+    var c: Ck = self;
+    var out: i64 = 0;
+    let names: [str] = effect_names();
+    for u in listed {
+        var bit: i64 = -1;
+        for i in 0..names.len() {
+            if names[i] == u.text {
+                bit = i;
+            }
+        }
+        if bit >= 0 {
+            if ((out >> bit) & 1) == 1 {
+                c = c.err(diag(
+                    code: "E0201",
+                    start: u.start,
+                    end: u.end,
+                    message: "effect `{u.text}` is listed twice",
+                ));
+            } else {
+                out = out | (1 << bit);
+            }
+            continue;
+        }
+        var d: Diag = diag(
+            code: "E0332",
+            start: u.start,
+            end: u.end,
+            message: "unknown effect `{u.text}`; the effects are io, fs, clock and random",
+        );
+        if u.text == "alloc" || u.text == "noalloc" {
+            d = d.note("allocation is not an effect: write `noalloc` after the signature to promise none");
+        } else {
+            d = suggest(d: d, name: u.text, candidates: names);
+        }
+        c = c.err(d);
+    }
+    return Fx { c: c, effects: out };
+}
+
+// Whether a type can be (part of) a map key.
+fn Ck.is_key(self, t: i64) -> bool {
+    let k: i64 = self.types[t].kind;
+    if k == T_I64 || k == T_STR || k == T_BYTES || k == T_ERROR {
+        return true;
+    }
+    if k == T_STRUCT && self.structs[self.types[t].a].tuple {
+        for p in self.structs[self.types[t].a].parts {
+            if !self.is_key(p) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+// How many numbers and texts a key holds, nested tuples counted through.
+fn Ck.key_leaves(self, t: i64) -> i64 {
+    if self.types[t].kind == T_STRUCT && self.structs[self.types[t].a].tuple {
+        var n: i64 = 0;
+        for p in self.structs[self.types[t].a].parts {
+            n = n + self.key_leaves(p);
+        }
+        return n;
+    }
+    return 1;
+}
+
+// Whether `k` can key a map, which the bytes from `start` to `end` give: E0408 when it cannot.
+fn Ck.map_key(self, k: i64, start: i64, end: i64) -> Named {
+    let kind: i64 = self.types[k].kind;
+    if kind == T_I64 || kind == T_STR || kind == T_BYTES {
+        return Named { c: self, ok: true };
+    }
+    let t: str = self.show(k);
+    if kind == T_STRUCT && self.structs[self.types[k].a].tuple {
+        for p in self.structs[self.types[k].a].parts {
+            if !self.is_key(p) {
+                let d: Diag = diag(code: "E0408", start: start, end: end, message: "a tuple key's parts are keys too: {t} holds {self.show(p)}").note("each part of a tuple key is an i64, a str, bytes or a tuple of those");
+                return Named { c: self.err(d), ok: false };
+            }
+        }
+        let leaves: i64 = self.key_leaves(k);
+        if leaves > MAX_KEY_PARTS {
+            let d: Diag = diag(code: "E0408", start: start, end: end, message: "a tuple key holds at most {MAX_KEY_PARTS} numbers and texts; {t} holds {leaves}").note("key by fewer parts, or by an i64 id for the rest");
+            return Named { c: self.err(d), ok: false };
+        }
+        return Named { c: self, ok: true };
+    }
+    let d: Diag = diag(code: "E0408", start: start, end: end, message: "map keys are i64, str, bytes or tuples of them, not {t}").note("keys are kept in order; key by an i64 id, a str name, the bytes themselves or a tuple of those");
+    return Named { c: self.err(d), ok: false };
+}
+
+// The type a type node names: E0307 for a name that is not a type or a type given the wrong
+// arguments, E0200 for an unknown unit, E0408 for a map keyed by what cannot key it. ERROR after
+// an error, so one mistake is reported once.
+fn Ck.resolve(self, t: Node) -> Typed {
+    if t.kind == "array" {
+        let e: Typed = self.resolve(t.kids[0]);
+        if e.ty == ERROR {
+            return e;
+        }
+        return e.c.array_of(e.ty);
+    }
+    if t.kind == "tuple" {
+        var c: Ck = self;
+        var parts: [i64] = [];
+        var bad: bool = false;
+        for p in t.kids {
+            let got: Typed = c.resolve(p);
+            c = got.c;
+            parts.push(got.ty);
+            if got.ty == ERROR {
+                bad = true;
+            }
+        }
+        if bad {
+            return Typed { c: c, ty: ERROR };
+        }
+        return c.tuple_of(parts);
+    }
+    if t.kind == "fntype" {
+        var c: Ck = self;
+        var params: [i64] = [];
+        var bad: bool = false;
+        for p in t.kids[0].kids {
+            let got: Typed = c.resolve(p);
+            c = got.c;
+            params.push(got.ty);
+            if got.ty == ERROR {
+                bad = true;
+            }
+        }
+        var ret: i64 = VOID;
+        if t.kids[1].kind != "none" {
+            let got: Typed = c.resolve(t.kids[1]);
+            c = got.c;
+            ret = got.ty;
+        }
+        let fx: Fx = c.effects(t.kids[2].kids);
+        c = fx.c;
+        if bad || ret == ERROR {
+            return Typed { c: c, ty: ERROR };
+        }
+        return c.fn_of(
+            params: params,
+            ret: ret,
+            effects: fx.effects,
+            no_alloc: t.kids[3].kind != "none",
+        );
+    }
+    let name: Node = t.kids[0];
+    let n: str = name.text;
+    let dims: Node = t.kids[1];
+    let args: [Node] = t.kids[2].kids;
+    if n == "Option" || n == "Result" {
+        var want: i64 = 1;
+        var shape: str = "Option[T]";
+        if n == "Result" {
+            want = 2;
+            shape = "Result[T, E]";
+        }
+        if args.len() != want {
+            let d: Diag = diag(
+                code: "E0307",
+                start: t.start,
+                end: t.end,
+                message: "{n} takes {want} type argument(s): {shape}",
+            );
+            return Typed { c: self.err(d), ty: ERROR };
+        }
+        var c: Ck = self;
+        var tys: [i64] = [];
+        var bad: bool = false;
+        for a in args {
+            let got: Typed = c.resolve(a);
+            c = got.c;
+            tys.push(got.ty);
+            if got.ty == ERROR {
+                bad = true;
+            }
+        }
+        if bad {
+            return Typed { c: c, ty: ERROR };
+        }
+        if n == "Option" {
+            return c.option_of(tys[0]);
+        }
+        return c.result_of(t: tys[0], e: tys[1]);
+    }
+    if n == "Map" {
+        if args.len() != 2 {
+            let d: Diag = diag(
+                code: "E0307",
+                start: t.start,
+                end: t.end,
+                message: "Map takes 2 type arguments: Map[K, V]",
+            );
+            return Typed { c: self.err(d), ty: ERROR };
+        }
+        let k: Typed = self.resolve(args[0]);
+        let v: Typed = k.c.resolve(args[1]);
+        if k.ty == ERROR || v.ty == ERROR {
+            return Typed { c: v.c, ty: ERROR };
+        }
+        let keyed: Named = v.c.map_key(k: k.ty, start: args[0].start, end: args[0].end);
+        if !keyed.ok {
+            return Typed { c: keyed.c, ty: ERROR };
+        }
+        return keyed.c.map_of(key: k.ty, value: v.ty);
+    }
+    if args.len() > 0 {
+        var message: str = "`{n}` takes no type arguments";
+        if n == "i64" || n == "bool" || n == "str" {
+            message = "only f64 carries units, not {n}";
+        }
+        return Typed {
+            c: self.err(diag(code: "E0307", start: t.start, end: t.end, message: message)),
+            ty: ERROR,
+        };
+    }
+    if n == "i64" {
+        return Typed { c: self, ty: I64 };
+    }
+    if n == "bool" {
+        return Typed { c: self, ty: BOOL };
+    }
+    if n == "str" {
+        return Typed { c: self, ty: STR };
+    }
+    if n == "bytes" {
+        return Typed { c: self, ty: BYTES };
+    }
+    if n == "FileError" {
+        return self.enum_ty(0);
+    }
+    if n == "f64" {
+        if dims.kind == "none" {
+            return Typed { c: self, ty: F64 };
+        }
+        let u: Unitd = self.unit_expr(dims);
+        if !u.ok {
+            return Typed { c: u.c, ty: ERROR };
+        }
+        return u.c.f64_of(u.dims);
+    }
+    match self.struct_index.get(n) {
+        Some(id) => { return self.struct_ty(id); }
+        None => {}
+    }
+    match self.enum_index.get(n) {
+        Some(id) => { return self.enum_ty(id); }
+        None => {}
+    }
+    if self.failed.has(n) {
+        return Typed { c: self, ty: ERROR };
+    }
+    var candidates: [str] = type_names();
+    for s in self.struct_index.keys() {
+        candidates.push(s);
+    }
+    for s in self.enum_index.keys() {
+        candidates.push(s);
+    }
+    let d: Diag = suggest(
+        d: diag(code: "E0307", start: name.start, end: name.end, message: "unknown type `{n}`"),
+        name: n,
+        candidates: candidates,
+    );
+    return Typed { c: self.err(d), ty: ERROR };
+}
+
+// ---- declarations ----
+
+// The allows written above a constant (its `allow` nodes), the constant starting at `item_start`:
+// E0500 for a lint that does not exist, E0501 for one without a reason, E0502 for one allowed twice.
+fn Ck.allows(self, decls: [Node], item_start: i64) -> Ck {
+    var c: Ck = self;
+    var allowed: [str] = [];
+    for i in 0..decls.len() {
+        let a: Node = decls[i];
+        let lint: Node = a.kids[0];
+        let name: str = lint.text;
+        if !holds(names: lint_names(), name: name) {
+            var d: Diag = diag(
+                code: "E0500",
+                start: lint.start,
+                end: lint.end,
+                message: "unknown lint `{name}`",
+            );
+            let s: str = closest(name: name, candidates: lint_names());
+            if s != "" {
+                d = d.fixed(
+                    kind: "changes_meaning",
+                    description: "did you mean `{s}`?",
+                    edits: [Edit { start: lint.start, end: lint.end, text: s }],
+                );
+            } else {
+                d = d.note("the lints are: " + lint_names().join(", "));
+            }
+            c = c.err(d);
+        } else if blank(a.text) {
+            c = c.err(diag(
+                code: "E0501",
+                start: a.kids[2].start,
+                end: a.kids[2].end,
+                message: "`allow {name}` needs a reason",
+            ));
+        } else if holds(names: allowed, name: name) {
+            // Removing a line takes the space up to the next line's text with it.
+            var end: i64 = item_start;
+            if i + 1 < decls.len() {
+                end = decls[i + 1].start;
+            }
+            let d: Diag = diag(code: "E0502", start: a.start, end: a.end, message: "`{name}` is already allowed for this function").fix(
+                description: "remove the duplicate allow",
+                start: a.start,
+                end: end,
+                text: "",
+            );
+            c = c.err(d);
+        } else {
+            allowed.push(name);
+        }
+    }
+    return c;
+}
+
+// Whether a text is only white space, as the compiler trims it.
+fn blank(text: str) -> bool {
+    let b: bytes = text.to_bytes();
+    var i: i64 = 0;
+    while i < b.len() {
+        if !is_space(code_point(b: b, at: i)) {
+            return false;
+        }
+        i = i + char_len(b[i]);
+    }
+    return true;
+}
+
+// The names one import (an `import` node, the module's import number `k`) brings in from module
+// `target`: E0201 for a name imported twice, E0602 for one the module does not declare, E0603 for
+// one it does not make pub.
+fn Ck.bring_in(self, imp: Node, k: i64, target: i64) -> Ck {
+    var parts: [str] = [];
+    for p in imp.kids[0].kids {
+        parts.push(p.text);
+    }
+    let module: str = parts.join(".");
+    let ex: Exports = self.exports[target];
+    var c: Ck = self;
+    for n in imp.kids[1].kids {
+        let name: str = n.text;
+        match c.imported.get(name) {
+            Some(prev) => {
+                let d: Diag = diag(code: "E0201", start: n.start, end: n.end, message: "`{name}` is imported twice").note_on(
+                    text: "first imported here",
+                    at: prev.start,
+                );
+                c = c.err(d);
+                continue;
+            }
+            None => {}
+        }
+        var found: bool = false;
+        match ex.consts.get(name) {
+            Some(v) => {
+                c.consts.set(key: name, value: v);
+                found = true;
+            }
+            None => {}
+        }
+        match ex.funcs.get(name) {
+            Some(v) => {
+                c.funcs.set(key: name, value: v);
+                found = true;
+            }
+            None => {}
+        }
+        match ex.structs.get(name) {
+            Some(v) => {
+                c.struct_index.set(key: name, value: v);
+                found = true;
+            }
+            None => {}
+        }
+        match ex.enums.get(name) {
+            Some(v) => {
+                c.enum_index.set(key: name, value: v);
+                found = true;
+            }
+            None => {}
+        }
+        match ex.units.get(name) {
+            Some(v) => {
+                c.units.set(key: name, value: v);
+                found = true;
+            }
+            None => {}
+        }
+        if !found {
+            c.failed.set(key: name, value: true);
+            let d: Diag = suggest(
+                d: diag(code: "E0602", start: n.start, end: n.end, message: "module `{module}` has no item `{name}`"),
+                name: name,
+                candidates: ex.public.keys(),
+            );
+            c = c.err(d);
+            continue;
+        }
+        if !ex.public.has(name) {
+            let d: Diag = diag(code: "E0603", start: n.start, end: n.end, message: "`{name}` is private to module `{module}`").note("mark it pub in module `{module}` to import it");
+            c = c.err(d);
+        }
+        c.imported.set(key: name, value: Imported { start: n.start, end: n.end, k: k });
+    }
+    return c;
+}
+
+// The module's units (its `unit` nodes): base units, then the aliases, each worked out from the
+// units it names.
+fn Ck.declare_units(self, decls: [Node]) -> Ck {
+    var c: Ck = self;
+    c.seen_items = [:];
+    var aliases: Map[str, Node] = [:];
+    for d in decls {
+        let name: Node = d.kids[0];
+        let fresh: Named = c.new_name(name: name, what: "unit", which: ITEMS);
+        c = fresh.c;
+        if !fresh.ok {
+            continue;
+        }
+        c.unit_at.set(key: name.text, value: c.here(name.start));
+        if d.kids[1].kind == "none" {
+            c.units.set(key: name.text, value: [name.text: 1]);
+        } else {
+            aliases.set(key: name.text, value: d.kids[1]);
+        }
+    }
+    for d in decls {
+        let n: str = d.kids[0].text;
+        if d.kids[1].kind != "none" && !c.units.has(n) {
+            c = c.resolve_alias(name: n, aliases: aliases, visiting: [:]).c;
+        }
+    }
+    return c;
+}
+
+// The fields of a struct or a variant (its `field` nodes), each named once (E0201) and with its
+// type resolved.
+fn Ck.fields(self, decls: [Node]) -> Fielded {
+    var c: Ck = self;
+    c.seen_fields = [:];
+    var fields: [Field] = [];
+    for f in decls {
+        c = c.new_name(name: f.kids[0], what: "field", which: FIELDS).c;
+        let got: Typed = c.resolve(f.kids[1]);
+        c = got.c;
+        fields.push(Field { name: f.kids[0].text, ty: got.ty });
+    }
+    return Fielded { c: c, fields: fields };
+}
+
+struct Fielded {
+    c: Ck,
+    fields: [Field],
+}
+
+// The types held inside a value of `t` itself (an array's elements are held elsewhere).
+fn Ck.inline_children(self, t: i64) -> [i64] {
+    var out: [i64] = [];
+    let ty: Ty = self.types[t];
+    if ty.kind == T_STRUCT {
+        for f in self.structs[ty.a].fields {
+            out.push(f.ty);
+        }
+    } else if ty.kind == T_ENUM {
+        for v in self.enums[ty.a].variants {
+            for f in v.fields {
+                out.push(f.ty);
+            }
+        }
+    }
+    return out;
+}
+
+// Whether a value of `outer` holds a `target` inside itself, through the types it holds; `seen` the
+// types looked through so far.
+fn Ck.contains(self, outer: i64, target: i64, seen: [i64]) -> Seen {
+    var s: [i64] = seen;
+    for child in self.inline_children(outer) {
+        if child == target {
+            return Seen { hit: true, seen: s };
+        }
+        var met: bool = false;
+        for x in s {
+            if x == child {
+                met = true;
+            }
+        }
+        if !met {
+            s.push(child);
+            let deeper: Seen = self.contains(outer: child, target: target, seen: s);
+            s = deeper.seen;
+            if deeper.hit {
+                return Seen { hit: true, seen: s };
+            }
+        }
+    }
+    return Seen { hit: false, seen: s };
+}
+
+// The module's structs and enums (their nodes): each named once and not after a built-in type
+// (E0201), then their fields and variants, then E0308 for one that holds itself.
+fn Ck.declare_types(self, structs: [Node], enums: [Node]) -> Ck {
+    var c: Ck = self;
+    c.seen_items = [:];
+    var kept: [i64] = [];
+    var kept_nodes: [Node] = [];
+    for d in structs {
+        let name: Node = d.kids[0];
+        if holds(names: type_names(), name: name.text) {
+            c = c.err(diag(
+                code: "E0201",
+                start: name.start,
+                end: name.end,
+                message: "`{name.text}` is a built-in type",
+            ));
+            continue;
+        }
+        let fresh: Named = c.new_name(name: name, what: "type", which: ITEMS);
+        c = fresh.c;
+        if fresh.ok {
+            kept.push(c.structs.len());
+            kept_nodes.push(d);
+            c.struct_index.set(key: name.text, value: c.structs.len());
+            c.structs.push(StructDef {
+                name: name.text,
+                fields: [],
+                module: c.module,
+                public: d.text == "pub",
+                parts: [],
+                tuple: false,
+            });
+        }
+    }
+    var kept_enums: [i64] = [];
+    var enum_nodes: [Node] = [];
+    for d in enums {
+        let name: Node = d.kids[0];
+        if holds(names: type_names(), name: name.text) {
+            c = c.err(diag(
+                code: "E0201",
+                start: name.start,
+                end: name.end,
+                message: "`{name.text}` is a built-in type",
+            ));
+            continue;
+        }
+        let fresh: Named = c.new_name(name: name, what: "type", which: ITEMS);
+        c = fresh.c;
+        if fresh.ok {
+            c.enum_index.set(key: name.text, value: c.enums.len());
+            kept_enums.push(c.enums.len());
+            enum_nodes.push(d);
+            c.enums.push(EnumDef {
+                name: name.text,
+                variants: [],
+                module: c.module,
+                public: d.text == "pub",
+            });
+        }
+    }
+    for i in 0..kept.len() {
+        let got: Fielded = c.fields(kept_nodes[i].kids[2].kids);
+        c = got.c;
+        c.structs[kept[i]].fields = got.fields;
+    }
+    for i in 0..kept_enums.len() {
+        c.seen_variants = [:];
+        var variants: [Variant] = [];
+        for v in enum_nodes[i].kids[2].kids {
+            c = c.new_name(name: v.kids[0], what: "variant", which: VARIANTS).c;
+            let got: Fielded = c.fields(v.kids[1].kids);
+            c = got.c;
+            variants.push(Variant { name: v.kids[0].text, fields: got.fields });
+        }
+        c.enums[kept_enums[i]].variants = variants;
+    }
+    // A type holding itself by value has no size; arrays are the way to nest.
+    for i in 0..kept.len() {
+        let me: Typed = c.struct_ty(kept[i]);
+        c = me.c;
+        if c.contains(outer: me.ty, target: me.ty, seen: []).hit {
+            let name: Node = kept_nodes[i].kids[0];
+            let d: Diag = diag(code: "E0308", start: name.start, end: name.end, message: "struct `{name.text}` contains itself").note("hold the inner values in an array instead: [T]");
+            c = c.err(d);
+        }
+    }
+    for i in 0..kept_enums.len() {
+        let me: Typed = c.enum_ty(kept_enums[i]);
+        c = me.c;
+        if c.contains(outer: me.ty, target: me.ty, seen: []).hit {
+            let name: Node = enum_nodes[i].kids[0];
+            let d: Diag = diag(code: "E0308", start: name.start, end: name.end, message: "enum `{name.text}` contains itself").note("hold the inner values in an array instead: [T]");
+            c = c.err(d);
+        }
+    }
+    return c;
+}
+
+// The signature a function node declares: its parameters, result and effects resolved.
+fn Ck.signature(self, d: Node) -> Signed {
+    var c: Ck = self;
+    var params: [Field] = [];
+    for p in d.kids[2].kids {
+        let got: Typed = c.resolve(p.kids[1]);
+        c = got.c;
+        params.push(Field { name: p.kids[0].text, ty: got.ty });
+    }
+    var ret: i64 = VOID;
+    if d.kids[3].kind != "none" {
+        let got: Typed = c.resolve(d.kids[3]);
+        c = got.c;
+        ret = got.ty;
+    }
+    let fx: Fx = c.effects(d.kids[4].kids);
+    return Signed {
+        c: fx.c,
+        sig: Sig { params: params, ret: ret, effects: fx.effects, no_alloc: d.kids[7].kind != "none" },
+    };
+}
+
+struct Signed {
+    c: Ck,
+    sig: Sig,
+}
+
+// Records method `d` (a function node with a receiver) on its type, which must be a struct or an
+// enum of this module (E0415), once (E0201) and not named as a field or variant of it (E0201).
+fn Ck.register_method(self, d: Node) -> Ck {
+    let r: Node = d.kids[16];
+    let tn: Node = r.kids[0];
+    let t: str = tn.text;
+    let name: Node = d.kids[0];
+    if d.kids[8].kind != "none" {
+        let e: Diag = diag(code: "E0415", start: name.start, end: name.end, message: "an extern function cannot be a method").note("declare the extern, and a method that calls it");
+        return self.err(e);
+    }
+    var owner: str = "";
+    var own: bool = false;
+    var clash: bool = false;
+    match self.struct_index.get(t) {
+        Some(id) => {
+            owner = "S{id}";
+            own = self.structs[id].module == self.module;
+            for f in self.structs[id].fields {
+                if f.name == name.text {
+                    clash = true;
+                }
+            }
+        }
+        None => {
+            match self.enum_index.get(t) {
+                Some(id) => {
+                    owner = "E{id}";
+                    own = self.enums[id].module == self.module;
+                    for v in self.enums[id].variants {
+                        if v.name == name.text {
+                            clash = true;
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    if owner == "" {
+        var message: str = "`{t}` is not a struct or enum of this module";
+        if holds(names: type_names(), name: t) {
+            message = "`{t}` is a built-in type, which has no methods of yours";
+        }
+        let e: Diag = diag(code: "E0415", start: tn.start, end: tn.end, message: message).note("methods are declared on structs and enums, in the module that declares them");
+        return self.err(e);
+    }
+    if !own {
+        let e: Diag = diag(code: "E0415", start: tn.start, end: tn.end, message: "`{t}` is declared in another module").note("methods are declared in the module of their type; write a function here instead");
+        return self.err(e);
+    }
+    if r.kids[1].kids.len() != 0 {
+        let e: Diag = diag(
+            code: "E0307",
+            start: tn.start,
+            end: tn.end,
+            message: "`{t}` has no type parameters: write fn {t}.{name.text}(self)",
+        );
+        return self.err(e);
+    }
+    let key: str = owner + "." + name.text;
+    match self.methods.get(key) {
+        Some(prev) => {
+            let e: Diag = diag(code: "E0201", start: name.start, end: name.end, message: "`{t}.{name.text}` is declared twice").note_on(
+                text: "first declared here",
+                at: prev,
+            );
+            return self.err(e);
+        }
+        None => {}
+    }
+    if clash {
+        return self.err(diag(
+            code: "E0201",
+            start: name.start,
+            end: name.end,
+            message: "`{t}` already has a field or variant named `{name.text}`",
+        ));
+    }
+    var c: Ck = self;
+    c.methods.set(key: key, value: name.start);
+    return c;
+}
+
+// The module's functions (their nodes), each with its signature: methods recorded on their types,
+// the others named once and not after a built-in (E0201).
+fn Ck.declare_fns(self, decls: [Node]) -> Ck {
+    var c: Ck = self;
+    c.seen_items = [:];
+    for d in decls {
+        if d.kids[16].kind != "none" {
+            let s: Signed = c.signature(d);
+            c = s.c;
+            c.sigs.push(s.sig);
+            c = c.register_method(d);
+            continue;
+        }
+        let name: Node = d.kids[0];
+        if holds(names: builtin_names(), name: name.text) {
+            c = c.err(diag(
+                code: "E0201",
+                start: name.start,
+                end: name.end,
+                message: "`{name.text}` is a built-in function",
+            ));
+        }
+        let fresh: Named = c.new_name(name: name, what: "function", which: ITEMS);
+        c = fresh.c;
+        let s: Signed = c.signature(d);
+        c = s.c;
+        if fresh.ok {
+            c.funcs.set(key: name.text, value: c.sigs.len());
+        }
+        // Duplicates still get a signature, so each function has its own.
+        c.sigs.push(s.sig);
+    }
+    return c;
+}
+
+// ---- constants ----
+
+fn val(kind: i64, ty: i64) -> Val {
+    return Val { kind: kind, i: 0, f: 0.0, b: false, s: "", ty: ty };
+}
+
+fn int_val(v: i64) -> Val {
+    var x: Val = val(kind: V_INT, ty: I64);
+    x.i = v;
+    return x;
+}
+
+fn bool_val(v: bool) -> Val {
+    var x: Val = val(kind: V_BOOL, ty: BOOL);
+    x.b = v;
+    return x;
+}
+
+fn str_val(v: str) -> Val {
+    var x: Val = val(kind: V_STR, ty: STR);
+    x.s = v;
+    return x;
+}
+
+fn float_val(v: f64, ty: i64) -> Val {
+    var x: Val = val(kind: V_FLOAT, ty: ty);
+    x.f = v;
+    return x;
+}
+
+fn Ck.no_const(self, start: i64, end: i64, message: str) -> Folded {
+    return Folded {
+        c: self.err(diag(code: "E0351", start: start, end: end, message: message)),
+        ok: false,
+        v: int_val(0),
+    };
+}
+
+fn Ck.folded(self, v: Val) -> Folded {
+    return Folded { c: self, ok: true, v: v };
+}
+
+fn compare_ints(op: str, a: i64, b: i64) -> bool {
+    if op == "==" {
+        return a == b;
+    }
+    if op == "!=" {
+        return a != b;
+    }
+    if op == "<" {
+        return a < b;
+    }
+    if op == "<=" {
+        return a <= b;
+    }
+    if op == ">" {
+        return a > b;
+    }
+    return a >= b;
+}
+
+fn compare_floats(op: str, a: f64, b: f64) -> bool {
+    if op == "==" {
+        return a == b;
+    }
+    if op == "!=" {
+        return a != b;
+    }
+    if op == "<" {
+        return a < b;
+    }
+    if op == "<=" {
+        return a <= b;
+    }
+    if op == ">" {
+        return a > b;
+    }
+    return a >= b;
+}
+
+fn compare_strs(op: str, a: str, b: str) -> bool {
+    if op == "==" {
+        return a == b;
+    }
+    if op == "!=" {
+        return a != b;
+    }
+    if op == "<" {
+        return a < b;
+    }
+    if op == "<=" {
+        return a <= b;
+    }
+    if op == ">" {
+        return a > b;
+    }
+    return a >= b;
+}
+
+fn comparison(op: str) -> bool {
+    return op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
+}
+
+// What `op` makes of two folded values `a` and `b`, or why it cannot.
+fn Ck.fold_binary(self, op: str, a: Val, b: Val, start: i64, end: i64) -> Folded {
+    let mismatch: str = "`{op}` cannot join these values in a constant";
+    if a.kind == V_INT && b.kind == V_INT {
+        let x: i64 = a.i;
+        let y: i64 = b.i;
+        if comparison(op) {
+            return self.folded(bool_val(compare_ints(op: op, a: x, b: y)));
+        }
+        let shift: bool = y >= 0 && y <= 63;
+        var out: Option[i64] = None;
+        if op == "+" {
+            out = x.checked_add(y);
+        } else if op == "-" {
+            out = x.checked_sub(y);
+        } else if op == "*" {
+            out = x.checked_mul(y);
+        } else if op == "/" {
+            out = x.checked_div(y);
+        } else if op == "%" {
+            if y != 0 && !(x == -9223372036854775807 - 1 && y == -1) {
+                out = Some(x % y);
+            }
+        } else if op == "&" {
+            out = Some(x & y);
+        } else if op == "|" {
+            out = Some(x | y);
+        } else if op == "<<" {
+            if shift {
+                out = Some(x << y);
+            }
+        } else if op == ">>" {
+            if shift {
+                out = Some(x >> y);
+            }
+        } else {
+            return self.no_const(start: start, end: end, message: mismatch);
+        }
+        match out {
+            Some(v) => { return self.folded(int_val(v)); }
+            None => {
+                return self.no_const(
+                    start: start,
+                    end: end,
+                    message: "this constant overflows i64, divides by zero or shifts by other than 0..63",
+                );
+            }
+        }
+    }
+    if a.kind == V_FLOAT && b.kind == V_FLOAT {
+        let ux: Map[str, i64] = self.types[a.ty].dims;
+        let uy: Map[str, i64] = self.types[b.ty].dims;
+        if op == "*" {
+            let t: Typed = self.f64_of(unit_mul(a: ux, b: uy));
+            return t.c.folded(float_val(v: a.f * b.f, ty: t.ty));
+        }
+        if op == "/" {
+            let t: Typed = self.f64_of(unit_div(a: ux, b: uy));
+            return t.c.folded(float_val(v: a.f / b.f, ty: t.ty));
+        }
+        if a.ty != b.ty {
+            return self.no_const(start: start, end: end, message: mismatch);
+        }
+        if op == "+" {
+            return self.folded(float_val(v: a.f + b.f, ty: a.ty));
+        }
+        if op == "-" {
+            return self.folded(float_val(v: a.f - b.f, ty: a.ty));
+        }
+        if comparison(op) {
+            return self.folded(bool_val(compare_floats(op: op, a: a.f, b: b.f)));
+        }
+        return self.no_const(start: start, end: end, message: mismatch);
+    }
+    if a.kind == V_BOOL && b.kind == V_BOOL {
+        if op == "&&" {
+            return self.folded(bool_val(a.b && b.b));
+        }
+        if op == "||" {
+            return self.folded(bool_val(a.b || b.b));
+        }
+        if op == "==" {
+            return self.folded(bool_val(a.b == b.b));
+        }
+        if op == "!=" {
+            return self.folded(bool_val(a.b != b.b));
+        }
+        return self.no_const(start: start, end: end, message: mismatch);
+    }
+    if a.kind == V_STR && b.kind == V_STR {
+        if op == "+" {
+            return self.folded(str_val(a.s + b.s));
+        }
+        if comparison(op) {
+            return self.folded(bool_val(compare_strs(op: op, a: a.s, b: b.s)));
+        }
+    }
+    return self.no_const(start: start, end: end, message: mismatch);
+}
+
+// The literal expression node `e` comes to: literals, other constants (`own` numbers the module's
+// own, which are worked out when first named; `doing` those being worked out) and operators.
+fn Ck.fold(self, e: Node, decls: [Node], own: Map[str, i64], doing: [str]) -> Folded {
+    let k: str = e.kind;
+    if k == "int" {
+        match e.text.parse_i64() {
+            Some(v) => { return self.folded(int_val(v)); }
+            None => {
+                return self.no_const(
+                    start: e.start,
+                    end: e.end,
+                    message: "an int literal that does not read",
+                );
+            }
+        }
+    }
+    if k == "float" {
+        var v: f64 = 0.0;
+        match e.text.parse_f64() {
+            Some(x) => { v = x; }
+            None => {}
+        }
+        if e.kids[0].kind == "none" {
+            return self.folded(float_val(v: v, ty: F64));
+        }
+        let u: Unitd = self.unit_expr(e.kids[0]);
+        if !u.ok {
+            return Folded { c: u.c, ok: false, v: int_val(0) };
+        }
+        let t: Typed = u.c.f64_of(u.dims);
+        return t.c.folded(float_val(v: v, ty: t.ty));
+    }
+    if k == "bool" {
+        return self.folded(bool_val(e.text == "true"));
+    }
+    if k == "str" {
+        return self.folded(str_val(e.text));
+    }
+    if k == "paren" {
+        return self.fold(e: e.kids[0], decls: decls, own: own, doing: doing);
+    }
+    if k == "name" {
+        let id: Node = e.kids[0];
+        match own.get(id.text) {
+            Some(i) => { return self.const_value(i: i, decls: decls, own: own, doing: doing); }
+            None => {}
+        }
+        match self.consts.get(id.text) {
+            Some(c) => { return self.folded(c.value); }
+            None => {}
+        }
+        if self.failed.has(id.text) {
+            return Folded { c: self, ok: false, v: int_val(0) };
+        }
+        return self.no_const(
+            start: id.start,
+            end: id.end,
+            message: "`{id.text}` is not a constant",
+        );
+    }
+    if k == "unary" {
+        let x: Folded = self.fold(e: e.kids[0], decls: decls, own: own, doing: doing);
+        if !x.ok {
+            return x;
+        }
+        let v: Val = x.v;
+        if e.text == "-" && v.kind == V_INT {
+            match v.i.checked_neg() {
+                Some(n) => { return x.c.folded(int_val(n)); }
+                None => {
+                    return x.c.no_const(
+                        start: e.start,
+                        end: e.end,
+                        message: "this constant overflows i64",
+                    );
+                }
+            }
+        }
+        if e.text == "-" && v.kind == V_FLOAT {
+            return x.c.folded(float_val(v: -v.f, ty: v.ty));
+        }
+        if e.text == "!" && v.kind == V_BOOL {
+            return x.c.folded(bool_val(!v.b));
+        }
+        if e.text == "~" && v.kind == V_INT {
+            return x.c.folded(int_val(~v.i));
+        }
+        return x.c.no_const(
+            start: e.start,
+            end: e.end,
+            message: "this operator does not apply to that value",
+        );
+    }
+    if k == "binary" {
+        let a: Folded = self.fold(e: e.kids[0], decls: decls, own: own, doing: doing);
+        let b: Folded = a.c.fold(e: e.kids[1], decls: decls, own: own, doing: doing);
+        if !a.ok || !b.ok {
+            return Folded { c: b.c, ok: false, v: int_val(0) };
+        }
+        return b.c.fold_binary(op: e.text, a: a.v, b: b.v, start: e.start, end: e.end);
+    }
+    return self.no_const(
+        start: e.start,
+        end: e.end,
+        message: "a constant is made of literals, other constants and operators",
+    );
+}
+
+// E0300 or E0301 when the constant's value (node `e`, folded to `x`) is not of the type it is
+// declared with, with the fix that makes it so when there is one.
+fn Ck.require(self, e: Node, x: Val, want: i64) -> Ck {
+    if x.ty == want || x.ty == ERROR || want == ERROR {
+        return self;
+    }
+    let got_s: str = self.show(x.ty);
+    let want_s: str = self.show(want);
+    let have: i64 = self.types[x.ty].kind;
+    let wants: i64 = self.types[want].kind;
+    if have == T_F64 && wants == T_F64 {
+        var d: Diag = diag(
+            code: "E0301",
+            start: e.start,
+            end: e.end,
+            message: "expected {want_s}, found {got_s}",
+        );
+        if e.kind == "float" && e.kids[0].kind == "none" {
+            let u: str = unit_text(self.types[want].dims);
+            d = d.fix(
+                description: "give the literal the unit {u}",
+                start: e.end,
+                end: e.end,
+                text: "[{u}]",
+            );
+        }
+        return self.err(d);
+    }
+    if have == T_I64 && wants == T_F64 {
+        var d: Diag = diag(
+            code: "E0300",
+            start: e.start,
+            end: e.end,
+            message: "expected {want_s}, found i64",
+        );
+        let u: Map[str, i64] = self.types[want].dims;
+        if e.kind == "int" {
+            var dims: str = "";
+            if u.len() > 0 {
+                dims = "[{unit_text(u)}]";
+            }
+            d = d.fix(
+                description: "write a float literal",
+                start: e.start,
+                end: e.end,
+                text: e.text + ".0" + dims,
+            );
+        } else if u.len() == 0 {
+            d = d.fixed(
+                kind: "changes_meaning",
+                description: "convert with to_f64",
+                edits: [Edit { start: e.start, end: e.start, text: "to_f64(" }, Edit { start: e.end, end: e.end, text: ")" }],
+            );
+        }
+        return self.err(d);
+    }
+    if have == T_F64 && wants == T_I64 {
+        var d: Diag = diag(
+            code: "E0300",
+            start: e.start,
+            end: e.end,
+            message: "expected i64, found {got_s}",
+        );
+        if self.types[x.ty].dims.len() == 0 {
+            d = d.fixed(
+                kind: "changes_meaning",
+                description: "truncate with to_i64",
+                edits: [Edit { start: e.start, end: e.start, text: "to_i64(" }, Edit { start: e.end, end: e.end, text: ")" }],
+            );
+        }
+        return self.err(d);
+    }
+    return self.err(diag(
+        code: "E0300",
+        start: e.start,
+        end: e.end,
+        message: "expected {want_s}, found {got_s}",
+    ));
+}
+
+// The value of constant number `i` of the module (its node in `decls`), worked out the first time it
+// is asked for: E0351 for one that depends on itself, is not of a constant's type or is not made of
+// literals; a constant that fails is not reported again where it is used.
+fn Ck.const_value(self, i: i64, decls: [Node], own: Map[str, i64], doing: [str]) -> Folded {
+    let d: Node = decls[i];
+    let name: Node = d.kids[0];
+    let n: str = name.text;
+    match self.consts.get(n) {
+        Some(c) => { return self.folded(c.value); }
+        None => {}
+    }
+    if self.failed.has(n) {
+        return Folded { c: self, ok: false, v: int_val(0) };
+    }
+    if holds(names: doing, name: n) {
+        var c: Ck = self;
+        c.failed.set(key: n, value: true);
+        return c.no_const(
+            start: name.start,
+            end: name.end,
+            message: "constant `{n}` depends on itself",
+        );
+    }
+    var deeper: [str] = doing;
+    deeper.push(n);
+    let want: Typed = self.resolve(d.kids[1]);
+    let value: Folded = want.c.fold(e: d.kids[2], decls: decls, own: own, doing: deeper);
+    var c: Ck = value.c;
+    let wk: i64 = c.types[want.ty].kind;
+    if wk != T_I64 && wk != T_F64 && wk != T_BOOL && wk != T_STR && wk != T_ERROR {
+        let t: str = c.show(want.ty);
+        c.failed.set(key: n, value: true);
+        return c.no_const(
+            start: d.kids[1].start,
+            end: d.kids[1].end,
+            message: "a constant is an i64, f64, bool or str, not {t}",
+        );
+    }
+    var fits: bool = false;
+    if value.ok {
+        c = c.require(e: d.kids[2], x: value.v, want: want.ty);
+        fits = value.v.ty == want.ty;
+    }
+    if !fits {
+        c.failed.set(key: n, value: true);
+        return Folded { c: c, ok: false, v: int_val(0) };
+    }
+    c.consts.set(key: n, value: Const { value: value.v, module: c.module, at: name.start });
+    return Folded { c: c, ok: true, v: value.v };
+}
+
+// The module's constants (their nodes), which can name each other in any order: E0201 for one named
+// after a function or a type, or twice.
+fn Ck.declare_consts(self, decls: [Node]) -> Ck {
+    var c: Ck = self;
+    c.seen_items = [:];
+    var own: Map[str, i64] = [:];
+    for i in 0..decls.len() {
+        let name: Node = decls[i].kids[0];
+        let n: str = name.text;
+        let taken: bool = c.funcs.has(n) || c.struct_index.has(n) || c.enum_index.has(n) || holds(
+            names: builtin_names(),
+            name: n,
+        );
+        if taken {
+            c = c.err(diag(
+                code: "E0201",
+                start: name.start,
+                end: name.end,
+                message: "constant `{n}` has the name of a function or a type",
+            ));
+            c.failed.set(key: n, value: true);
+        } else {
+            let fresh: Named = c.new_name(name: name, what: "constant", which: ITEMS);
+            c = fresh.c;
+            if fresh.ok {
+                own.set(key: n, value: i);
+            }
+        }
+    }
+    for i in 0..decls.len() {
+        match own.get(decls[i].kids[0].text) {
+            Some(first) => {
+                if first == i {
+                    c = c.const_value(i: i, decls: decls, own: own, doing: []).c;
+                }
+            }
+            None => {}
+        }
+    }
+    return c;
+}
+
+// ---- what pub items show ----
+
+// The first type in `t` that this module declares without pub; `""` for none.
+fn Ck.private_type(self, t: i64) -> str {
+    let ty: Ty = self.types[t];
+    if ty.kind == T_STRUCT {
+        let s: StructDef = self.structs[ty.a];
+        if s.module == self.module && !s.public {
+            return s.name;
+        }
+        return "";
+    }
+    if ty.kind == T_ENUM {
+        let e: EnumDef = self.enums[ty.a];
+        if e.module >= 0 {
+            if e.module == self.module && !e.public {
+                return e.name;
+            }
+            return "";
+        }
+        for v in e.variants {
+            for f in v.fields {
+                let p: str = self.private_type(f.ty);
+                if p != "" {
+                    return p;
+                }
+            }
+        }
+        return "";
+    }
+    if ty.kind == T_ARRAY {
+        return self.private_type(ty.a);
+    }
+    if ty.kind == T_MAP {
+        return self.private_type(ty.b);
+    }
+    if ty.kind == T_FN {
+        for p in ty.params {
+            let x: str = self.private_type(p);
+            if x != "" {
+                return x;
+            }
+        }
+        return self.private_type(ty.a);
+    }
+    return "";
+}
+
+// E0607: a pub item may not show a private type of its module, or importers could hold values of
+// a type they cannot name.
+fn Ck.check_public(self, structs: [Node], enums: [Node], fns: [Node], sig_base: i64) -> Ck {
+    var problems: [Problem] = [];
+    for d in structs {
+        let name: Node = d.kids[0];
+        if d.text != "pub" {
+            continue;
+        }
+        match self.struct_index.get(name.text) {
+            Some(id) => {
+                for f in self.structs[id].fields {
+                    let p: str = self.private_type(f.ty);
+                    if p != "" {
+                        problems.push(Problem {
+                            start: name.start,
+                            end: name.end,
+                            item: name.text,
+                            ty: p,
+                        });
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    for d in enums {
+        let name: Node = d.kids[0];
+        if d.text != "pub" {
+            continue;
+        }
+        match self.enum_index.get(name.text) {
+            Some(id) => {
+                for v in self.enums[id].variants {
+                    for f in v.fields {
+                        let p: str = self.private_type(f.ty);
+                        if p != "" {
+                            problems.push(Problem {
+                                start: name.start,
+                                end: name.end,
+                                item: name.text,
+                                ty: p,
+                            });
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    for i in 0..fns.len() {
+        let d: Node = fns[i];
+        if d.text != "pub" {
+            continue;
+        }
+        let name: Node = d.kids[0];
+        let sig: Sig = self.sigs[sig_base + i];
+        var shown: [i64] = [];
+        for p in sig.params {
+            shown.push(p.ty);
+        }
+        shown.push(sig.ret);
+        for t in shown {
+            let p: str = self.private_type(t);
+            if p != "" {
+                problems.push(Problem { start: name.start, end: name.end, item: name.text, ty: p });
+            }
+        }
+    }
+    var c: Ck = self;
+    var reported: Map[str, bool] = [:];
+    for p in problems {
+        let key: str = p.item + "\n" + p.ty;
+        if reported.has(key) {
+            continue;
+        }
+        reported.set(key: key, value: true);
+        let d: Diag = diag(code: "E0607", start: p.start, end: p.end, message: "pub `{p.item}` uses the private type `{p.ty}`").note("mark `{p.ty}` pub too");
+        c = c.err(d);
+    }
+    return c;
+}
+
+// What the module being checked (its tree `tree`) declares itself, and which of it is pub.
+fn Ck.own_exports(self, tree: Node) -> Exports {
+    var ex: Exports = no_exports();
+    for k in self.consts.keys() {
+        if !self.imported.has(k) {
+            match self.consts.get(k) {
+                Some(v) => { ex.consts.set(key: k, value: v); }
+                None => {}
+            }
+        }
+    }
+    for k in self.funcs.keys() {
+        if !self.imported.has(k) {
+            match self.funcs.get(k) {
+                Some(v) => { ex.funcs.set(key: k, value: v); }
+                None => {}
+            }
+        }
+    }
+    for k in self.struct_index.keys() {
+        if !self.imported.has(k) {
+            match self.struct_index.get(k) {
+                Some(v) => { ex.structs.set(key: k, value: v); }
+                None => {}
+            }
+        }
+    }
+    for k in self.enum_index.keys() {
+        if !self.imported.has(k) {
+            match self.enum_index.get(k) {
+                Some(v) => { ex.enums.set(key: k, value: v); }
+                None => {}
+            }
+        }
+    }
+    for k in self.units.keys() {
+        if !self.imported.has(k) {
+            match self.units.get(k) {
+                Some(v) => { ex.units.set(key: k, value: v); }
+                None => {}
+            }
+        }
+    }
+    for item in tree.kids {
+        let k: str = item.kind;
+        if item.text != "pub" {
+            continue;
+        }
+        if k == "unit" || k == "const" || k == "struct" || k == "enum" || k == "interface" {
+            ex.public.set(key: item.kids[0].text, value: true);
+        } else if k == "fn" && item.kids[16].kind == "none" {
+            ex.public.set(key: item.kids[0].text, value: true);
+        }
+    }
+    return ex;
+}
+
+fn Ck.field_list(self, fields: [Field]) -> str {
+    var out: [str] = [];
+    for f in fields {
+        out.push(f.name + ": " + self.show(f.ty));
+    }
+    return out.join(", ");
+}
+
+fn val_text(v: Val) -> str {
+    if v.kind == V_INT {
+        return "{v.i}";
+    }
+    if v.kind == V_FLOAT {
+        return "{v.f}";
+    }
+    if v.kind == V_BOOL {
+        return "{v.b}";
+    }
+    return "\"" + v.s + "\"";
+}
+
+// What the module being checked declares, one line per item, as its declarations resolved it.
+fn Ck.declared_lines(self, units: [Node], consts: [Node], fns: [Node], sig_base: i64) -> [str] {
+    var out: [str] = [];
+    for d in units {
+        let name: Node = d.kids[0];
+        match self.units.get(name.text) {
+            Some(u) => {
+                match self.unit_at.get(name.text) {
+                    Some(at) => {
+                        if at == self.here(name.start) {
+                            out.push(public_word(d.text == "pub") + "unit " + name.text + " = " + unit_text(u));
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+    for s in self.structs {
+        if s.module == self.module {
+            out.push(public_word(s.public) + "struct " + s.name + " {{ " + self.field_list(s.fields) + " }}");
+        }
+    }
+    for e in self.enums {
+        if e.module == self.module {
+            var variants: [str] = [];
+            for v in e.variants {
+                if v.fields.len() == 0 {
+                    variants.push(v.name);
+                } else {
+                    variants.push(v.name + "(" + self.field_list(v.fields) + ")");
+                }
+            }
+            out.push(public_word(e.public) + "enum " + e.name + " {{ " + variants.join(", ") + " }}");
+        }
+    }
+    for i in 0..fns.len() {
+        let d: Node = fns[i];
+        let sig: Sig = self.sigs[sig_base + i];
+        var name: str = d.kids[0].text;
+        if d.kids[16].kind != "none" {
+            name = d.kids[16].kids[0].text + "." + name;
+        }
+        var line: str = public_word(d.text == "pub") + "fn " + name + "(" + self.field_list(sig.params) + ") -> " + self.show(sig.ret);
+        let effects: [str] = effects_text(sig.effects);
+        if effects.len() > 0 {
+            line = line + " uses " + effects.join(", ");
+        }
+        if sig.no_alloc {
+            line = line + " noalloc";
+        }
+        out.push(line);
+    }
+    for d in consts {
+        let name: Node = d.kids[0];
+        match self.consts.get(name.text) {
+            Some(k) => {
+                if k.module == self.module && k.at == name.start {
+                    out.push(public_word(d.text == "pub") + "const " + name.text + ": " + self.show(k.value.ty) + " = " + val_text(k.value));
+                }
+            }
+            None => {}
+        }
+    }
+    return out;
+}
+
+// Checks the declarations of module `m` of program `p`: its imports, units, structs, enums,
+// functions and constants, then what its pub items show.
+fn Ck.declare_module(self, p: Program, m: i64) -> Moduled {
+    let tree: Node = p.trees[m];
+    var imports: [Node] = [];
+    var units: [Node] = [];
+    var consts: [Node] = [];
+    var structs: [Node] = [];
+    var enums: [Node] = [];
+    var fns: [Node] = [];
+    var c: Ck = self;
+    for item in tree.kids {
+        let k: str = item.kind;
+        if k == "import" {
+            imports.push(item);
+        } else if k == "unit" {
+            units.push(item);
+        } else if k == "const" {
+            c = c.allows(decls: item.kids[3].kids, item_start: item.start);
+            consts.push(item);
+        } else if k == "struct" {
+            structs.push(item);
+        } else if k == "enum" {
+            enums.push(item);
+        } else if k == "fn" {
+            fns.push(item);
+        }
+    }
+    for k in 0..imports.len() {
+        c = c.bring_in(imp: imports[k], k: k, target: p.imports[m][k]);
+    }
+    c = c.declare_units(units);
+    c = c.declare_types(structs: structs, enums: enums);
+    let sig_base: i64 = c.sigs.len();
+    c = c.declare_fns(fns);
+    c = c.declare_consts(consts);
+    c = c.check_public(structs: structs, enums: enums, fns: fns, sig_base: sig_base);
+    let lines: [str] = c.declared_lines(units: units, consts: consts, fns: fns, sig_base: sig_base);
+    c.exports[m] = c.own_exports(tree);
+    return Moduled { c: c, lines: lines };
+}
+
+// Where an error sorts: by its file, its first byte, then its code, as checking sorts them.
+fn sort_key(f: Found) -> i64 {
+    var code: i64 = 0;
+    match f.diag.code[1..f.diag.code.len()].parse_i64() {
+        Some(n) => { code = n; }
+        None => {}
+    }
+    return (f.file * 1073741824 + f.diag.start) * 16384 + code;
+}
+
+// The errors sorted by where they sort, those that sort together kept in the order found.
+fn sorted_found(found: [Found]) -> [Found] {
+    var keys: [i64] = [];
+    for f in found {
+        keys.push(sort_key(f));
+    }
+    // Insertion by key: each error moves down past those strictly after it.
+    var order: [i64] = [];
+    for i in 0..found.len() {
+        order.push(i);
+        var j: i64 = order.len() - 1;
+        while j > 0 && keys[order[j - 1]] > keys[i] {
+            order[j] = order[j - 1];
+            j = j - 1;
+        }
+        order[j] = i;
+    }
+    var out: [Found] = [];
+    for i in order {
+        out.push(found[i]);
+    }
+    return out;
+}
+
+// Checks the declarations of every module of a program that was read without errors, in the order
+// they are checked.
+pub fn declare(p: Program) -> Declared {
+    var c: Ck = checker(p.sources.len());
+    var tables: [[str]] = [];
+    for m in p.order {
+        c = c.begin(m);
+        let got: Moduled = c.declare_module(p: p, m: m);
+        c = got.c;
+        tables.push(got.lines);
+    }
+    return Declared { found: sorted_found(c.found), tables: tables };
+}
+
+// Whether a file declares what this layer leaves to the next: generic items or interfaces.
+fn beyond(tree: Node) -> bool {
+    for item in tree.kids {
+        let k: str = item.kind;
+        if k == "interface" {
+            return true;
+        }
+        if (k == "struct" || k == "enum" || k == "fn") && item.kids[1].kids.len() > 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
+// What checking says of the declarations of the program rooted at `root`: the errors that stop
+// reading it; or that it is left to the next layer; or the errors its declarations have, written as
+// `anvil check` writes them, each fix's edits, and what each module declares.
+pub fn dump(root: str, text: str, std: str) -> str uses fs {
+    let p: Program = load(root: root, text: text, std: std);
+    if p.found.len() > 0 {
+        return rendered(sources: p.sources, found: p.found);
+    }
+    for i in 0..p.trees.len() {
+        if beyond(p.trees[i]) {
+            return "beyond this layer: " + p.sources[i].name + " declares generics or interfaces\n";
+        }
+    }
+    let d: Declared = declare(p);
+    var out: str = rendered(sources: p.sources, found: d.found);
+    for i in 0..d.found.len() {
+        let f: Found = d.found[i];
+        for x in f.diag.fixes {
+            for e in x.edits {
+                out = out + "fix {i} {f.diag.code} {e.start} {e.end} " + escaped(e.text) + "\n";
+            }
+        }
+    }
+    for k in 0..p.order.len() {
+        let m: i64 = p.order[k];
+        out = out + "module " + p.sources[m].name + " as `" + p.names[m] + "`\n";
+        for line in d.tables[k] {
+            out = out + "  " + escaped(line) + "\n";
+        }
+    }
+    return out;
+}

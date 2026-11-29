@@ -135,6 +135,37 @@ pub fn read_program(src: &SourceFile, load: Load) -> (Vec<SourceFile>, ReadOrder
     }
 }
 
+/// Reads the program rooted at `src` and checks its declarations, as `analyze_with` does before it
+/// checks the bodies of its functions: the errors that stop reading it, or what its declarations
+/// come to. What selfhost/declare.anv is compared with.
+pub fn declare_program(
+    src: &SourceFile,
+    load: Load,
+) -> (Vec<SourceFile>, Result<check::Declarations, Vec<Diagnostic>>) {
+    let r = match read(src, load) {
+        Ok(r) => r,
+        Err((sources, diags)) => return (sources, Err(diags)),
+    };
+    let modules = modules_of(&r);
+    let d = check::declare_modules(&modules, &r.order);
+    drop(modules);
+    (r.sources, Ok(d))
+}
+
+/// The checker's view of each file of a program that was read.
+fn modules_of(r: &Read) -> Vec<check::Module<'_>> {
+    (0..r.sources.len())
+        .map(|i| check::Module {
+            src: &r.sources[i],
+            file: &r.asts[i],
+            name: r.names[i].clone(),
+            imports: r.imports[i].clone(),
+            c_files: r.c_files[i].clone(),
+            examples: &r.examples[i],
+        })
+        .collect()
+}
+
 fn read(src: &SourceFile, load: Load) -> Result<Read, (Vec<SourceFile>, Vec<Diagnostic>)> {
     let mut l = Loading {
         load,
@@ -198,16 +229,7 @@ fn analyze_lines(src: &SourceFile, load: Load, lines: bool) -> (Vec<SourceFile>,
             return (sources, a);
         }
     };
-    let modules: Vec<check::Module> = (0..r.sources.len())
-        .map(|i| check::Module {
-            src: &r.sources[i],
-            file: &r.asts[i],
-            name: r.names[i].clone(),
-            imports: r.imports[i].clone(),
-            c_files: r.c_files[i].clone(),
-            examples: &r.examples[i],
-        })
-        .collect();
+    let modules = modules_of(&r);
     let a = check::analyze_modules(&modules, &r.order, lines);
     drop(modules);
     (r.sources, a)

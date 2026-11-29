@@ -877,6 +877,20 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M102
+
+- **Declarations compared by what they resolve to.** Errors alone would pass a checker that gives
+  a field the wrong type and no error; each module's items are printed as their declarations
+  resolved them (types as messages show them, constants as their values), so a wrong type is a
+  difference wherever it is, and each fix's edits are printed, not only its description.
+- **The layer stops at generics.** A generic struct is instantiated as types name it, with its
+  constraints checked, so generic declarations are half of type checking; a program that has any
+  is said to be beyond the layer by both sides, and the test requires most programs to reach it.
+- **The speed was in the code generator.** Half the Anvil checker's time was one function's joins
+  passing every local along, because a block after a `return` gave each local a zero of its own.
+  Fixing that helped every function of that shape; the changes to the Anvil code itself measured
+  as nothing or worse and were dropped.
+
 ## M101
 
 - **Checking in layers, each compared whole.** The checker is 7,600 lines whose passes lean on

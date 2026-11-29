@@ -431,6 +431,27 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M102: Declarations (v0.103)
+- [x] selfhost/declare.anv: what checking does with each module's declarations, in the order the
+  modules are checked: its imports, units and aliases, structs, enums, functions, methods and
+  constants, every type they name resolved and every constant worked out, then what its pub items
+  show, with every error the compiler's declarations give; selfhost/declaredump.anv prints the
+  errors, each fix's edits and every item as it resolved
+- [x] crates/anvil_cli/tests/selfhost.rs compares it with the compiler on every `.anv` file of the
+  repository (358 reach their declarations) and 600 generated programs of three files (whole and
+  broken declarations, imports of names declared, private, missing and near misses), native and
+  interpreted, and requires each of fifteen errors in at least ten programs; it agreed on its
+  first comparison, and the 33 deliberate breaks kept are all caught
+- [x] Quicker for it: release builds keep a local that is null on every way to a join out of the
+  join (one zero, dead blocks of zeros, ends that read only references), which took the Anvil
+  declarations from 3.1x the compiler's time to 1.34x (3.43-3.58 ms against 2.56-2.66 ms for the
+  repository's 337 programs of one file, best of 30 rounds, taken in turn on a quiet machine)
+- [ ] Left from writing it: tried and not kept, as neither measured: a literal array of constants
+  (text too) as one static array, built-in names tested with no list; types kept by number in
+  three more maps was slower, the checker being passed whole (22 words) to and from every call,
+  which is most of what is left
+- [ ] Next: generic items and interfaces, then the bodies
+
 ## M101: Checking, up to the types (v0.102)
 - [x] selfhost/check.anv: the program read as the compiler reads it before checking types (the
   root and its modules depth first, the standard library, E0601 with why a file cannot be read,

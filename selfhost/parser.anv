@@ -3000,7 +3000,7 @@ fn primary(t: Toks, at: i64, s: bool) -> Result[Got, Fail] {
 }
 
 // `\`, line breaks, tabs and control characters written as escapes, so a text stays on its line.
-fn escaped(text: str) -> str {
+pub fn escaped(text: str) -> str {
     let b: bytes = text.to_bytes();
     var plain: bool = true;
     for i in 0..b.len() {

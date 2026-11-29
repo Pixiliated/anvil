@@ -1,10 +1,13 @@
-// Times the Anvil lexer, parser and formatter: reads every file a list names first, then lexes
-// them all, lexes and parses them all, and formats them all, `rounds` times, and prints the best
-// round of each.
+// Times the Anvil lexer, parser, formatter and declarations: reads every file a list names first
+// (and reads each as a program), then lexes them all, lexes and parses them all, formats them all,
+// and checks the declarations of every program that reads without errors, `rounds` times, and
+// prints the best round of each.
 // `anvil build selfhost/timing.anv --release` and run it with the list and the rounds.
+import check.{Program, load};
+import declare.{Declared, declare};
+import formatter.{format};
 import lexer.{lex_all};
 import parser.{parse};
-import formatter.{format};
 
 fn main() uses io, fs, clock {
     let a: [str] = args();
@@ -15,6 +18,7 @@ fn main() uses io, fs, clock {
         panic("the second argument is how many rounds");
     };
     var texts: [str] = [];
+    var programs: [Program] = [];
     var size: i64 = 0;
     for path in list.split("\n") {
         if path.len() == 0 {
@@ -25,10 +29,16 @@ fn main() uses io, fs, clock {
         };
         size = size + text.len();
         texts.push(text);
+        let p: Program = load(root: path, text: text, std: "crates/anvil_front/std/");
+        if p.found.len() == 0 {
+            programs.push(p);
+        }
     }
     var best_lex: i64 = 0;
     var best_both: i64 = 0;
     var best_format: i64 = 0;
+    var best_declare: i64 = 0;
+    var lines: i64 = 0;
     var tokens: i64 = 0;
     var out: i64 = 0;
     var nodes: i64 = 0;
@@ -58,6 +68,19 @@ fn main() uses io, fs, clock {
             }
         }
         let formatted: i64 = clock_ns();
+        var declared: i64 = 0;
+        for p in programs {
+            let d: Declared = declare(p);
+            declared = declared + d.found.len();
+            for t in d.tables {
+                declared = declared + t.len();
+            }
+        }
+        let checked: i64 = clock_ns();
+        if r == 0 || checked - formatted < best_declare {
+            best_declare = checked - formatted;
+        }
+        lines = declared;
         if r == 0 || formatted - done < best_format {
             best_format = formatted - done;
         }
@@ -73,4 +96,5 @@ fn main() uses io, fs, clock {
     }
     print("{texts.len()} files, {size} bytes, {tokens} tokens, {nodes} items");
     print("lex {best_lex / 1000} us, lex and parse {best_both / 1000} us, format {best_format / 1000} us ({out} bytes out)");
+    print("declare {best_declare / 1000} us ({programs.len()} programs, {lines} errors and lines)");
 }

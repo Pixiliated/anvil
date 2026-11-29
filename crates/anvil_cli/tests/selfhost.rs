@@ -1304,6 +1304,257 @@ fn the_checks_before_types_written_in_anvil_say_what_the_compiler_does() {
     compare(&few, &interpreted, &format!("{driver} interpreted"));
 }
 
+/// Whether a file declares what the declarations layer leaves to the next: generic items or
+/// interfaces.
+fn beyond_declarations(file: &File) -> bool {
+    file.items.iter().any(|i| match i {
+        Item::Interface(_) => true,
+        Item::Struct(s) => !s.type_params.is_empty(),
+        Item::Enum(e) => !e.type_params.is_empty(),
+        Item::Fn(f) => !f.type_params.is_empty(),
+        _ => false,
+    })
+}
+
+/// What the compiler says of the declarations of the program rooted at `shown`, as
+/// declaredump.anv prints its own: the errors that stop reading it; or that a file declares what
+/// the next layer checks; or the errors of its declarations as `anvil check` writes them, each
+/// fix's edits, and what each module declares, in the order they are checked.
+fn declare_dump(shown: &str, text: &str) -> String {
+    let r = root();
+    let src = SourceFile::new(shown, text);
+    let load = |name: &str| std::fs::read_to_string(r.join(name)).map_err(|e| read_why(&e));
+    let order = match anvil_front::read_program(&src, &load) {
+        (_, Ok(order)) => order,
+        (sources, Err(diags)) => return anvil_ops::errors_text(&sources, &diags),
+    };
+    let (sources, declared) = anvil_front::declare_program(&src, &load);
+    for s in &sources {
+        let file = anvil_front::parse(s).expect("a file that was read parses");
+        if beyond_declarations(&file) {
+            return format!("beyond this layer: {} declares generics or interfaces\n", s.name);
+        }
+    }
+    let d = declared.expect("a program that was read is declared");
+    let mut out = anvil_ops::errors_text(&sources, &d.diags);
+    for (i, e) in d.diags.iter().enumerate() {
+        for f in &e.fixes {
+            for x in &f.edits {
+                writeln!(out, "fix {i} {} {} {} {}", e.code, x.span.start, x.span.end, escaped(&x.text)).unwrap();
+            }
+        }
+    }
+    for ((file, name), lines) in order.iter().zip(&d.modules) {
+        writeln!(out, "module {file} as `{name}`").unwrap();
+        for l in lines {
+            writeln!(out, "  {}", escaped(l)).unwrap();
+        }
+    }
+    out
+}
+
+/// Whole declarations for the generated programs: units and aliases, structs, enums, tuples,
+/// maps, functions and methods of every signature, constants of every operator, an extern.
+const DECL_WHOLE: &[&str] = &[
+    "pub unit m;\n",
+    "unit s;\n",
+    "pub unit kg;\n",
+    "pub unit N = kg*m/s^2;\n",
+    "unit hz = 1/s;\n",
+    "pub struct Point {\n    x: f64[m],\n    y: f64[m],\n}\n",
+    "struct Hidden {\n    n: i64,\n}\n",
+    "pub enum Shape {\n    Circle(r: f64[m]),\n    Box(p: Point, q: Point),\n    Empty,\n}\n",
+    "pub struct Pair {\n    both: (i64, str),\n    named: Map[(str, i64), [Point]],\n}\n",
+    "pub fn area(s: Shape) -> f64[m^2] {}\n",
+    "fn Point.norm(self) -> f64[m] {}\n",
+    "pub fn Shape.grow(self, by: f64) -> Shape {}\n",
+    "pub fn run(f: fn(i64) -> bool uses io, g: fn() -> fn(i64)) -> Option[Result[i64, FileError]] uses io, fs noalloc {}\n",
+    "pub const LIMIT: i64 = ((10 * 4) - (7 % 3)) << 2;\n",
+    "const HALF: f64 = 1.0 / 2.0;\n",
+    "pub const SPEED: f64[m/s] = 3.0[m] / 1.5[s];\n",
+    "pub const NAME: str = \"ab\" + \"c\\n\";\n",
+    "const ON: bool = (LIMIT > 3 && !false) || NAME < \"x\";\n",
+    "pub const NEG: i64 = -LIMIT + ~0;\n",
+    "extern fn atan2(y: f64, x: f64) -> f64 noalloc;\n",
+    "fn keyed(m: Map[bytes, Map[i64, str]], t: (i64, (str, bytes))) -> [[f64[hz]]] {}\n",
+    "allow mutants \"kept\"\npub const KEPT: i64 = 1;\n",
+    "pub fn Point.x2(self) -> f64[m] {}\n",
+    "const SHIFTED: i64 = (LIMIT >> 1) & (LIMIT | 6);\n",
+    "const WIDE: f64[kg*m] = 2.0[kg] * 3.0[m] - 1.0[m*kg];\n",
+];
+
+/// Declarations with errors: types holding themselves, built-in names, private types shown, unknown
+/// types, units and effects, aliases of themselves, constants of every way to fail, allows, methods
+/// of no type of the module, keys that cannot key a map, names declared twice.
+const DECL_BROKEN: &[&str] = &[
+    "struct Loop {\n    next: Loop,\n    other: (i64, Loop),\n}\n",
+    "enum Chain {\n    More(next: Option[Chain]),\n    End,\n}\n",
+    "struct Map {\n    a: i64,\n}\n",
+    "fn print(x: i64) {}\n",
+    "pub fn leak(h: Hidden) -> [Hidden] {}\n",
+    "fn wrong(a: Strng, b: Option[i64, i64], c: Map[f64, i64], d: i64[m], e: Pointt, f: Map[i64]) {}\n",
+    "fn effects() uses io, io, net, alloc, fss {}\n",
+    "unit loopy = loopy*m;\n",
+    "unit bad = meter/s;\n",
+    "const C1: i64 = C2 + 1;\nconst C2: i64 = C1;\n",
+    "const F1: i64 = 1.5;\nconst F2: f64[m] = 2;\nconst F3: f64[m] = 2.0;\nconst F4: f64 = LIMIT;\n",
+    "const O1: i64 = 9223372036854775807 + 1;\nconst O2: i64 = 1 / 0;\nconst O3: i64 = 1 << 64;\nconst O4: i64 = -(-9223372036854775807 - 1);\n",
+    "const M1: str = \"a\" - \"b\";\nconst M2: [i64] = 1;\nconst M3: i64 = len(1);\nconst M4: bool = !5;\nconst M5: f64 = 1.0[m] + 1.0[s];\n",
+    "allow mutants \"\u{3000} \"\nconst A1: i64 = 1;\n",
+    "allow mutants \"  \"\nconst A2: i64 = 2;\n",
+    "allow mutants \"x\"\nallow mutants \"y\"\nconst A3: i64 = 3;\n",
+    "allow mutants \"x\"\nallow mutants \"\"\nallow mutants \"z\"\npub const A4: i64 = 4;\n",
+    "fn Shape.Circle(self) {}\n",
+    "fn i64.twice(self) -> i64 {}\n",
+    "fn Nowhere.x(self) {}\n",
+    "const area: i64 = 1;\n",
+    "fn big(m: Map[(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64), i64], n: Map[(i64, f64), i64], o: Map[(i64, (str, bool)), i64]) {}\n",
+    "fn selfish(x: Self, y: FileError) -> fn(Strng) {}\n",
+    "pub enum Shape {\n    Circle(r: f64, r: f64),\n    Circle,\n}\n",
+    "pub fn Point.norm(self) -> f64[m] {}\n",
+    "fn Point.x(self) {}\n",
+    "pub const CYCLE: i64 = CYCLE;\n",
+    "const Z: f64 = 1.0 / 0.0 * 0.0;\nconst ZZ: bool = Z == Z;\n",
+    "pub fn hidden_pair() -> (Hidden, i64) {}\n",
+    "pub fn opt_leak() -> Option[Hidden] {}\n",
+    "pub fn map_leak(m: Map[i64, Hidden], k: fn(Hidden)) {}\n",
+    "extern fn Point.outside(self);\n",
+    "struct Twice {\n    a: i64,\n    a: str,\n}\n",
+    "pub struct Point {\n    z: i64,\n}\n",
+    "unit u;\nconst U1: f64[u] = 2.5;\nconst U2: f64[u] = 1.0[u*u];\n",
+    "struct Secret {\n    n: i64,\n}\npub fn show(s: Secret) -> Option[[Secret]] {}\npub struct Open {\n    s: Map[str, Secret],\n}\n",
+    "fn arguments(a: Result[i64], b: str[m]) {}\n",
+    "allow mutants \"a\"\nallow mutants \"b\"\nallow mutants \"c\"\nconst A5: i64 = 5;\n",
+    "unit q;\nunit r;\nconst M6: f64[q] = 1.0[q] + 1.0[r];\n",
+];
+
+/// The names the generated programs import, declared or not, pub or not, and near misses (by a
+/// letter, by two swapped, by a long tail, and a method's name, which is not imported).
+const DECL_IMPORTS: &[&str] = &[
+    "Point",
+    "Shape",
+    "area",
+    "LIMIT",
+    "m",
+    "kg",
+    "N",
+    "Hidden",
+    "HALF",
+    "s",
+    "Pointt",
+    "nothing",
+    "run",
+    "Pair",
+    "NAME",
+    "CYCLE",
+    "aera",
+    "Shapeless",
+    "nrom",
+    "grwo",
+    "x3",
+];
+
+/// Generated programs of three files (`main.anv` importing `a` and `lib.c`, `a` importing `lib.c`),
+/// each a run of whole and broken declarations, importing names the others may declare.
+fn decl_programs(work: &Path, count: usize) -> Vec<PathBuf> {
+    let mut x: u64 = 71;
+    let mut next = |n: usize| {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 33) as usize % n.max(1)
+    };
+    let mut roots = Vec::new();
+    for k in 0..count {
+        let dir = work.join(format!("d{k:04}"));
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        for (file, targets) in [("main.anv", &["a", "lib.c"][..]), ("a.anv", &["lib.c"][..]), ("lib/c.anv", &[][..])] {
+            let mut text = String::new();
+            if !targets.is_empty() {
+                for _ in 0..next(3) {
+                    let module = if next(20) == 0 { "nope" } else { targets[next(targets.len())] };
+                    let names: Vec<&str> = (0..1 + next(3)).map(|_| DECL_IMPORTS[next(DECL_IMPORTS.len())]).collect();
+                    text.push_str(&format!("import {module}.{{{}}};\n", names.join(", ")));
+                }
+            }
+            for _ in 0..next(9) {
+                let piece = if next(3) == 0 {
+                    DECL_BROKEN[next(DECL_BROKEN.len())]
+                } else {
+                    DECL_WHOLE[next(DECL_WHOLE.len())]
+                };
+                text.push_str(piece);
+            }
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        roots.push(dir.join("main.anv"));
+    }
+    roots
+}
+
+#[test]
+fn the_declarations_written_in_anvil_say_what_the_compiler_does() {
+    let r = root();
+    let mut files = Vec::new();
+    for dir in ["examples", "tests", "bench", "crates/anvil_front/std", "selfhost"] {
+        programs(&r.join(dir), &mut files);
+    }
+    files.sort();
+    let repo = files.len();
+    let work = std::env::temp_dir().join(format!("anvil-selfhost-declare-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    files.extend(decl_programs(&work, 600));
+    let mut expected = Vec::new();
+    for p in &files {
+        let text = std::fs::read_to_string(p).unwrap();
+        let shown = p.strip_prefix(&r).unwrap_or(p).to_string_lossy().replace('\\', "/");
+        let want = format!("== {shown}\n{}", declare_dump(&shown, &text));
+        expected.push((shown, text, want));
+    }
+    // Most programs must reach their declarations, and the generated ones every error of them.
+    let declared = |e: &&(String, String, String)| e.2.contains("\nmodule ");
+    let in_repo = expected[..repo].iter().filter(declared).count();
+    let generated = &expected[repo..];
+    let reached = generated.iter().filter(declared).count();
+    assert!(in_repo * 10 > repo * 7, "only {in_repo} of {repo} files of the repository reach their declarations");
+    assert!(reached > 400, "only {reached} of 600 generated programs reach their declarations");
+    let codes = [
+        "E0200", "E0201", "E0300", "E0301", "E0307", "E0308", "E0332", "E0351", "E0408", "E0415", "E0501", "E0502",
+        "E0602", "E0603", "E0607",
+    ];
+    for code in codes {
+        let n = generated.iter().filter(|e| e.2.contains(&format!("error[{code}]"))).count();
+        assert!(n >= 10, "only {n} generated programs have {code}");
+    }
+    let driver = "selfhost/declaredump.anv";
+    let exe = work.join(format!("declaredump{}", std::env::consts::EXE_SUFFIX));
+    let built = Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .args(["build", driver, "-o"])
+        .arg(&exe)
+        .current_dir(&r)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{driver} does not build: {}", String::from_utf8_lossy(&built.stderr));
+    let run_with = |list: &[(String, String, String)], how: &mut Command| -> String {
+        let text: String = list.iter().map(|e| format!("{}\n", e.0)).collect();
+        let list_path = work.join("files.txt");
+        std::fs::write(&list_path, &text).unwrap();
+        let out = how.arg(&list_path).arg("crates/anvil_front/std/").output().unwrap();
+        assert!(out.status.success(), "{driver} failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let native = run_with(&expected, Command::new(&exe).current_dir(&r));
+    let few: Vec<_> = expected
+        .iter()
+        .filter(|e| e.0.starts_with("selfhost/") || e.0.starts_with("tests/errors/E02") || e.0.contains("/d00"))
+        .cloned()
+        .collect();
+    assert!(few.len() > 100);
+    let interpreted =
+        run_with(&few, Command::new(env!("CARGO_BIN_EXE_anvil")).args(["run", driver, "--"]).current_dir(&r));
+    std::fs::remove_dir_all(&work).ok();
+    compare(&expected, &native, &format!("{driver}'s native build"));
+    compare(&few, &interpreted, &format!("{driver} interpreted"));
+}
+
 #[test]
 fn every_selfhost_file_checks_on_its_own() {
     // An imported module's unused imports are reported only when it is checked as the root.

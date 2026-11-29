@@ -428,75 +428,117 @@ pub fn analyze(src: &SourceFile, file: &ast::File) -> Analysis {
     analyze_modules(&[m], &[0], false)
 }
 
+impl<'a> Checker<'a> {
+    fn new(modules: &[Module<'a>], keep_lines: bool) -> Checker<'a> {
+        let mut c = Checker {
+            src: modules[0].src,
+            c_files: Vec::new(),
+            c_index: HashMap::new(),
+            module_c: HashMap::new(),
+            module: 0,
+            exports: vec![None; modules.len()],
+            imported: HashMap::new(),
+            touched: RefCell::new(HashSet::new()),
+            failed_imports: HashSet::new(),
+            struct_owner: Vec::new(),
+            enum_owner: Vec::new(),
+            generics: Vec::new(),
+            generic_fns: HashMap::new(),
+            generic_types: HashMap::new(),
+            instances: HashMap::new(),
+            struct_inst: HashMap::new(),
+            enum_inst: HashMap::new(),
+            builtin_args: HashMap::new(),
+            tuple_args: HashMap::new(),
+            tuples: HashMap::new(),
+            type_params: HashMap::new(),
+            param_constraints: HashMap::new(),
+            abstract_body: false,
+            pending: Vec::new(),
+            quiet: 0,
+            quiet_errors: Vec::new(),
+            depth: 0,
+            depth_reported: false,
+            inst_level: 0,
+            scopes: vec![None; modules.len()],
+            module_names: modules.iter().map(|m| m.name.clone()).collect(),
+            diags: Vec::new(),
+            facts: Facts::default(),
+            type_spans: HashMap::new(),
+            field_spans: HashMap::new(),
+            variant_spans: HashMap::new(),
+            variant_field_spans: HashMap::new(),
+            unit_spans: HashMap::new(),
+            units: HashMap::new(),
+            consts: HashMap::new(),
+            used_consts: HashSet::new(),
+            keep_lines,
+            lines: Vec::new(),
+            line_ids: HashMap::new(),
+            structs: Vec::new(),
+            struct_index: HashMap::new(),
+            enums: Vec::new(),
+            enum_index: HashMap::new(),
+            builtin_enums: HashMap::new(),
+            file_error: 0,
+            lifted: Vec::new(),
+            branches: Vec::new(),
+            branch_ids: HashMap::new(),
+            interfaces: Vec::new(),
+            interface_index: HashMap::new(),
+            methods: HashMap::new(),
+            sigs: Vec::new(),
+            func_index: HashMap::new(),
+        };
+        let variants = FILE_ERRORS.iter().map(|v| VariantDef { name: v.to_string(), fields: Vec::new() }).collect();
+        c.file_error = match c.builtin_enum("FileError".into(), "FileError".into(), variants, Vec::new()) {
+            Ty::Enum(id) => id,
+            _ => unreachable!(),
+        };
+        c
+    }
+}
+
+/// A module's items by kind, as `declare_module` sorted them, for the rest of its checking.
+struct Decls<'a> {
+    import_decls: Vec<&'a ast::ImportDecl>,
+    unit_decls: Vec<&'a ast::UnitDecl>,
+    const_decls: Vec<&'a ast::ConstDecl>,
+    fn_decls: Vec<&'a ast::FnDecl>,
+    test_decls: Vec<&'a ast::TestDecl>,
+    own_generics: Vec<usize>,
+    sig_base: usize,
+}
+
+/// A program's declarations, checked as `analyze_modules` checks them up to the bodies of its
+/// functions: the errors found by then, sorted as checking sorts them, and what each module
+/// declares (see `declared_lines`), in the order the modules are checked.
+pub struct Declarations {
+    pub diags: Vec<Diagnostic>,
+    pub modules: Vec<Vec<String>>,
+}
+
+/// Checks the declarations of a program's modules in `order`, as `analyze_modules` does before it
+/// checks any body. What selfhost/declare.anv is compared with.
+pub fn declare_modules(modules: &[Module<'_>], order: &[usize]) -> Declarations {
+    let mut c = Checker::new(modules, false);
+    let mut tables = Vec::new();
+    for &m in order {
+        c.begin_module(m, modules[m].src);
+        let d = c.declare_module(&modules[m]);
+        tables.push(c.declared_lines(&d));
+        c.exports[m] = Some(c.own_exports(modules[m].file));
+        c.scopes[m] = Some(c.save_scope());
+    }
+    c.diags.sort_by_key(|d| (d.file, d.span.start, d.code));
+    Declarations { diags: c.diags, modules: tables }
+}
+
 /// Checks the modules of a program in `order` (each after the modules it imports, the root
 /// last) and joins them into one program; diagnostics carry the index of their module's file.
 pub fn analyze_modules<'a>(modules: &[Module<'a>], order: &[usize], keep_lines: bool) -> Analysis {
     let srcs: Vec<&'a SourceFile> = modules.iter().map(|m| m.src).collect();
-    let mut c = Checker {
-        src: modules[0].src,
-        c_files: Vec::new(),
-        c_index: HashMap::new(),
-        module_c: HashMap::new(),
-        module: 0,
-        exports: vec![None; modules.len()],
-        imported: HashMap::new(),
-        touched: RefCell::new(HashSet::new()),
-        failed_imports: HashSet::new(),
-        struct_owner: Vec::new(),
-        enum_owner: Vec::new(),
-        generics: Vec::new(),
-        generic_fns: HashMap::new(),
-        generic_types: HashMap::new(),
-        instances: HashMap::new(),
-        struct_inst: HashMap::new(),
-        enum_inst: HashMap::new(),
-        builtin_args: HashMap::new(),
-        tuple_args: HashMap::new(),
-        tuples: HashMap::new(),
-        type_params: HashMap::new(),
-        param_constraints: HashMap::new(),
-        abstract_body: false,
-        pending: Vec::new(),
-        quiet: 0,
-        quiet_errors: Vec::new(),
-        depth: 0,
-        depth_reported: false,
-        inst_level: 0,
-        scopes: vec![None; modules.len()],
-        module_names: modules.iter().map(|m| m.name.clone()).collect(),
-        diags: Vec::new(),
-        facts: Facts::default(),
-        type_spans: HashMap::new(),
-        field_spans: HashMap::new(),
-        variant_spans: HashMap::new(),
-        variant_field_spans: HashMap::new(),
-        unit_spans: HashMap::new(),
-        units: HashMap::new(),
-        consts: HashMap::new(),
-        used_consts: HashSet::new(),
-        keep_lines,
-        lines: Vec::new(),
-        line_ids: HashMap::new(),
-        structs: Vec::new(),
-        struct_index: HashMap::new(),
-        enums: Vec::new(),
-        enum_index: HashMap::new(),
-        builtin_enums: HashMap::new(),
-        file_error: 0,
-        lifted: Vec::new(),
-        branches: Vec::new(),
-        branch_ids: HashMap::new(),
-        interfaces: Vec::new(),
-        interface_index: HashMap::new(),
-        methods: HashMap::new(),
-        sigs: Vec::new(),
-        func_index: HashMap::new(),
-    };
-    let variants = FILE_ERRORS.iter().map(|v| VariantDef { name: v.to_string(), fields: Vec::new() }).collect();
-    c.file_error = match c.builtin_enum("FileError".into(), "FileError".into(), variants, Vec::new()) {
-        Ty::Enum(id) => id,
-        _ => unreachable!(),
-    };
+    let mut c = Checker::new(modules, keep_lines);
     let mut funcs = Vec::new();
     let mut tests = Vec::new();
     let mut main = None;
@@ -705,6 +747,74 @@ impl<'a> Checker<'a> {
     /// Checks one module: its imports, declarations and function bodies (and, for the root,
     /// its tests and main). Returns its functions in FuncId order.
     fn module(&mut self, me: &Module<'a>, srcs: &[&'a SourceFile]) -> (Vec<(FuncId, Func)>, Vec<Test>, Option<FuncId>) {
+        let decls = self.declare_module(me);
+        for &g in &decls.own_generics {
+            self.check_generic_body(g);
+        }
+
+        let mut funcs = Vec::new();
+        for f in &decls.fn_decls {
+            let (id, mut func) = self.func(f);
+            if let Some(r) = &f.receiver {
+                func.name = format!("{}.{}", r.ty.name, func.name);
+            }
+            if !me.name.is_empty() {
+                func.name = format!("{}.{}", me.name, func.name);
+            }
+            funcs.push((id, func));
+        }
+        let mut tests = Vec::new();
+        let mut main = None;
+        if self.module == 0 {
+            let mut seen_tests: HashMap<String, Span> = HashMap::new();
+            for t in &decls.test_decls {
+                if let Some(prev) = seen_tests.insert(t.name.clone(), t.name_span) {
+                    self.err(
+                        Diagnostic::new("E0201", t.name_span, format!("test \"{}\" is declared twice", t.name))
+                            .note("first declared here", Some(prev)),
+                    );
+                }
+                tests.push(self.test(t));
+            }
+            main = self.func_index.get("main").copied().filter(|id| self.sigs[*id].module == 0);
+            if let Some(id) = main {
+                let sig = &self.sigs[id];
+                let ok = sig.params.is_empty() && matches!(sig.ret, Ty::Void | Ty::I64 | Ty::Error);
+                if !ok {
+                    let span = sig.span;
+                    self.err(Diagnostic::new("E0350", span, "main takes no parameters and returns nothing or i64"));
+                }
+            }
+        } else if let Some(f) = decls.fn_decls.iter().find(|f| f.name.name == "main") {
+            self.err(
+                Diagnostic::new("E0606", f.name.span, format!("module `{}` defines main", me.name))
+                    .note("only the program's root file defines main; this file is imported", None),
+            );
+        }
+        self.unused_imports(&decls.import_decls);
+        // Instances asked for by this module's bodies, checked where their generics live.
+        self.scopes[self.module] = Some(self.save_scope());
+        funcs.extend(self.run_pending(srcs));
+        if self.module == 0 {
+            for d in &decls.const_decls {
+                let name = &d.name.name;
+                if !d.public
+                    && !name.starts_with('_')
+                    && !self.used_consts.contains(name)
+                    && self.consts.contains_key(name)
+                {
+                    self.err(Diagnostic::new("E0340", d.name.span, format!("`{name}` is never used")));
+                }
+            }
+        }
+        self.exports[self.module] = Some(self.own_exports(me.file));
+        (funcs, tests, main)
+    }
+
+    /// The first half of checking a module: its imports and the declarations of its items, with
+    /// every type they name resolved, up to the bodies of its functions. `declare_modules` stops
+    /// here.
+    fn declare_module(&mut self, me: &Module<'a>) -> Decls<'a> {
         let file: &'a ast::File = me.file;
         let mut import_decls = Vec::new();
         let mut unit_decls = Vec::new();
@@ -779,66 +889,11 @@ impl<'a> Checker<'a> {
             }
         }
         self.check_public(&struct_decls, &enum_decls, &fn_decls, sig_base, &own_generics);
-        for &g in &own_generics {
-            self.check_generic_body(g);
-        }
+        Decls { import_decls, unit_decls, const_decls, fn_decls, test_decls, own_generics, sig_base }
+    }
 
-        let mut funcs = Vec::new();
-        for f in &fn_decls {
-            let (id, mut func) = self.func(f);
-            if let Some(r) = &f.receiver {
-                func.name = format!("{}.{}", r.ty.name, func.name);
-            }
-            if !me.name.is_empty() {
-                func.name = format!("{}.{}", me.name, func.name);
-            }
-            funcs.push((id, func));
-        }
-        let mut tests = Vec::new();
-        let mut main = None;
-        if self.module == 0 {
-            let mut seen_tests: HashMap<String, Span> = HashMap::new();
-            for t in &test_decls {
-                if let Some(prev) = seen_tests.insert(t.name.clone(), t.name_span) {
-                    self.err(
-                        Diagnostic::new("E0201", t.name_span, format!("test \"{}\" is declared twice", t.name))
-                            .note("first declared here", Some(prev)),
-                    );
-                }
-                tests.push(self.test(t));
-            }
-            main = self.func_index.get("main").copied().filter(|id| self.sigs[*id].module == 0);
-            if let Some(id) = main {
-                let sig = &self.sigs[id];
-                let ok = sig.params.is_empty() && matches!(sig.ret, Ty::Void | Ty::I64 | Ty::Error);
-                if !ok {
-                    let span = sig.span;
-                    self.err(Diagnostic::new("E0350", span, "main takes no parameters and returns nothing or i64"));
-                }
-            }
-        } else if let Some(f) = fn_decls.iter().find(|f| f.name.name == "main") {
-            self.err(
-                Diagnostic::new("E0606", f.name.span, format!("module `{}` defines main", me.name))
-                    .note("only the program's root file defines main; this file is imported", None),
-            );
-        }
-        self.unused_imports(&import_decls);
-        // Instances asked for by this module's bodies, checked where their generics live.
-        self.scopes[self.module] = Some(self.save_scope());
-        funcs.extend(self.run_pending(srcs));
-        if self.module == 0 {
-            for d in &const_decls {
-                let name = &d.name.name;
-                if !d.public
-                    && !name.starts_with('_')
-                    && !self.used_consts.contains(name)
-                    && self.consts.contains_key(name)
-                {
-                    self.err(Diagnostic::new("E0340", d.name.span, format!("`{name}` is never used")));
-                }
-            }
-        }
-
+    /// What the module being checked declares itself (never what it imports), and which of it is pub.
+    fn own_exports(&self, file: &ast::File) -> Exports {
         let mut ex = Exports::default();
         let own = |name: &String| !self.imported.contains_key(name);
         ex.consts = self.consts.iter().filter(|(n, _)| own(n)).map(|(n, v)| (n.clone(), v.clone())).collect();
@@ -861,8 +916,80 @@ impl<'a> Checker<'a> {
             };
             ex.public.insert(name.clone());
         }
-        self.exports[self.module] = Some(ex);
-        (funcs, tests, main)
+        ex
+    }
+
+    /// What the module being checked declares, one line per item, as its declarations resolved
+    /// it: its units, structs, enums, functions and constants.
+    fn declared_lines(&self, d: &Decls<'a>) -> Vec<String> {
+        let mut out = Vec::new();
+        let public = |p: bool| if p { "pub " } else { "" };
+        for u in &d.unit_decls {
+            let n = &u.name.name;
+            if let (Some(unit), true) = (self.units.get(n), self.unit_spans.get(n) == Some(&self.here(u.name.span))) {
+                out.push(format!("{}unit {n} = {unit}", public(u.public)));
+            }
+        }
+        for (id, s) in self.structs.iter().enumerate() {
+            let (m, p) = self.struct_owner[id];
+            if m == self.module {
+                let fields: Vec<String> = s.fields.iter().map(|(f, t)| format!("{f}: {}", self.show(t))).collect();
+                out.push(format!("{}struct {} {{ {} }}", public(p), s.name, fields.join(", ")));
+            }
+        }
+        for (id, e) in self.enums.iter().enumerate() {
+            if let Some((m, p)) = self.enum_owner[id] {
+                if m == self.module {
+                    let variants: Vec<String> = e
+                        .variants
+                        .iter()
+                        .map(|v| {
+                            let fields: Vec<String> =
+                                v.fields.iter().map(|(f, t)| format!("{f}: {}", self.show(t))).collect();
+                            if fields.is_empty() {
+                                v.name.clone()
+                            } else {
+                                format!("{}({})", v.name, fields.join(", "))
+                            }
+                        })
+                        .collect();
+                    out.push(format!("{}enum {} {{ {} }}", public(p), e.name, variants.join(", ")));
+                }
+            }
+        }
+        for (i, f) in d.fn_decls.iter().enumerate() {
+            let sig = &self.sigs[d.sig_base + i];
+            let name = match &f.receiver {
+                Some(r) => format!("{}.{}", r.ty.name, f.name.name),
+                None => f.name.name.clone(),
+            };
+            let params: Vec<String> = sig.params.iter().map(|(p, t)| format!("{p}: {}", self.show(t))).collect();
+            let mut line = format!("{}fn {name}({}) -> {}", public(f.public), params.join(", "), self.show(&sig.ret));
+            let effects: Vec<&str> = sig.effects.iter().map(Effect::name).collect();
+            if !effects.is_empty() {
+                line.push_str(&format!(" uses {}", effects.join(", ")));
+            }
+            if sig.noalloc {
+                line.push_str(" noalloc");
+            }
+            out.push(line);
+        }
+        for c in &d.const_decls {
+            let n = &c.name.name;
+            let Some(k) = self.consts.get(n) else { continue };
+            if k.loc != self.here(c.name.span) {
+                continue;
+            }
+            let value = match &k.value.kind {
+                ExprKind::Int(v) => v.to_string(),
+                ExprKind::Float(v) => format_f64(*v),
+                ExprKind::Bool(v) => v.to_string(),
+                ExprKind::Str(v) => format!("\"{v}\""),
+                other => unreachable!("a constant of {other:?}"),
+            };
+            out.push(format!("{}const {n}: {} = {value}", public(c.public), self.show(&k.value.ty)));
+        }
+        out
     }
 
     /// Brings the names of one import into the current module.

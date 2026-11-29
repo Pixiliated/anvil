@@ -3,6 +3,28 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.103.0
+- What `anvil check` does with a program's declarations, written in Anvil (selfhost/declare.anv):
+  each module, in the order it is checked, brings in the names it imports (twice, missing with the
+  nearest name, private) and declares its units and aliases, structs, enums, functions, methods
+  and constants, with every type they name resolved (unknown types and units, wrong type
+  arguments, keys that cannot key a map, effects), types that hold themselves, built-in names and
+  names declared twice, methods of no type of the module, constants worked out from literals,
+  other constants and operators (overflow, mixed units, the wrong type with its fix, an allow
+  without a reason), and what pub items show. Compared with the compiler byte for byte, each
+  error with its notes and every fix's edits and each item as its declaration resolved it, on the
+  358 programs of the repository that reach their declarations and 600 generated programs of three
+  files. Generic items and interfaces are the next layer.
+- Release builds: a local is set to null with the same zero everywhere, a block after `return`,
+  `break` or `continue` holds every local as that zero, and the end of a function reads only the
+  words of a local that hold references. In a function of many struct locals and early returns,
+  a join no longer passes every local along: the declarations in Anvil run 2.3x as fast (the
+  checker's `resolve` from 66,864 lines of C to 33,142), and the benchmarks and the selfhost lexer,
+  parser and formatter are unchanged.
+- `anvil_front::declare_program` checks a program's declarations and stops where checking bodies
+  starts, giving what each module declares; the checker's pass over a module is split there.
+- selfhost/timing.anv times the declarations too.
+
 ## 0.102.0
 - What `anvil check` does before it checks types, written in Anvil (selfhost/check.anv): reading
   the program's files and every module they import, depth first, with missing modules (E0601),
