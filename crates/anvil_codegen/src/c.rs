@@ -55,6 +55,10 @@ pub(crate) struct CProgram {
     /// which only the rare call needs), by module id.
     pub inline: BTreeSet<u32>,
     pub never_inline: BTreeSet<u32>,
+    /// Results that handed back a parameter as it came, and parameters no longer read then, taken
+    /// out of the functions' calls (see passthrough.rs).
+    pub passed_through: usize,
+    pub unread_params: usize,
 }
 
 impl CProgram {
@@ -243,6 +247,12 @@ pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<Str
     for name in &program.summed {
         writeln!(out, "/*   `{name}` */").unwrap();
     }
+    writeln!(
+        out,
+        "/* results handed back as they came, and parameters then unread, taken out of calls: {}, {} */",
+        program.passed_through, program.unread_params
+    )
+    .unwrap();
     let mut kept: Vec<&(String, String)> =
         program.checked_in_loops.iter().filter(|k| !program.unchecked.contains(*k)).collect();
     // In source order: by file, then line and column as numbers.
@@ -269,6 +279,7 @@ pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<Str
         note(&d.signature);
     }
     for (_, f) in &program.functions {
+        note(&f.signature);
         for (_, sig) in f.dfg.signatures.iter() {
             note(sig);
         }
@@ -280,7 +291,9 @@ pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<Str
     }
     // Every function: imports as the C they are, the program's own as static, the entry renamed so
     // a wrapper can first finish the data.
-    let defined: BTreeSet<u32> = program.functions.iter().map(|(id, _)| id.as_u32()).collect();
+    // A defined function's own signature, which may have fewer words than it was declared with.
+    let defined: BTreeMap<u32, &Signature> =
+        program.functions.iter().map(|(id, f)| (id.as_u32(), &f.signature)).collect();
     let mut entry = None;
     for (id, d) in decls.get_functions() {
         let name = names.func(id);
@@ -293,8 +306,9 @@ pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<Str
                 entry = Some(name.clone());
                 writeln!(out, "{};", prototype(&format!("{name}_body"), &d.signature, "static ")?).unwrap();
             }
-            _ if defined.contains(&id.as_u32()) => {
-                writeln!(out, "{};", prototype(&name, &d.signature, program.storage(id.as_u32()))?).unwrap()
+            _ if defined.contains_key(&id.as_u32()) => {
+                let sig = defined[&id.as_u32()];
+                writeln!(out, "{};", prototype(&name, sig, program.storage(id.as_u32()))?).unwrap()
             }
             _ => {}
         }

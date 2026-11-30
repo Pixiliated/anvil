@@ -1304,22 +1304,11 @@ fn the_checks_before_types_written_in_anvil_say_what_the_compiler_does() {
     compare(&few, &interpreted, &format!("{driver} interpreted"));
 }
 
-/// Whether a file declares what the declarations layer leaves to the next: generic items or
-/// interfaces.
-fn beyond_declarations(file: &File) -> bool {
-    file.items.iter().any(|i| match i {
-        Item::Interface(_) => true,
-        Item::Struct(s) => !s.type_params.is_empty(),
-        Item::Enum(e) => !e.type_params.is_empty(),
-        Item::Fn(f) => !f.type_params.is_empty(),
-        _ => false,
-    })
-}
-
 /// What the compiler says of the declarations of the program rooted at `shown`, as
-/// declaredump.anv prints its own: the errors that stop reading it; or that a file declares what
-/// the next layer checks; or the errors of its declarations as `anvil check` writes them, each
-/// fix's edits, and what each module declares, in the order they are checked.
+/// declaredump.anv prints its own: the errors that stop reading it; or the errors of its
+/// declarations as `anvil check` writes them, each fix's edits, and what each module declares
+/// (generic items and interfaces too, and the instances of generic types made), in the order the
+/// modules are checked.
 fn declare_dump(shown: &str, text: &str) -> String {
     let r = root();
     let src = SourceFile::new(shown, text);
@@ -1329,12 +1318,6 @@ fn declare_dump(shown: &str, text: &str) -> String {
         (sources, Err(diags)) => return anvil_ops::errors_text(&sources, &diags),
     };
     let (sources, declared) = anvil_front::declare_program(&src, &load);
-    for s in &sources {
-        let file = anvil_front::parse(s).expect("a file that was read parses");
-        if beyond_declarations(&file) {
-            return format!("beyond this layer: {} declares generics or interfaces\n", s.name);
-        }
-    }
     let d = declared.expect("a program that was read is declared");
     let mut out = anvil_ops::errors_text(&sources, &d.diags);
     for (i, e) in d.diags.iter().enumerate() {
@@ -1354,7 +1337,8 @@ fn declare_dump(shown: &str, text: &str) -> String {
 }
 
 /// Whole declarations for the generated programs: units and aliases, structs, enums, tuples,
-/// maps, functions and methods of every signature, constants of every operator, an extern.
+/// maps, functions and methods of every signature, constants of every operator, an extern;
+/// interfaces, generic structs, enums, functions and methods, and types that meet interfaces.
 const DECL_WHOLE: &[&str] = &[
     "pub unit m;\n",
     "unit s;\n",
@@ -1381,11 +1365,39 @@ const DECL_WHOLE: &[&str] = &[
     "pub fn Point.x2(self) -> f64[m] {}\n",
     "const SHIFTED: i64 = (LIMIT >> 1) & (LIMIT | 6);\n",
     "const WIDE: f64[kg*m] = 2.0[kg] * 3.0[m] - 1.0[m*kg];\n",
+    "pub interface Area {\n    fn area(self) -> f64[m^2];\n    fn named(self, prefix: str) -> str uses io;\n}\n",
+    "interface Sized {\n    fn size(self) -> i64 noalloc;\n}\n",
+    "pub interface Scales {\n    fn scale(self, by: f64) -> Self;\n}\n",
+    "pub struct Stack[T] {\n    items: [T],\n}\n",
+    "pub fn Stack[T].push(self, x: T) -> Stack[T] {}\n",
+    "pub fn Stack[T].top(self) -> Option[T] {}\n",
+    "pub enum Tree[K: ordered, V] {\n    Leaf,\n    Node(key: K, value: V, kids: [Tree[K, V]]),\n}\n",
+    "pub fn largest[T: ordered](xs: [T]) -> Option[T] {}\n",
+    "fn keyed_by[K: key, V: text](m: Map[K, V], show: fn(V) -> str) -> [(K, V)] {}\n",
+    "pub fn total[T: Area](xs: [T]) -> f64[m^2] {}\n",
+    "pub struct Circle {\n    r: f64[m],\n}\npub fn Circle.area(self) -> f64[m^2] {}\npub fn Circle.named(self, prefix: str) -> str uses io {}\n",
+    "pub struct Sorted[T: Area] {\n    items: [T],\n}\n",
+    "pub struct Shapes {\n    stacked: Stack[(i64, str)],\n    tree: Tree[str, Point],\n    areas: Sorted[Circle],\n}\n",
+    "pub fn Point.size(self) -> i64 noalloc {}\n",
+    "pub fn count_all[T: Sized + text](xs: [T]) -> i64 {}\n",
+    "struct Cell[T] {\n    value: Option[T],\n    pair: (T, i64),\n    by: Map[str, Result[T, FileError]],\n}\nstruct Cells {\n    a: Cell[str],\n    b: Cell[(i64, bool)],\n}\n",
+    "pub fn Circle.scale(self, by: f64) -> Circle {}\n",
+    "pub struct Scaled[T: Scales] {\n    t: T,\n}\npub fn rescale(s: Scaled[Circle]) -> Scaled[Circle] {}\n",
+    "pub fn swap[A, B](p: (A, B), f: fn(A) -> B uses io) -> (B, A) uses io noalloc {}\n",
+    "pub fn trees[K: ordered + key, V](t: Tree[K, V], m: Map[K, Tree[K, [V]]]) -> Stack[Tree[K, V]] {}\n",
+    "pub fn Tree[K: ordered, V].depth(self) -> i64 {}\n",
+    "pub fn stack_areas(s: Sorted[Circle], t: Stack[Sorted[Circle]]) -> f64[m^2] {}\n",
+    "struct Keyed[K: key] {\n    k: K,\n}\nstruct KeyedUse {\n    a: Keyed[(i64, str)],\n    b: Keyed[(i64, (str, bytes))],\n}\n",
+    "interface Lengthy {\n    fn length(self) -> i64;\n}\nstruct Bag[T] {\n    items: [T],\n}\nfn Bag[T].length(self) -> i64 {}\nstruct NeedsLength[L: Lengthy] {\n    l: L,\n}\nstruct Bags {\n    b: NeedsLength[Bag[str]],\n}\n",
+    "interface Merges {\n    fn merge(self, other: Self) -> Self;\n}\nstruct Blend {\n    n: i64,\n}\nfn Blend.merge(self, other: Blend) -> Blend {}\nstruct NeedsMerge[M: Merges] {\n    m: M,\n}\nfn merges(n: NeedsMerge[Blend]) {}\n",
+    "struct Ranks[T: ordered] {\n    t: T,\n}\nstruct RankUse {\n    a: Ranks[bytes],\n    b: Ranks[[i64]],\n    c: Ranks[(str, [f64])],\n}\n",
 ];
 
 /// Declarations with errors: types holding themselves, built-in names, private types shown, unknown
 /// types, units and effects, aliases of themselves, constants of every way to fail, allows, methods
-/// of no type of the module, keys that cannot key a map, names declared twice.
+/// of no type of the module, keys that cannot key a map, names declared twice; type parameters that
+/// cannot be inferred, constraints unknown or not met, interfaces not met in every way, instances
+/// without end, generic externs, methods with the wrong type parameters.
 const DECL_BROKEN: &[&str] = &[
     "struct Loop {\n    next: Loop,\n    other: (i64, Loop),\n}\n",
     "enum Chain {\n    More(next: Option[Chain]),\n    End,\n}\n",
@@ -1426,6 +1438,42 @@ const DECL_BROKEN: &[&str] = &[
     "fn arguments(a: Result[i64], b: str[m]) {}\n",
     "allow mutants \"a\"\nallow mutants \"b\"\nallow mutants \"c\"\nconst A5: i64 = 5;\n",
     "unit q;\nunit r;\nconst M6: f64[q] = 1.0[q] + 1.0[r];\n",
+    "struct Unused[T, U] {\n    a: T,\n}\n",
+    "fn ghost[T]() -> T {}\n",
+    "enum Maybe[T] {\n    Nothing,\n    Some2(x: i64),\n}\n",
+    "fn bad_constraint[T: orderd, U: Aera, V: nonsense](a: T, b: U, c: V) {}\n",
+    "fn unkeyed[T](m: Map[T, i64]) {}\nfn texty[T: text](m: Map[T, str], n: Map[(T, i64), i64]) {}\n",
+    "struct Wants {\n    a: Stack[i64, str],\n    b: Tree[bool, i64],\n    c: Tree[Map[i64, i64], i64],\n    d: Stack,\n}\n",
+    "struct Grow[T] {\n    next: Option[Grow[[T]]],\n}\n",
+    "struct Holds[T] {\n    inner: Holds[T],\n}\nenum Again[T] {\n    More(x: (T, Again[T])),\n}\n",
+    "extern fn generic_c[T](x: T) -> T;\n",
+    "fn Stack.peek(self) {}\n",
+    "fn Point[T].weird(self, x: T) {}\n",
+    "fn Stack[T].items(self) {}\nfn Stack[T].push(self, x: T) -> Stack[T] {}\n",
+    "fn shadow[T, T, i64, Point](a: T) {}\n",
+    "pub fn leak_generic[T](x: Hidden, y: T) {}\npub struct Exposed[T] {\n    h: [Hidden],\n    t: T,\n}\n",
+    "struct Private[T] {\n    t: T,\n}\npub fn uses_private(p: Private[i64]) -> Option[Private[str]] {}\n",
+    "interface Area {\n    fn area(self) -> f64;\n    fn area(self) -> i64;\n}\n",
+    "interface Point {\n}\ninterface str {\n}\n",
+    "interface Keyed {\n    fn key(self, m: Map[Self, i64]) -> Self;\n    fn odd(self) -> Self[i64];\n}\n",
+    "fn both[T](x: T) {}\nfn both() {}\n",
+    "struct Dup[T] {\n    a: T,\n}\nenum Dup[U] {\n    V(u: U),\n}\nstruct Dup {\n    b: i64,\n}\n",
+    "const largest: i64 = 1;\nconst Stack: i64 = 2;\n",
+    "fn Point.area(self) -> f64 {}\nfn Point.named(self, prefix: str) -> str {}\n",
+    "struct NoArea {\n    s: Sorted[Point],\n    i: Sorted[i64],\n    t: Sorted[(i64, i64)],\n    h: Sorted[Shape],\n}\n",
+    "fn Circle.scale[U](self, by: U) -> Circle {}\nstruct Twisted[T] {\n    s: Scaled[Circle],\n    t: T,\n}\n",
+    "fn Circle.named(self, prefix: str) -> str uses io, fs {}\nfn needs_named(s: Sorted[Circle]) {}\n",
+    "struct Carry[T] {\n    s: Sorted[T],\n    k: Map[T, i64],\n}\n",
+    "fn calls_through[T: text](x: Tree[T, i64]) -> Sorted[T] {}\n",
+    "fn Stack[T: ordered].sorted(self) -> Stack[T] {}\nfn Tree[K, V].bare(self) {}\n",
+    "struct Ranked[T: ordered] {\n    t: T,\n}\nstruct Unranked {\n    a: Ranked[bool],\n    b: Ranked[Map[i64, str]],\n    c: Ranked[[(i64, bool)]],\n}\n",
+    "interface Named {\n    fn name(self) -> str;\n}\nstruct Tag {\n    n: i64,\n}\nfn Tag.name(self) -> i64 {}\nstruct Shown[T: Named] {\n    t: T,\n}\nfn shown(s: Shown[Tag], t: Shown[str]) {}\n",
+    "struct Grow2[T] {\n    next: Option[Grow2[[T]]],\n}\nenum Spread[T] {\n    More(next: [Spread[(T, T)]]),\n    End,\n}\n",
+    "interface Shows {\n    fn shown(self, x: i64) -> i64;\n}\nstruct Two[A, B] {\n    a: A,\n    b: B,\n}\nfn Two[T, T].shown(self, x: T) -> T {}\nstruct NeedsShows[S: Shows] {\n    s: S,\n}\nstruct UsesTwo {\n    n: NeedsShows[Two[i64, str]],\n}\n",
+    "interface Quiet {\n    fn hush(self) -> i64;\n    fn tick(self) noalloc;\n}\nstruct Loud {\n    n: i64,\n}\nfn Loud.hush(self) -> i64 uses io {}\nfn Loud.tick(self) noalloc {}\nstruct Soft {\n    n: i64,\n}\nfn Soft.hush(self) -> i64 {}\nfn Soft.tick(self) {}\nstruct NeedsQuiet[Q: Quiet] {\n    q: Q,\n}\nfn quiet(a: NeedsQuiet[Loud], b: NeedsQuiet[Soft]) {}\n",
+    "interface Grows {\n    fn grow(self, by: f64) -> Self;\n}\nstruct Blob {\n    n: i64,\n}\nfn Blob.grow[U](self, by: U) -> Blob {}\nstruct NeedsGrow[G: Grows] {\n    g: G,\n}\nfn grows(n: NeedsGrow[Blob]) {}\n",
+    "struct Twin {\n    a: i64,\n}\ninterface Twin {\n}\nenum Twin2 {\n    A,\n}\ninterface Twin2 {\n}\nstruct Twin3[T] {\n    t: T,\n}\ninterface Twin3 {\n}\n",
+    "struct Inner {\n    n: i64,\n}\npub struct Outer[T] {\n    i: Inner,\n    t: T,\n}\npub fn outer_of[T](t: T) -> Outer[T] {}\n",
 ];
 
 /// The names the generated programs import, declared or not, pub or not, and near misses (by a
@@ -1452,6 +1500,19 @@ const DECL_IMPORTS: &[&str] = &[
     "nrom",
     "grwo",
     "x3",
+    "Stack",
+    "Tree",
+    "Area",
+    "Sorted",
+    "Circle",
+    "largest",
+    "Sized",
+    "Scales",
+    "Cell",
+    "Stak",
+    "Aera",
+    "push",
+    "keyed_by",
 ];
 
 /// Generated programs of three files (`main.anv` importing `a` and `lib.c`, `a` importing `lib.c`),
@@ -1501,7 +1562,7 @@ fn the_declarations_written_in_anvil_say_what_the_compiler_does() {
     let repo = files.len();
     let work = std::env::temp_dir().join(format!("anvil-selfhost-declare-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
-    files.extend(decl_programs(&work, 600));
+    files.extend(decl_programs(&work, 800));
     let mut expected = Vec::new();
     for p in &files {
         let text = std::fs::read_to_string(p).unwrap();
@@ -1514,11 +1575,11 @@ fn the_declarations_written_in_anvil_say_what_the_compiler_does() {
     let in_repo = expected[..repo].iter().filter(declared).count();
     let generated = &expected[repo..];
     let reached = generated.iter().filter(declared).count();
-    assert!(in_repo * 10 > repo * 7, "only {in_repo} of {repo} files of the repository reach their declarations");
-    assert!(reached > 400, "only {reached} of 600 generated programs reach their declarations");
+    assert!(in_repo * 10 > repo * 9, "only {in_repo} of {repo} files of the repository reach their declarations");
+    assert!(reached > 600, "only {reached} of 800 generated programs reach their declarations");
     let codes = [
         "E0200", "E0201", "E0300", "E0301", "E0307", "E0308", "E0332", "E0351", "E0408", "E0415", "E0501", "E0502",
-        "E0602", "E0603", "E0607",
+        "E0602", "E0603", "E0607", "E0700", "E0701", "E0702", "E0703", "E0704", "E0800",
     ];
     for code in codes {
         let n = generated.iter().filter(|e| e.2.contains(&format!("error[{code}]"))).count();

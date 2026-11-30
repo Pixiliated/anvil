@@ -24,7 +24,9 @@
 mod c;
 pub mod ffi;
 pub mod link;
+mod passthrough;
 mod range;
+mod tidy;
 mod unique;
 
 use anvil_front::ir::*;
@@ -541,6 +543,20 @@ fn compile(
         bodies.insert(id.as_u32(), ctx.func);
     }
     share_names(&mut bodies);
+    if let Some(c) = &mut be.c {
+        // What the C writes for each call: only the words a function reads and changes. Every call
+        // of a function changed here is in `bodies`; these are called from outside them as declared.
+        let mut fixed: HashSet<u32> = be.thunks.keys().map(|f| be.funcs[*f].as_u32()).collect();
+        // A static function object's code is called through the object, as declared.
+        fixed.extend(be.fn_objects.keys().map(|code| code.as_u32()));
+        fixed.extend(program.main.map(|m| be.funcs[m].as_u32()));
+        if let Entry::Tests(tests) = entry {
+            fixed.extend(tests.iter().map(|(_, f)| be.funcs[*f].as_u32()));
+        }
+        let taken = passthrough::take_out(&mut bodies, &fixed);
+        c.passed_through = taken.results;
+        c.unread_params = taken.params;
+    }
     let (mut seen, mut order) = (HashSet::new(), Vec::new());
     for (i, _) in program.funcs.iter().enumerate().filter(|(_, f)| f.external.is_none()) {
         callees_first(be.funcs[i].as_u32(), &bodies, &mut seen, &mut order);
@@ -565,11 +581,13 @@ fn compile(
         let mut ctx = Context::new();
         ctx.set_disasm(asm);
         ctx.func = bodies.remove(&id).unwrap();
-        // The C compiler inlines for itself, and better.
+        // The C compiler inlines for itself, and better; it is given what can run (see tidy.rs).
         if let Some(c) = &mut be.c {
             cranelift_codegen::verify_function(&ctx.func, be.module.isa())
                 .map_err(|e| format!("the IR of `{}` is wrong: {e}", names[&id]))?;
-            c.functions.push((ClFuncId::from_u32(id), ctx.func));
+            let func = tidy::tidy(ctx.func, be.module.isa())
+                .map_err(|e| format!("tidying the IR of `{}` failed: {e}", names[&id]))?;
+            c.functions.push((ClFuncId::from_u32(id), func));
             continue;
         }
         ctx.inline(SmallCallees { bodies: &inlined })
@@ -7195,8 +7213,46 @@ mod tests {
         let jumps: Vec<&str> = body.lines().filter(|l| l.contains("goto b0;")).collect();
         assert!(jumps.len() >= 2, "the returns go to the end:\n{body}");
         for j in jumps {
-            // A Got is four words: Big's three references and the number.
-            assert_eq!(j.matches("uint64_t t").count(), 4, "the end takes more than the result: {j}");
+            // A Got is four words: Big's three references and the number (fewer, as `b` and `c`
+            // come back as they came and leave the result: see passthrough.rs).
+            let words = j.matches("uint64_t t").count();
+            assert!((1..=4).contains(&words), "the end takes more than the result: {j}");
+        }
+    }
+
+    #[test]
+    fn a_call_passes_only_what_it_reads_and_changes() {
+        // `St.bump` changes `n` and hands the rest back as it came, and `St.twice` only calls it:
+        // each takes `n` alone and gives it back. Before, each took the four words of a St and
+        // gave four back.
+        let src = "struct St {\n    a: [i64],\n    b: str,\n    n: i64,\n    m: Map[str, i64],\n}\n\n\
+                   fn St.bump(self) -> St {\n    var s: St = self;\n    s.n = s.n + 1;\n    return s;\n}\n\n\
+                   fn St.twice(self) -> St {\n    return self.bump().bump();\n}\n\n\
+                   fn main() uses io {\n    var s: St = St { a: [], b: \"x\", n: 0, m: [:] };\n    for _ in 0..3 {\n        s = s.twice();\n    }\n    print(\"{s.n} {s.b}\");\n}\n";
+        let p = anvil_front::compile(&SourceFile::new("t.anv", src.to_string())).unwrap_or_else(|d| panic!("{d:?}"));
+        let c = super::c_source(&p).unwrap();
+        let proto = c.lines().find(|l| l.contains("_St_bump(") && l.ends_with(';')).expect("St.bump is declared");
+        assert!(proto.contains("_St_bump(uint64_t a0);"), "St.bump passes more than n: {proto}");
+        assert!(proto.starts_with("static uint64_t ") || proto.starts_with("ANV_INLINE uint64_t "), "{proto}");
+        let twice = c.lines().find(|l| l.contains("_St_twice(") && l.ends_with(';')).expect("St.twice is declared");
+        assert!(twice.contains("_St_twice(uint64_t a0);"), "St.twice passes more than n: {twice}");
+    }
+
+    #[test]
+    fn the_c_releases_nothing_known_to_be_null() {
+        // Locals moved on, and every local on a path after a return, are the zero of their type:
+        // releasing one tests a constant. The C has none of those tests, nor the blocks after a
+        // return, so the C compiler sees a function its own size (see tidy.rs).
+        let src = "struct Big {\n    a: [i64],\n    b: [i64],\n    c: [i64],\n}\n\n\
+                   struct Got {\n    c: Big,\n    n: i64,\n}\n\n\
+                   fn Big.step(self, x: i64) -> Got {\n    if x > 3 {\n        return Got { c: self, n: 1 };\n    }\n    var c: Big = self;\n    c.a.push(x);\n    return Got { c: c, n: 2 };\n}\n\n\
+                   fn main() uses io {\n    var b: Big = Big { a: [], b: [], c: [] };\n    for i in 0..5 {\n        let g: Got = b.step(i);\n        b = g.c;\n    }\n    print(b.a.len());\n}\n";
+        let p = anvil_front::compile(&SourceFile::new("t.anv", src.to_string())).unwrap_or_else(|d| panic!("{d:?}"));
+        let c = super::c_source(&p).unwrap();
+        let zeros: Vec<String> =
+            c.lines().filter_map(|l| l.trim().strip_suffix(" = ((uint64_t)0x0ull);").map(|v| v.to_string())).collect();
+        for z in &zeros {
+            assert!(!c.contains(&format!("if ({z}) ")), "a release tests {z}, which is zero:\n{c}");
         }
     }
 }

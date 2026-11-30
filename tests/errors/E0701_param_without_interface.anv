@@ -1,0 +1,16 @@
+// expect: E0701 E0700
+// A type parameter passed where an interface is needed, without that interface: the compiler
+// panicked here before.
+interface Area {
+    fn area(self) -> f64;
+}
+
+struct Boxed[T: Area] {
+    x: T,
+}
+
+struct Holder[T] {
+    b: Boxed[T],
+}
+
+fn main() {}

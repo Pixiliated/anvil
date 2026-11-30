@@ -1,0 +1,33 @@
+// A type meets an imported interface with a method declared after the struct field and the
+// signature that need it: the compiler once checked the constraint before it had recorded the
+// method, and said `Circle` had none.
+import lib.sorted_area.{Sorted};
+
+// Shapes kept by area.
+struct Shapes {
+    sorted: Sorted[Circle],
+}
+
+// The sum of the areas of what `s` holds.
+fn total(s: Sorted[Circle]) -> f64 {
+    var t: f64 = 0.0;
+    for c in s.items {
+        t = t + c.area();
+    }
+    return t;
+}
+
+// A circle by its radius.
+struct Circle {
+    r: f64,
+}
+
+// Its area, with pi taken as 3.
+fn Circle.area(self) -> f64 {
+    return 3.0 * self.r * self.r;
+}
+
+fn main() uses io {
+    let shapes: Shapes = Shapes { sorted: Sorted { items: [Circle { r: 1.0 }, Circle { r: 2.0 }] } };
+    print("{total(shapes.sorted)}");
+}

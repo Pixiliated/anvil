@@ -1,0 +1,26 @@
+// expect: E0701
+// An interface of this module, not met: the compiler once passed it, as the interface's methods
+// were not known yet when the signature was checked.
+interface Named {
+    fn name(self) -> str;
+}
+
+struct Tag {
+    n: i64,
+}
+
+fn Tag.name(self) -> i64 {
+    return self.n;
+}
+
+struct Shown[T: Named] {
+    t: T,
+}
+
+fn shown(_s: Shown[Tag]) -> str {
+    return "x";
+}
+
+fn main() uses io {
+    print(shown(Shown { t: Tag { n: 1 } }));
+}

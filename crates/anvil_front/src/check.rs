@@ -304,6 +304,11 @@ pub struct Checker<'a> {
     quiet_errors: Vec<Diagnostic>,
     depth: usize,
     depth_reported: bool,
+    /// True while a module's declarations are read, before its methods are recorded and its
+    /// interfaces' methods resolved: whether a type has an interface's methods is not known yet, so
+    /// those checks wait in `deferred` until it is.
+    declaring: bool,
+    deferred: Vec<generic::Deferred>,
     /// The level of the instance whose body is being checked (0 outside instances).
     inst_level: usize,
     /// Each module's name tables once it is checked, and its name.
@@ -459,6 +464,8 @@ impl<'a> Checker<'a> {
             quiet_errors: Vec::new(),
             depth: 0,
             depth_reported: false,
+            declaring: false,
+            deferred: Vec::new(),
             inst_level: 0,
             scopes: vec![None; modules.len()],
             module_names: modules.iter().map(|m| m.name.clone()).collect(),
@@ -506,8 +513,13 @@ struct Decls<'a> {
     const_decls: Vec<&'a ast::ConstDecl>,
     fn_decls: Vec<&'a ast::FnDecl>,
     test_decls: Vec<&'a ast::TestDecl>,
+    interface_decls: Vec<&'a ast::InterfaceDecl>,
     own_generics: Vec<usize>,
     sig_base: usize,
+    /// How many structs and enums there were before the module: those after are its own, or
+    /// instances its declarations asked for.
+    first_struct: usize,
+    first_enum: usize,
 }
 
 /// A program's declarations, checked as `analyze_modules` checks them up to the bodies of its
@@ -816,6 +828,8 @@ impl<'a> Checker<'a> {
     /// here.
     fn declare_module(&mut self, me: &Module<'a>) -> Decls<'a> {
         let file: &'a ast::File = me.file;
+        let (first_struct, first_enum) = (self.structs.len(), self.enums.len());
+        self.declaring = true;
         let mut import_decls = Vec::new();
         let mut unit_decls = Vec::new();
         let mut const_decls = Vec::new();
@@ -879,6 +893,10 @@ impl<'a> Checker<'a> {
         self.declare_fns(&fn_decls);
         self.declare_consts(&const_decls);
         self.resolve_interfaces(&interface_decls);
+        // Every method of the module is recorded and every interface resolved: what had to wait
+        // for that is checked now, and from here on as it comes.
+        self.declaring = false;
+        self.check_deferred();
         let own_generics: Vec<usize> = (first_generic..self.generics.len()).collect();
         for &g in &own_generics {
             self.resolve_shape(g);
@@ -889,7 +907,18 @@ impl<'a> Checker<'a> {
             }
         }
         self.check_public(&struct_decls, &enum_decls, &fn_decls, sig_base, &own_generics);
-        Decls { import_decls, unit_decls, const_decls, fn_decls, test_decls, own_generics, sig_base }
+        Decls {
+            import_decls,
+            unit_decls,
+            const_decls,
+            fn_decls,
+            test_decls,
+            interface_decls,
+            own_generics,
+            sig_base,
+            first_struct,
+            first_enum,
+        }
     }
 
     /// What the module being checked declares itself (never what it imports), and which of it is pub.
@@ -920,10 +949,23 @@ impl<'a> Checker<'a> {
     }
 
     /// What the module being checked declares, one line per item, as its declarations resolved
-    /// it: its units, structs, enums, functions and constants.
+    /// it: its units, structs and enums (with the instances of generic types made so far, its own
+    /// and those its declarations asked for), functions, constants, generic items and interfaces.
     fn declared_lines(&self, d: &Decls<'a>) -> Vec<String> {
         let mut out = Vec::new();
         let public = |p: bool| if p { "pub " } else { "" };
+        let sig_text = |params: &[(String, Ty)], ret: &Ty, effects: Effects, noalloc: bool| {
+            let params: Vec<String> = params.iter().map(|(p, t)| format!("{p}: {}", self.show(t))).collect();
+            let mut line = format!("({}) -> {}", params.join(", "), self.show(ret));
+            let effects: Vec<&str> = effects.iter().map(Effect::name).collect();
+            if !effects.is_empty() {
+                line.push_str(&format!(" uses {}", effects.join(", ")));
+            }
+            if noalloc {
+                line.push_str(" noalloc");
+            }
+            line
+        };
         for u in &d.unit_decls {
             let n = &u.name.name;
             if let (Some(unit), true) = (self.units.get(n), self.unit_spans.get(n) == Some(&self.here(u.name.span))) {
@@ -932,14 +974,14 @@ impl<'a> Checker<'a> {
         }
         for (id, s) in self.structs.iter().enumerate() {
             let (m, p) = self.struct_owner[id];
-            if m == self.module {
+            if m == self.module || (id >= d.first_struct && self.struct_inst.contains_key(&id)) {
                 let fields: Vec<String> = s.fields.iter().map(|(f, t)| format!("{f}: {}", self.show(t))).collect();
                 out.push(format!("{}struct {} {{ {} }}", public(p), s.name, fields.join(", ")));
             }
         }
         for (id, e) in self.enums.iter().enumerate() {
             if let Some((m, p)) = self.enum_owner[id] {
-                if m == self.module {
+                if m == self.module || (id >= d.first_enum && self.enum_inst.contains_key(&id)) {
                     let variants: Vec<String> = e
                         .variants
                         .iter()
@@ -963,16 +1005,11 @@ impl<'a> Checker<'a> {
                 Some(r) => format!("{}.{}", r.ty.name, f.name.name),
                 None => f.name.name.clone(),
             };
-            let params: Vec<String> = sig.params.iter().map(|(p, t)| format!("{p}: {}", self.show(t))).collect();
-            let mut line = format!("{}fn {name}({}) -> {}", public(f.public), params.join(", "), self.show(&sig.ret));
-            let effects: Vec<&str> = sig.effects.iter().map(Effect::name).collect();
-            if !effects.is_empty() {
-                line.push_str(&format!(" uses {}", effects.join(", ")));
-            }
-            if sig.noalloc {
-                line.push_str(" noalloc");
-            }
-            out.push(line);
+            out.push(format!(
+                "{}fn {name}{}",
+                public(f.public),
+                sig_text(&sig.params, &sig.ret, sig.effects, sig.noalloc)
+            ));
         }
         for c in &d.const_decls {
             let n = &c.name.name;
@@ -988,6 +1025,66 @@ impl<'a> Checker<'a> {
                 other => unreachable!("a constant of {other:?}"),
             };
             out.push(format!("{}const {n}: {} = {value}", public(c.public), self.show(&k.value.ty)));
+        }
+        for &g in &d.own_generics {
+            let gen = &self.generics[g];
+            let params: Vec<String> = gen
+                .params
+                .iter()
+                .map(|p| {
+                    let cs: Vec<String> = p
+                        .constraints
+                        .iter()
+                        .map(|c| match c {
+                            Constraint::Interface(i) => self.interfaces[*i].name.clone(),
+                            c => generic::CONSTRAINTS.iter().find(|(_, k, _)| k == c).unwrap().0.to_string(),
+                        })
+                        .collect();
+                    if cs.is_empty() {
+                        p.name.clone()
+                    } else {
+                        format!("{}: {}", p.name, cs.join(" + "))
+                    }
+                })
+                .collect();
+            let head = format!("{}generic {}[{}]", public(gen.public), gen.name, params.join(", "));
+            let fields = |fs: &[(String, Ty)]| -> String {
+                fs.iter().map(|(f, t)| format!("{f}: {}", self.show(t))).collect::<Vec<_>>().join(", ")
+            };
+            out.push(match gen.kind {
+                GenericKind::Fn(f) => {
+                    let (ps, ret, effects) = &gen.sig;
+                    format!("{head} fn{}", sig_text(ps, ret, *effects, f.noalloc.is_some()))
+                }
+                GenericKind::Struct(_) => format!("{head} struct {{ {} }}", fields(&gen.fields)),
+                GenericKind::Enum(_) => {
+                    let vs: Vec<String> = gen
+                        .variants
+                        .iter()
+                        .map(|v| {
+                            if v.fields.is_empty() {
+                                v.name.clone()
+                            } else {
+                                format!("{}({})", v.name, fields(&v.fields))
+                            }
+                        })
+                        .collect();
+                    format!("{head} enum {{ {} }}", vs.join(", "))
+                }
+            });
+        }
+        for i in &d.interface_decls {
+            let Some(&k) = self.interface_index.get(&i.name.name) else { continue };
+            let def = &self.interfaces[k];
+            if def.module != self.module || def.span != i.name.span {
+                continue;
+            }
+            let methods: Vec<String> = def
+                .methods
+                .iter()
+                .map(|m| format!("{}{}", m.name, sig_text(&m.params, &m.ret, m.effects, m.noalloc)))
+                .collect();
+            out.push(format!("{}interface {} {{ {} }}", public(i.public), def.name, methods.join("; ")));
         }
         out
     }

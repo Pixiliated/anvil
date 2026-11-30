@@ -75,6 +75,16 @@ pub(super) struct Generic<'a> {
     pub unfilled: Vec<(usize, Vec<Ty>)>,
 }
 
+/// An interface constraint of generic `generic` on a concrete type, met while a module's
+/// declarations were read and checked once its methods are known (see `Checker::declaring`).
+pub(super) struct Deferred {
+    pub ty: Ty,
+    pub interface: usize,
+    pub at: Span,
+    pub generic: String,
+    pub param: String,
+}
+
 /// A function instance whose body is checked at the end of the module.
 pub(super) struct Pending {
     pub id: FuncId,
@@ -103,6 +113,10 @@ pub(super) struct Scope {
 
 /// Instances deeper than this are polymorphic recursion (`f[T]` calling `f[[T]]`), never ending.
 const MAX_DEPTH: usize = 32;
+/// Type arguments holding more types than this, together, are polymorphic recursion too: one that
+/// doubles them (`f[T]` calling `f[(T, T)]`) would reach a size of 2^32 at MAX_DEPTH, and its name
+/// with it, long before which the compiler stops.
+const MAX_ARG_TYPES: usize = 256;
 
 impl<'a> Checker<'a> {
     // ---- declarations ----
@@ -257,6 +271,51 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// How many types `args` hold, counting through arrays, maps, functions, tuples and instances:
+    /// at most one more than MAX_ARG_TYPES, as counting stops there.
+    pub(super) fn types_in(&self, args: &[Ty]) -> usize {
+        let mut n = 0;
+        for a in args {
+            self.count_types(a, &mut n);
+        }
+        n
+    }
+
+    fn count_types(&self, t: &Ty, n: &mut usize) {
+        *n += 1;
+        if *n > MAX_ARG_TYPES {
+            return;
+        }
+        match t {
+            Ty::Array(e) => self.count_types(e, n),
+            Ty::Map(k, v) => {
+                self.count_types(k, n);
+                self.count_types(v, n);
+            }
+            Ty::Fn(f) => {
+                for p in &f.params {
+                    self.count_types(p, n);
+                }
+                self.count_types(&f.ret, n);
+            }
+            Ty::Struct(id) => {
+                if let Some(args) = self.struct_inst.get(id).map(|(_, a)| a).or(self.tuple_args.get(id)) {
+                    for a in args {
+                        self.count_types(a, n);
+                    }
+                }
+            }
+            Ty::Enum(id) => {
+                if let Some(args) = self.enum_inst.get(id).map(|(_, a)| a).or(self.builtin_args.get(id)) {
+                    for a in args {
+                        self.count_types(a, n);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Whether `t` mentions type parameter `name`, through arrays, maps and instances.
     fn mentions(&self, t: &Ty, name: &str) -> bool {
         match t {
@@ -335,7 +394,7 @@ impl<'a> Checker<'a> {
         if let Some(&id) = self.instances.get(&key) {
             return if is_struct { Ty::Struct(id) } else { Ty::Enum(id) };
         }
-        if self.depth >= MAX_DEPTH {
+        if self.depth >= MAX_DEPTH || self.types_in(&args) > MAX_ARG_TYPES {
             if !self.depth_reported {
                 self.depth_reported = true;
                 let span = match self.generics[g].kind {
@@ -621,6 +680,17 @@ impl<'a> Checker<'a> {
         for (p, a) in params.iter().zip(args) {
             for c in &p.constraints {
                 if let (Constraint::Interface(i), false) = (c, matches!(a, Ty::Param(_) | Ty::Error)) {
+                    if self.declaring {
+                        // Checked once the module's methods are recorded (`check_deferred`).
+                        self.deferred.push(Deferred {
+                            ty: a.clone(),
+                            interface: *i,
+                            at,
+                            generic: name.clone(),
+                            param: p.name.clone(),
+                        });
+                        continue;
+                    }
                     if let Err(why) = self.implements(a, *i) {
                         ok = false;
                         let (shown, iname) = (self.show(a), self.interfaces[*i].name.clone());
@@ -638,13 +708,21 @@ impl<'a> Checker<'a> {
                 if !self.satisfies(a, *c) {
                     ok = false;
                     let shown = self.show(a);
-                    let (cn, meaning) = CONSTRAINTS.iter().find(|(_, k, _)| k == c).map(|(n, _, m)| (*n, *m)).unwrap();
+                    // A type parameter without the interface: what it means is its methods.
+                    let (cn, meaning) = match CONSTRAINTS.iter().find(|(_, k, _)| k == c) {
+                        Some((n, _, m)) => (n.to_string(), format!("{n} means {m}")),
+                        None => {
+                            let Constraint::Interface(i) = c else { unreachable!("a built-in constraint is listed") };
+                            let iname = self.interfaces[*i].name.clone();
+                            (iname.clone(), format!("{iname} means the methods it lists"))
+                        }
+                    };
                     let mut d = Diagnostic::new(
                         "E0701",
                         at,
                         format!("`{name}` needs `{}: {cn}`, but {} is {shown} here", p.name, p.name),
                     )
-                    .note(format!("{cn} means {meaning}"), None);
+                    .note(meaning, None);
                     if let Ty::Param(n) = a {
                         d = d.note(format!("add `{cn}` to `{n}` where it is declared"), None);
                     }
@@ -653,6 +731,24 @@ impl<'a> Checker<'a> {
             }
         }
         ok
+    }
+
+    /// E0701 for each interface constraint met while the module's declarations were read whose type
+    /// does not have the interface's methods, now that they are known.
+    pub(super) fn check_deferred(&mut self) {
+        for d in std::mem::take(&mut self.deferred) {
+            if let Err(why) = self.implements(&d.ty, d.interface) {
+                let (shown, iname) = (self.show(&d.ty), self.interfaces[d.interface].name.clone());
+                self.err(
+                    Diagnostic::new(
+                        "E0701",
+                        d.at,
+                        format!("`{}` needs `{}: {iname}`, but {} is {shown} here", d.generic, d.param, d.param),
+                    )
+                    .note(why, None),
+                );
+            }
+        }
     }
 
     /// E0703 at an operation a type parameter cannot do without `c`, with the constraint as a fix.
@@ -850,7 +946,8 @@ impl<'a> Checker<'a> {
             module: self.generics[g].module,
         });
         self.instances.insert(key, id);
-        let level = self.inst_level + 1;
+        // Arguments that large are an instance without end: reported where its body would be checked.
+        let level = if self.types_in(&args) > MAX_ARG_TYPES { MAX_DEPTH + 1 } else { self.inst_level + 1 };
         self.pending.push(Pending { id, generic: g, args, site: (self.module, site), level });
         id
     }

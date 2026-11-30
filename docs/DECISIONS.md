@@ -877,6 +877,20 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M103
+
+- **Constraints wait for methods.** A module's types are resolved before its methods are recorded
+  and its interfaces' methods resolved, so an interface constraint checked at once could only be
+  wrong. Checks of concrete types against interfaces are kept until both are known and run then;
+  a generic's shape is resolved after that, so it checks at once.
+- **Calls carry what changes.** Anvil has no references, so code that updates a struct passes it
+  and gets it back; flattened, that is every word both ways. The code generator finds results
+  that are a parameter as it came (through branches and calls, assuming so of a function until its
+  code says otherwise) and drops them with the parameters left unread, rather than adding
+  references to the language.
+- **The C is written small.** The C compiler would remove dead code itself, but decides whether to
+  optimize by a function's size before it does; removing it first keeps large functions optimized.
+
 ## M102
 
 - **Declarations compared by what they resolve to.** Errors alone would pass a checker that gives

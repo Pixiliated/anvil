@@ -3,6 +3,37 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.104.0
+- Generic items and interfaces in the declarations written in Anvil (selfhost/declare.anv), so it
+  now covers every declaration `anvil check` reads before the bodies: interfaces and their
+  methods (`Self` the type), generic structs, enums, functions and methods with their type
+  parameters and constraints (ordered, text, key and interfaces), each generic type instantiated
+  for the types it is given as the compiler does it (its instances made, filled once its shape is
+  known, without end reported), constraints checked at each use, interfaces met or not (a method
+  missing, of another signature, of type parameters of its own), and what pub generics show.
+  Each module's lines now list its generics, its interfaces and the instances its declarations
+  asked for. Compared with the compiler byte for byte on the 416 programs of the repository that
+  reach their declarations and 800 generated programs of three files; the 70 deliberate breaks
+  kept (37 new) are all caught.
+- Checking: an interface constraint met by a type of the module with a method declared after the
+  field or signature that needs it was an error (`Circle has no method area`), and one of an
+  interface of the same module was never checked in declarations (a `Shown[Tag]` whose `Tag.name`
+  returned the wrong type passed). Such checks now wait until the module's methods are recorded
+  and its interfaces resolved (`Checker::declaring`). A type parameter passed where an interface
+  is needed, without that interface, made the compiler panic; it is E0701, with the interface to
+  add. A generic that instantiates itself with arguments of twice the size (`f[(T, T)]`) hung the
+  compiler, the depth limit of 32 letting types and names of 2^32 parts through; type arguments
+  holding more than 256 types are now E0704 too.
+- Release builds: a function's results that are always one of its parameters as it came are
+  taken out of its calls, the caller keeping the argument it passed, and then the parameters it no
+  longer reads (passthrough.rs): a method updating one field of a struct of 36 words takes and
+  gives back that field. Then what can never run is taken out of the C (blocks after a `return`,
+  releases of locals known to be null, values nothing reads; tidy.rs), which halves the C of a
+  large program: MSVC stops optimizing a function past a size (warning C4883), and the checker's
+  `declare_types` had grown past it, every call probing a stack frame of 176 KB (1.4 KB now). The
+  declarations in Anvil run 1.49x as fast (1.44x the compiler's time, was 2.1x), and a release
+  build of them takes 2 minutes instead of 10.
+
 ## 0.103.0
 - What `anvil check` does with a program's declarations, written in Anvil (selfhost/declare.anv):
   each module, in the order it is checked, brings in the names it imports (twice, missing with the

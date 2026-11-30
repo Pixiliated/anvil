@@ -1,0 +1,13 @@
+// expect: E0704
+// Each instance asks for one of twice the size: the compiler once stopped only at 32 deep, with a
+// type, and a name, of 2^32 parts on the way, and never finished.
+fn twice[T](x: T, n: i64) -> i64 {
+    if n == 0 {
+        return 0;
+    }
+    return twice(x: (x, x), n: n - 1);
+}
+
+fn main() uses io {
+    print(twice(x: 1, n: 3));
+}

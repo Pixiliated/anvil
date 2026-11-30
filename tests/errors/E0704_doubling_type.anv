@@ -1,0 +1,9 @@
+// expect: E0704
+// A generic type whose field is the instance for a tuple of two of its parameter: each instance's
+// argument holds twice the types of the last, which the compiler once followed until it hung.
+enum Spread[T] {
+    More(next: [Spread[(T, T)]]),
+    End,
+}
+
+fn main() {}

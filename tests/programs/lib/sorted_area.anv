@@ -1,0 +1,12 @@
+// An interface, and a generic type whose parameter must have its methods, for
+// interface_met_later.anv.
+
+// What has an area.
+pub interface Area {
+    fn area(self) -> f64;
+}
+
+// Values that have an area, in order.
+pub struct Sorted[T: Area] {
+    items: [T],
+}

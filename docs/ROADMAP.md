@@ -431,6 +431,28 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M103: Generics and interfaces (v0.104)
+- [x] selfhost/declare.anv declares interfaces, generic structs, enums, functions and methods as
+  checking does: type parameters and constraints, generic types instantiated for the types named
+  (instances filled once a shape is known, E0704 for ever larger ones), constraints and interfaces
+  checked at each use, E0700, E0702, E0703, E0800 and the E0201 and E0307 of generics; each
+  module's lines list its generics, interfaces and the instances its declarations made
+- [x] crates/anvil_cli/tests/selfhost.rs compares it with the compiler on every `.anv` file of the
+  repository (416 reach their declarations, none left to a later layer) and 800 generated programs
+  with generic and interface pieces whole and broken, native and interpreted, and requires each of
+  twenty-one errors in at least ten programs; 70 deliberate breaks kept, all caught
+- [x] Four compiler bugs found writing it, each with a test: an interface constraint checked
+  before the module's methods were recorded (a wrong error) or its interfaces resolved (no error),
+  a panic on a type parameter without the interface a generic needs, and a hang on a generic
+  doubling its arguments at each instance (stopped at 256 types)
+- [x] Quicker for it: release builds take results handed back unchanged, and parameters then
+  unread, out of calls (passthrough.rs), and take out of the C what can never run (tidy.rs); the
+  Anvil declarations from 14.7 ms to 9.8 ms against the compiler's 6.8-7.2 ms (359 programs of
+  one file, best of 30 rounds, the three taken in turn on a busy machine)
+- [ ] Left from writing it: tried and not kept, as it measured nothing: borrowing a parameter whose
+  last read takes text out of it (`show` copies a whole type first, so it stayed owned)
+- [ ] Next: the bodies of functions
+
 ## M102: Declarations (v0.103)
 - [x] selfhost/declare.anv: what checking does with each module's declarations, in the order the
   modules are checked: its imports, units and aliases, structs, enums, functions, methods and

@@ -1,0 +1,2 @@
+interface Area { fn area(self) -> f64 }
+struct Sorted[T: Area] { items: [T] }
