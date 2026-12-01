@@ -877,6 +877,16 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M104
+
+- **The IR is what is compared.** The bodies are compared by the IR they build, printed the same
+  way on both sides (the test prints the compiler's), not only by their errors: a clean program
+  has no errors, and the IR is what the backends are given.
+- **A layer says where it stops.** Rather than half-check what it does not cover yet, the bodies
+  layer finds the first method call, built-in, enum, `match` and the like, in the order the
+  compiler checks, and reports only that; both sides walk the program alike, so a program is
+  either compared whole or said to be beyond.
+
 ## M103
 
 - **Constraints wait for methods.** A module's types are resolved before its methods are recorded

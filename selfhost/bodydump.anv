@@ -1,0 +1,27 @@
+// Prints what bodies.anv says of each program a list names, one root file a line: `== PATH`, then
+// the errors that stop reading it, or the first construct left to a later layer, or the errors up to
+// the end of its bodies, as `anvil check` writes them, with each fix's edits, each function's IR, the
+// root's tests, main, and the blocks counted for coverage. The second argument is the standard
+// library's directory.
+import bodies.{dump};
+
+fn main() uses io, fs {
+    let paths: [str] = args();
+    if paths.len() < 2 {
+        panic("give a list of files and the standard library's directory");
+    }
+    let list: str = read_file(paths[0]) else {
+        panic("cannot read the list of files");
+    };
+    for path in list.split("\n") {
+        if path.len() == 0 {
+            continue;
+        }
+        let text: str = read_file(path) else {
+            print("== {path}\nunreadable");
+            continue;
+        };
+        print("== {path}");
+        print_raw(dump(root: path, text: text, std: paths[1]));
+    }
+}

@@ -1,0 +1,3741 @@
+// What `anvil check` does with the bodies of a program's functions, written in Anvil: after the
+// declarations of each module (declare.anv), it checks the body of each of its functions and, in
+// the root, each test, as the compiler does (crates/anvil_front/src/check.rs, `module` and
+// `func_at`), building the same IR: each statement and expression typed, each local numbered, the
+// blocks counted for coverage, and every error with its notes and fixes. Calls of methods and
+// built-in functions, enums, `match`, `?`, `let ... else`, taking parts, function literals,
+// generics, interfaces, externs, sample functions and doc examples are left to a later layer: a
+// program with any of them says which and where, and goes no further.
+import check.{Found, Program, Source, lines_above, load, rendered, space_end};
+import declare.{BOOL, BYTES, Branch, C_ORDERED, Ck, ERROR, F64, Field, Fx, I64, Named, STR, Sig, SigAt, StructDef, T_ARRAY, T_BOOL, T_BYTES, T_ENUM, T_ERROR, T_F64, T_FN, T_I64, T_MAP, T_PARAM, T_STR, T_STRUCT, Ty, Typed, Unitd, VOID, V_BOOL, V_FLOAT, V_INT, Val, builtin_names, checker, closest, effects_text, holds, sorted_found, unit_div, unit_mul, unit_text};
+import lexer.{Diag, Edit, diag};
+import parser.{Node, escaped};
+
+// ---- the IR ----
+
+// A statement or an expression of the IR, as the test prints the compiler's: its kind, its type
+// (-1 for a statement or a line of text), what else its line says, and the nodes under it.
+pub struct X {
+    kind: str,
+    ty: i64,
+    text: str,
+    kids: [X],
+    n: i64,
+}
+
+fn xn(kind: str, ty: i64, text: str, kids: [X]) -> X {
+    return X { kind: kind, ty: ty, text: text, kids: kids, n: -1 };
+}
+
+fn leaf(kind: str, ty: i64, text: str) -> X {
+    return X { kind: kind, ty: ty, text: text, kids: [], n: -1 };
+}
+
+// A statement, or a list of them, or a line of text under a node.
+fn st(kind: str, text: str, kids: [X]) -> X {
+    return X { kind: kind, ty: -1, text: text, kids: kids, n: -1 };
+}
+
+// A node that names a number (a local, a function, a struct, a field, a branch), with more text.
+fn num_x(kind: str, ty: i64, n: i64, text: str, kids: [X]) -> X {
+    return X { kind: kind, ty: ty, text: text, kids: kids, n: n };
+}
+
+fn text_x(text: str) -> X {
+    return X { kind: "text", ty: -1, text: text, kids: [], n: -1 };
+}
+
+// What an expression that went wrong is: `false` of the error type, so one mistake is told once.
+fn err_x() -> X {
+    return X { kind: "bool", ty: ERROR, text: "false", kids: [], n: -1 };
+}
+
+fn local_x(id: i64, ty: i64) -> X {
+    return X { kind: "local", ty: ty, text: "", kids: [], n: id };
+}
+
+// Whether evaluating `e` may change a local: a push, pop, truncate, set or remove anywhere in it.
+fn mutates(e: X) -> bool {
+    let k: str = e.kind;
+    if k == "push" || k == "pop" || k == "truncate" || k == "mapset" || k == "mapremove" {
+        return true;
+    }
+    for kid in e.kids {
+        if mutates(kid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ---- messages ----
+
+fn overflow_message(op: str, site: str) -> str {
+    return "integer overflow in `{op}` at {site}";
+}
+
+fn div_zero_message(site: str) -> str {
+    return "division by zero at {site}";
+}
+
+fn duplicate_key_message(site: str) -> str {
+    return "duplicate key in the map literal at {site}";
+}
+
+// The built-in functions, without the constructors of Option and Result.
+fn builtin_fns() -> [str] {
+    var out: [str] = [];
+    for n in builtin_names() {
+        if !is_constructor(n) {
+            out.push(n);
+        }
+    }
+    return out;
+}
+
+// The built-in functions as a set, made once.
+fn builtin_set() -> Map[str, bool] {
+    var out: Map[str, bool] = [:];
+    for n in builtin_fns() {
+        out.set(key: n, value: true);
+    }
+    return out;
+}
+
+fn is_constructor(n: str) -> bool {
+    return n == "Some" || n == "None" || n == "Ok" || n == "Err";
+}
+
+fn effect_doing(bit: i64) -> str {
+    if bit == 0 {
+        return "performs io";
+    }
+    if bit == 1 {
+        return "reads or writes files";
+    }
+    if bit == 2 {
+        return "reads the clock";
+    }
+    return "draws random numbers";
+}
+
+fn effect_bit(name: str) -> i64 {
+    if name == "io" {
+        return 0;
+    }
+    if name == "fs" {
+        return 1;
+    }
+    if name == "clock" {
+        return 2;
+    }
+    if name == "random" {
+        return 3;
+    }
+    return -1;
+}
+
+fn effect_name(bit: i64) -> str {
+    if bit == 0 {
+        return "io";
+    }
+    if bit == 1 {
+        return "fs";
+    }
+    if bit == 2 {
+        return "clock";
+    }
+    return "random";
+}
+
+fn is_comparison(op: str) -> bool {
+    return op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
+}
+
+fn cmp_name(op: str) -> str {
+    if op == "==" {
+        return "Eq";
+    }
+    if op == "!=" {
+        return "Ne";
+    }
+    if op == "<" {
+        return "Lt";
+    }
+    if op == "<=" {
+        return "Le";
+    }
+    if op == ">" {
+        return "Gt";
+    }
+    return "Ge";
+}
+
+// ---- the checker of a body ----
+
+// A local: where its name is, the `let` or `var` keyword (-1: none), and what is known of its use.
+pub struct Meta {
+    start: i64,
+    end: i64,
+    kw_start: i64,
+    kw_end: i64,
+    mutable: bool,
+    is_param: bool,
+    is_loop_var: bool,
+    used: bool,
+    assigned: bool,
+}
+
+// The body of a function or test being checked: its locals (names, types and what is known of
+// each), the names in scope in each block, the first byte of each name declared so far, what it
+// returns and may do (effects as bits), its `uses` clause as written (for fixes), its `noalloc`
+// keyword (-1: none), how deep in loops it is, `result` in ensures clauses, the function it belongs
+// to (the first byte of its name; -1 in a test), and statements the one being checked needs
+// before it (a reversed range's ends).
+pub struct Body {
+    errors_at: i64,
+    names: [str],
+    tys: [i64],
+    meta: [Meta],
+    scopes: [Map[str, i64]],
+    declared: Map[str, i64],
+    ret: i64,
+    may: i64,
+    used: i64,
+    uses_list: [Node],
+    uses_start: i64,
+    uses_end: i64,
+    insert_start: i64,
+    insert_end: i64,
+    noalloc_start: i64,
+    noalloc_end: i64,
+    loop_depth: i64,
+    result_local: i64,
+    in_ensures: bool,
+    in_contract: bool,
+    owner: i64,
+    before: [X],
+}
+
+// The checker of a body: the program's checker, the body, and the source of the module it is in.
+pub struct K {
+    c: Ck,
+    b: Body,
+    src: Source,
+    std: Std,
+}
+
+// What a step of checking gives besides the checker: an expression, statements, a local, a place.
+struct Kx {
+    k: K,
+    x: X,
+}
+
+struct Ks {
+    k: K,
+    some: bool,
+    s: X,
+}
+
+struct Kl {
+    k: K,
+    id: i64,
+}
+
+struct Kok {
+    k: K,
+    ok: bool,
+}
+
+struct Kp {
+    k: K,
+    ok: bool,
+    local: i64,
+    path: [X],
+    ty: i64,
+}
+
+fn new_body(
+    c: Ck,
+    ret: i64,
+    effects: i64,
+    listed: [Node],
+    uses_span: Node,
+    uses_insert: Node,
+    no_alloc: Node,
+) -> Body {
+    var ns: i64 = -1;
+    var ne: i64 = -1;
+    var us: i64 = -1;
+    var ue: i64 = -1;
+    if uses_span.kind != "none" {
+        us = uses_span.start;
+        ue = uses_span.end;
+    }
+    if no_alloc.kind != "none" {
+        ns = no_alloc.start;
+        ne = no_alloc.end;
+    }
+    var scopes: [Map[str, i64]] = [];
+    scopes.push([:]);
+    return Body {
+        errors_at: c.found.len(),
+        names: [],
+        tys: [],
+        meta: [],
+        scopes: scopes,
+        declared: [:],
+        ret: ret,
+        may: effects,
+        used: 0,
+        uses_list: listed,
+        uses_start: us,
+        uses_end: ue,
+        insert_start: uses_insert.start,
+        insert_end: uses_insert.end,
+        noalloc_start: ns,
+        noalloc_end: ne,
+        loop_depth: 0,
+        result_local: -1,
+        in_ensures: false,
+        in_contract: false,
+        owner: -1,
+        before: [],
+    };
+}
+
+fn meta(start: i64, end: i64, is_param: bool, is_loop_var: bool) -> Meta {
+    return Meta {
+        start: start,
+        end: end,
+        kw_start: -1,
+        kw_end: -1,
+        mutable: false,
+        is_param: is_param,
+        is_loop_var: is_loop_var,
+        used: false,
+        assigned: false,
+    };
+}
+
+fn K.err(self, d: Diag) -> K {
+    var k: K = self;
+    k.c = k.c.err(d);
+    return k;
+}
+
+fn K.show(self, t: i64) -> str {
+    return self.c.show(t);
+}
+
+fn K.site(self, at: i64) -> str {
+    return self.src.site(at);
+}
+
+fn K.text(self, start: i64, end: i64) -> str {
+    return self.src.text[start..end];
+}
+
+fn K.kind(self, t: i64) -> i64 {
+    return self.c.types[t].kind;
+}
+
+fn K.touch(self, name: str) -> K {
+    var k: K = self;
+    k.c = k.c.touch(name);
+    return k;
+}
+
+// The local `name` names in this body's scopes, innermost first; -1 when none does.
+fn Body.lookup(self, name: str) -> i64 {
+    var i: i64 = self.scopes.len();
+    while i > 0 {
+        i = i - 1;
+        match self.scopes[i].get(name) {
+            Some(l) => { return l; }
+            None => {}
+        }
+    }
+    return -1;
+}
+
+fn Body.sees(self, name: str) -> bool {
+    return self.lookup(name) >= 0;
+}
+
+// Declares local `name` (an identifier node) of type `ty` in the innermost scope: E0202 when the
+// name is in scope already (its type then the error type: its uses could mean either), or names a
+// constant, a function, a type or a constructor.
+fn K.declare_local(self, name: Node, ty: i64, m: Meta) -> Kl {
+    var k: K = self;
+    let n: str = name.text;
+    var t: i64 = ty;
+    if k.b.sees(n) {
+        let prev: i64 = k.b.declared.get(n) else {
+            panic("a local in scope was declared");
+        };
+        let d: Diag = diag(code: "E0202", start: name.start, end: name.end, message: "`{n}` is already declared here").note_on(
+            text: "first declared here, and still in scope",
+            at: prev,
+        );
+        k = k.err(d);
+        t = ERROR;
+    } else if k.c.consts.has(n) {
+        k = k.err(diag(
+            code: "E0202",
+            start: name.start,
+            end: name.end,
+            message: "`{n}` is the name of a constant",
+        ));
+    } else if k.c.funcs.has(n) || k.c.generic_fns.has(n) {
+        var who: str = "the local";
+        var callers: str = "";
+        if m.is_param {
+            who = "the parameter";
+            callers = "; callers name it too, so rename it there as well";
+        }
+        var d: Diag = diag(code: "E0202", start: name.start, end: name.end, message: "`{n}` is the name of a function").note("a name means one thing in a function, so `{n}(...)` and `{n}` never read alike: give {who} a name for what it holds{callers} (`anvil refs FILE {n}` lists the function's uses)");
+        match k.c.funcs.get(n) {
+            Some(f) => {
+                if k.c.sig_at[f].module == k.c.module {
+                    d = d.note_on(
+                        text: "the function is declared here; renaming it may be the smaller change",
+                        at: k.c.sig_at[f].start,
+                    );
+                }
+            }
+            None => {}
+        }
+        k = k.err(d);
+    } else if k.c.struct_index.has(n) || k.c.enum_index.has(n) || k.c.generic_types.has(n) || is_constructor(n) {
+        k = k.err(diag(
+            code: "E0202",
+            start: name.start,
+            end: name.end,
+            message: "`{n}` is the name of a type or constructor",
+        ));
+    }
+    k.b.declared.set(key: n, value: name.start);
+    let id: i64 = k.b.names.len();
+    k.b.names.push(n);
+    k.b.tys.push(t);
+    k.b.meta.push(m);
+    k.b.scopes[k.b.scopes.len() - 1].set(key: n, value: id);
+    return Kl { k: k, id: id };
+}
+
+// A local the compiler makes (a loop's snapshot, a reversed range's ends), never reported unused.
+fn K.hidden(self, ty: i64) -> Kl {
+    var k: K = self;
+    let id: i64 = k.b.names.len();
+    k.b.names.push("${id}");
+    k.b.tys.push(ty);
+    var m: Meta = meta(start: 0, end: 0, is_param: false, is_loop_var: false);
+    m.used = true;
+    k.b.meta.push(m);
+    return Kl { k: k, id: id };
+}
+
+fn K.open_scope(self) -> K {
+    var k: K = self;
+    k.b.scopes.push([:]);
+    return k;
+}
+
+fn K.close_scope(self) -> K {
+    var k: K = self;
+    k.b.scopes.pop();
+    return k;
+}
+
+// E0200 for `id`, a name nothing declares, with what it may be meant to be: a constant, a function
+// or an enum; a local of a close name (then not also unused); or one whose block has ended.
+fn K.unknown_name(self, id: Node) -> K {
+    let n: str = id.text;
+    if self.c.failed.has(n) {
+        return self;
+    }
+    var k: K = self;
+    var d: Diag = diag(code: "E0200", start: id.start, end: id.end, message: "unknown name `{n}`");
+    if k.c.consts.has(n) {
+        d = d.note("`{n}` is a constant, which cannot be assigned");
+    } else if k.c.funcs.has(n) || k.std.builtins.has(n) {
+        d = d.note("`{n}` is a function; call it with ( )");
+    } else if k.c.enum_index.has(n) {
+        d = d.note("`{n}` is an enum; name a variant: {n}.Variant");
+    } else {
+        var visible: [str] = [];
+        for scope in k.b.scopes {
+            for name in scope.keys() {
+                visible.push(name);
+            }
+        }
+        let s: str = closest(name: n, candidates: visible);
+        if s != "" {
+            let l: i64 = k.b.lookup(s);
+            k.b.meta[l].used = true;
+            d = d.fixed(
+                kind: "changes_meaning",
+                description: "did you mean `{s}`?",
+                edits: [Edit { start: id.start, end: id.end, text: s }],
+            );
+        } else {
+            match k.b.declared.get(n) {
+                Some(at) => {
+                    d = d.note_on(text: "it is declared in a block that has already ended", at: at);
+                }
+                None => {}
+            }
+        }
+    }
+    return k.err(d);
+}
+
+// E0340 for each local never read and E0341 for each `var` never assigned, unless an unknown name
+// in the body left code unchecked: what that code reads is not known.
+fn K.finish_locals(self) -> K {
+    var k: K = self;
+    for i in k.b.errors_at..k.c.found.len() {
+        if k.c.found[i].diag.code == "E0200" {
+            return k;
+        }
+    }
+    for id in 0..k.b.meta.len() {
+        let m: Meta = k.b.meta[id];
+        let name: str = k.b.names[id];
+        if !m.used && !name.starts_with("_") && name != "self" {
+            var d: Diag = diag(
+                code: "E0340",
+                start: m.start,
+                end: m.end,
+                message: "`{name}` is never used",
+            );
+            if m.is_param {
+                d = d.note("rename the parameter to start with _ if it is unused on purpose (callers name it too)");
+            } else {
+                var kind: str = "changes_meaning";
+                if m.is_loop_var {
+                    kind = "mechanical";
+                }
+                d = d.fixed(
+                    kind: kind,
+                    description: "rename to `_{name}` if unused on purpose",
+                    edits: [Edit { start: m.start, end: m.end, text: "_{name}" }],
+                );
+            }
+            k = k.err(d);
+        } else if m.mutable && !m.assigned && !m.is_loop_var {
+            var d: Diag = diag(
+                code: "E0341",
+                start: m.start,
+                end: m.end,
+                message: "`{name}` is declared var but never reassigned",
+            );
+            if m.kw_start >= 0 {
+                d = d.fix(
+                    description: "declare it with let",
+                    start: m.kw_start,
+                    end: m.kw_end,
+                    text: "let",
+                );
+            }
+            k = k.err(d);
+        }
+    }
+    return k;
+}
+
+// E0331 for each effect the `uses` clause declares that the body never has; the fix takes it out.
+fn K.check_effect_usage(self) -> K {
+    if self.b.uses_start < 0 {
+        return self;
+    }
+    var k: K = self;
+    let list: [Node] = k.b.uses_list;
+    for i in 0..list.len() {
+        let u: Node = list[i];
+        let bit: i64 = effect_bit(u.text);
+        if bit < 0 || ((k.b.used >> bit) & 1) == 1 {
+            continue;
+        }
+        var again: bool = false;
+        for j in 0..i {
+            if list[j].text == u.text {
+                again = true;
+            }
+        }
+        if again {
+            continue;
+        }
+        var start: i64 = 0;
+        var end: i64 = 0;
+        if list.len() == 1 {
+            start = k.b.insert_start;
+            end = k.b.uses_end;
+        } else if i + 1 < list.len() {
+            start = u.start;
+            end = list[i + 1].start;
+        } else {
+            start = list[i - 1].end;
+            end = u.end;
+        }
+        let d: Diag = diag(code: "E0331", start: u.start, end: u.end, message: "declares uses {u.text} but never {effect_doing(bit)}").fix(
+            description: "remove `{u.text}`",
+            start: start,
+            end: end,
+            text: "",
+        );
+        k = k.err(d);
+    }
+    return k;
+}
+
+// Effect `bit` had by `what` at the bytes `start..end`: E0390 in a contract; otherwise noted as
+// used, and E0330 unless the body may have it, with the fix that declares it where the formatter
+// puts it (a clause lists io, fs, clock, random).
+fn K.note_effect(self, bit: i64, start: i64, end: i64, what: str) -> K {
+    let doing: str = effect_doing(bit);
+    if self.b.in_contract {
+        return self.err(diag(
+            code: "E0390",
+            start: start,
+            end: end,
+            message: "{what} {doing}, which contracts cannot do",
+        ));
+    }
+    var k: K = self;
+    k.b.used = k.b.used | (1 << bit);
+    if ((k.b.may >> bit) & 1) == 1 {
+        return k;
+    }
+    let name: str = effect_name(bit);
+    var who: str = "this test";
+    if k.b.owner >= 0 {
+        who = "this function";
+    }
+    var whose: str = "{who} does not declare uses {name}";
+    if k.b.may == 0 {
+        whose = "{who} is pure";
+    }
+    var later: i64 = -1;
+    for u in k.b.uses_list {
+        let rank: i64 = effect_bit(u.text);
+        if later < 0 && (rank < 0 || rank > bit) {
+            later = u.start;
+        }
+    }
+    var at: i64 = 0;
+    var at_end: i64 = 0;
+    var text: str = "";
+    if k.b.uses_start < 0 {
+        at = k.b.insert_start;
+        at_end = k.b.insert_end;
+        text = " uses {name}";
+    } else if later >= 0 {
+        at = later;
+        at_end = later;
+        text = "{name}, ";
+    } else {
+        at = k.b.uses_end;
+        at_end = k.b.uses_end;
+        text = ", {name}";
+    }
+    let d: Diag = diag(code: "E0330", start: start, end: end, message: "{what} {doing}, but {whose}").fixed(
+        kind: "changes_meaning",
+        description: "declare the effect: uses {name}",
+        edits: [Edit { start: at, end: at_end, text: text }],
+    );
+    return k.err(d);
+}
+
+// Something that may allocate (`what`, at `start..end`): E0333 in a `noalloc` body.
+fn K.note_alloc(self, start: i64, end: i64, what: str) -> K {
+    if self.b.noalloc_start < 0 {
+        return self;
+    }
+    let kw: i64 = self.b.noalloc_start;
+    let d: Diag = diag(code: "E0333", start: start, end: end, message: "{what} may allocate, but this function is noalloc").note_on(text: "promised here", at: kw).fixed(
+        kind: "changes_meaning",
+        description: "remove the promise `noalloc`",
+        edits: [Edit { start: self.space_before(kw), end: self.b.noalloc_end, text: "" }],
+    );
+    return self.err(d);
+}
+
+// A call of `name` (signature `callee`, -1 for a function value) from a `noalloc` body to one that
+// makes no such promise: E0334, with the promise as the fix when the callee is of this module.
+fn K.note_alloc_call(self, start: i64, end: i64, name: str, callee: i64) -> K {
+    if self.b.noalloc_start < 0 {
+        return self;
+    }
+    var d: Diag = diag(code: "E0334", start: start, end: end, message: "calling `{name}`, which is not noalloc, from a noalloc function").note_on(
+        text: "promised here",
+        at: self.b.noalloc_start,
+    );
+    if callee >= 0 && self.c.sig_at[callee].module == self.c.module {
+        let at: i64 = self.c.sig_at[callee].insert;
+        d = d.fixed(
+            kind: "changes_meaning",
+            description: "promise that `{name}` does not allocate either",
+            edits: [Edit { start: at, end: at, text: " noalloc" }],
+        );
+    }
+    return self.err(d);
+}
+
+// Where the spaces before byte `at` of the module's text begin.
+fn K.space_before(self, at: i64) -> i64 {
+    var i: i64 = at;
+    while i > 0 && self.src.b[i - 1] == 32 {
+        i = i - 1;
+    }
+    return i;
+}
+
+// The block at `start..end` counted for coverage (`kind`), made once: -1 in a test.
+fn K.branch_id(self, start: i64, end: i64, kind: str) -> Kl {
+    if self.b.owner < 0 {
+        return Kl { k: self, id: -1 };
+    }
+    let key: i64 = self.c.module * 4294967296 + start;
+    match self.c.branch_ids.get(key) {
+        Some(id) => { return Kl { k: self, id: id }; }
+        None => {}
+    }
+    var k: K = self;
+    let id: i64 = k.c.branches.len();
+    k.c.branches.push(Branch {
+        module: k.c.module,
+        start: start,
+        end: end,
+        owner: k.b.owner,
+        kind: kind,
+    });
+    k.c.branch_ids.set(key: key, value: id);
+    return Kl { k: k, id: id };
+}
+
+// ---- types wanted ----
+
+// Whether function type `have` can stand where `want` is wanted: the same parameters and result,
+// no effect `want` does not allow, and noalloc when `want` is.
+fn K.fits(self, have: i64, want: i64) -> bool {
+    let h: Ty = self.c.types[have];
+    let w: Ty = self.c.types[want];
+    if h.params.len() != w.params.len() || h.a != w.a {
+        return false;
+    }
+    for i in 0..h.params.len() {
+        if h.params[i] != w.params[i] {
+            return false;
+        }
+    }
+    return (h.effects & ~w.effects) == 0 && (h.no_alloc || !w.no_alloc);
+}
+
+// `e` checked as `x` where a `want` is wanted: E0300 (E0301 for another unit) when it is not one,
+// with the fixes that make it one where they are plain.
+fn K.require(self, e: Node, x: X, want: i64) -> K {
+    if x.ty == want || x.ty == ERROR || want == ERROR {
+        return self;
+    }
+    let hk: i64 = self.kind(x.ty);
+    let wk: i64 = self.kind(want);
+    if hk == T_FN && wk == T_FN && self.fits(have: x.ty, want: want) {
+        return self;
+    }
+    let got_s: str = self.show(x.ty);
+    let want_s: str = self.show(want);
+    if hk == T_FN && wk == T_FN {
+        let h: Ty = self.c.types[x.ty];
+        let w: Ty = self.c.types[want];
+        var same: bool = h.a == w.a && h.params.len() == w.params.len();
+        if same {
+            for i in 0..h.params.len() {
+                if h.params[i] != w.params[i] {
+                    same = false;
+                }
+            }
+        }
+        if same {
+            let extra: [str] = effects_text(h.effects & ~w.effects);
+            var why: str = "the type promises noalloc, and this function does not";
+            if extra.len() > 0 {
+                why = "this function uses {extra.join(", ")}, which the type does not allow";
+            }
+            let d: Diag = diag(code: "E0300", start: e.start, end: e.end, message: "expected {want_s}, found {got_s}").note(why);
+            return self.err(d);
+        }
+    }
+    if hk == T_F64 && wk == T_F64 {
+        var d: Diag = diag(
+            code: "E0301",
+            start: e.start,
+            end: e.end,
+            message: "expected {want_s}, found {got_s}",
+        );
+        if e.kind == "float" && e.kids[0].kind == "none" {
+            let u: str = unit_text(self.c.types[want].dims);
+            d = d.fix(
+                description: "give the literal the unit {u}",
+                start: e.end,
+                end: e.end,
+                text: "[{u}]",
+            );
+        }
+        return self.err(d);
+    }
+    if hk == T_I64 && wk == T_F64 {
+        var d: Diag = diag(
+            code: "E0300",
+            start: e.start,
+            end: e.end,
+            message: "expected {want_s}, found i64",
+        );
+        let dims: Map[str, i64] = self.c.types[want].dims;
+        if e.kind == "int" {
+            var units: str = "";
+            if dims.len() > 0 {
+                units = "[{unit_text(dims)}]";
+            }
+            d = d.fix(
+                description: "write a float literal",
+                start: e.start,
+                end: e.end,
+                text: "{e.text}.0{units}",
+            );
+        } else if dims.len() == 0 {
+            d = d.fixed(
+                kind: "changes_meaning",
+                description: "convert with to_f64",
+                edits: [Edit { start: e.start, end: e.start, text: "to_f64(" }, Edit { start: e.end, end: e.end, text: ")" }],
+            );
+        }
+        return self.err(d);
+    }
+    if hk == T_F64 && wk == T_I64 {
+        var d: Diag = diag(
+            code: "E0300",
+            start: e.start,
+            end: e.end,
+            message: "expected i64, found {got_s}",
+        );
+        if self.c.types[x.ty].dims.len() == 0 {
+            d = d.fixed(
+                kind: "changes_meaning",
+                description: "truncate with to_i64",
+                edits: [Edit { start: e.start, end: e.start, text: "to_i64(" }, Edit { start: e.end, end: e.end, text: ")" }],
+            );
+        }
+        return self.err(d);
+    }
+    return self.err(diag(
+        code: "E0300",
+        start: e.start,
+        end: e.end,
+        message: "expected {want_s}, found {got_s}",
+    ));
+}
+
+// `e` checked where a `want` is wanted, which types `[]`, `[:]` and tuples in it.
+fn K.expect(self, e: Node, want: i64) -> Kx {
+    let got: Kx = self.expr_hint(e: e, hint: want);
+    return Kx { k: got.k.require(e: e, x: got.x, want: want), x: got.x };
+}
+
+// The value of a `let`, an assignment or a `return`.
+fn K.value(self, e: Node, want: i64) -> Kx {
+    return self.expect(e: e, want: want);
+}
+
+// The condition of an `if` or `while`: E0380 when it is not a bool, an i64 compared with zero as
+// the fix.
+fn K.condition(self, cond: Node) -> Kx {
+    let got: Kx = self.expr(cond);
+    let t: i64 = got.x.ty;
+    if t == BOOL || t == ERROR {
+        return got;
+    }
+    var d: Diag = diag(
+        code: "E0380",
+        start: cond.start,
+        end: cond.end,
+        message: "condition is {got.k.show(t)}, not bool",
+    );
+    if t == I64 {
+        d = d.fixed(
+            kind: "changes_meaning",
+            description: "compare with zero",
+            edits: [Edit { start: cond.end, end: cond.end, text: " != 0" }],
+        );
+    }
+    return Kx { k: got.k.err(d), x: got.x };
+}
+
+// The field `field` (an identifier node) of struct `sid`, by its place, or -1 with E0306 (with a
+// close name as the fix) when it has none of that name.
+fn K.field_index(self, sid: i64, field: Node) -> Kl {
+    let s: StructDef = self.c.structs[sid];
+    var names: [str] = [];
+    for i in 0..s.fields.len() {
+        if s.fields[i].name == field.text {
+            return Kl { k: self, id: i };
+        }
+        names.push(s.fields[i].name);
+    }
+    var what: str = "struct";
+    var list: str = "field";
+    if s.tuple {
+        what = "tuple";
+        list = "part";
+    }
+    var d: Diag = diag(code: "E0306", start: field.start, end: field.end, message: "{what} `{s.name}` has no {list} `{field.text}`").note("{list}s: {names.join(", ")}");
+    let close: str = closest(name: field.text, candidates: names);
+    if close != "" {
+        d = d.fixed(
+            kind: "changes_meaning",
+            description: "did you mean `{close}`?",
+            edits: [Edit { start: field.start, end: field.end, text: close }],
+        );
+    }
+    return Kl { k: self.err(d), id: -1 };
+}
+
+// What an assignment's target is: a local, the steps of a path into it (fields by place, elements
+// by an index checked as it is reached) and the type there.
+fn K.place(self, target: Node) -> Kp {
+    let kind: str = target.kind;
+    if kind == "name" {
+        let id: Node = target.kids[0];
+        let local: i64 = self.b.lookup(id.text);
+        if local < 0 {
+            return Kp { k: self.unknown_name(id), ok: false, local: -1, path: [], ty: ERROR };
+        }
+        var k: K = self;
+        k.b.meta[local].assigned = true;
+        let m: Meta = k.b.meta[local];
+        if !m.mutable {
+            var d: Diag = diag(
+                code: "E0310",
+                start: target.start,
+                end: target.end,
+                message: "`{id.text}` cannot be assigned: it is not var",
+            );
+            if m.is_param {
+                d = d.note("parameters are immutable; copy into a var first");
+            } else if m.is_loop_var {
+                d = d.note("loop variables are immutable");
+            } else if m.kw_start >= 0 {
+                d = d.note_on(text: "declared here", at: m.start).fixed(
+                    kind: "changes_meaning",
+                    description: "declare it with var",
+                    edits: [Edit { start: m.kw_start, end: m.kw_end, text: "var" }],
+                );
+            }
+            k = k.err(d);
+        }
+        return Kp { k: k, ok: true, local: local, path: [], ty: k.b.tys[local] };
+    }
+    if kind == "field" {
+        let base: Kp = self.place(target.kids[0]);
+        if !base.ok {
+            return base;
+        }
+        let field: Node = target.kids[1];
+        if base.k.kind(base.ty) != T_STRUCT {
+            var k: K = base.k;
+            if base.ty != ERROR {
+                k = k.err(diag(
+                    code: "E0306",
+                    start: field.start,
+                    end: field.end,
+                    message: "{k.show(base.ty)} has no fields",
+                ));
+            }
+            return Kp { k: k, ok: false, local: -1, path: [], ty: ERROR };
+        }
+        let sid: i64 = base.k.c.types[base.ty].a;
+        let got: Kl = base.k.field_index(sid: sid, field: field);
+        if got.id < 0 {
+            return Kp { k: got.k, ok: false, local: -1, path: [], ty: ERROR };
+        }
+        var path: [X] = base.path;
+        path.push(st(kind: "step", text: "field {got.id}", kids: []));
+        return Kp {
+            k: got.k,
+            ok: true,
+            local: base.local,
+            path: path,
+            ty: got.k.c.structs[sid].fields[got.id].ty,
+        };
+    }
+    if kind == "index" {
+        let base: Kp = self.place(target.kids[0]);
+        if !base.ok {
+            return base;
+        }
+        let i: Kx = base.k.expect(e: target.kids[1], want: I64);
+        let k: K = i.k;
+        let tk: i64 = k.kind(base.ty);
+        if tk == T_ARRAY {
+            var path: [X] = base.path;
+            path.push(st(kind: "step", text: "index {k.site(target.start)}", kids: [i.x]));
+            return Kp { k: k, ok: true, local: base.local, path: path, ty: k.c.types[base.ty].a };
+        }
+        if base.ty == ERROR {
+            return Kp { k: k, ok: false, local: -1, path: [], ty: ERROR };
+        }
+        if tk == T_BYTES {
+            let d: Diag = diag(code: "E0310", start: target.start, end: target.end, message: "bytes cannot be changed in place").note("make new bytes with +: `b + other`, `b + \"text\"`, `b + x.to_byte()`; or from an array with bytes_of");
+            return Kp { k: k.err(d), ok: false, local: -1, path: [], ty: ERROR };
+        }
+        let d: Diag = diag(
+            code: "E0302",
+            start: target.start,
+            end: target.end,
+            message: "only arrays can be indexed, not {k.show(base.ty)}",
+        );
+        return Kp { k: k.err(d), ok: false, local: -1, path: [], ty: ERROR };
+    }
+    if kind == "paren" {
+        return self.place(target.kids[0]);
+    }
+    let d: Diag = diag(
+        code: "E0311",
+        start: target.start,
+        end: target.end,
+        message: "only variables, their fields and array elements can be assigned",
+    );
+    return Kp { k: self.err(d), ok: false, local: -1, path: [], ty: ERROR };
+}
+
+// ---- expressions ----
+
+fn K.expr(self, e: Node) -> Kx {
+    return self.expr_hint(e: e, hint: -1);
+}
+
+// Whether a value of type `t` holds a function somewhere (functions cannot be compared).
+fn K.has_fn(self, t: i64) -> bool {
+    let seen: [i64] = [];
+    return self.has_fn_in(t: t, seen: seen).hit;
+}
+
+struct Hit {
+    hit: bool,
+    seen: [i64],
+}
+
+fn K.has_fn_in(self, t: i64, seen: [i64]) -> Hit {
+    let ty: Ty = self.c.types[t];
+    let k: i64 = ty.kind;
+    if k == T_FN {
+        return Hit { hit: true, seen: seen };
+    }
+    if k == T_ARRAY {
+        return self.has_fn_in(t: ty.a, seen: seen);
+    }
+    if k == T_MAP {
+        return self.has_fn_in(t: ty.b, seen: seen);
+    }
+    if k != T_STRUCT && k != T_ENUM {
+        return Hit { hit: false, seen: seen };
+    }
+    for s in seen {
+        if s == t {
+            return Hit { hit: false, seen: seen };
+        }
+    }
+    var now: [i64] = seen;
+    now.push(t);
+    if k == T_STRUCT {
+        for f in self.c.structs[ty.a].fields {
+            let got: Hit = self.has_fn_in(t: f.ty, seen: now);
+            if got.hit {
+                return got;
+            }
+            now = got.seen;
+        }
+        return Hit { hit: false, seen: now };
+    }
+    for v in self.c.enums[ty.a].variants {
+        for f in v.fields {
+            let got: Hit = self.has_fn_in(t: f.ty, seen: now);
+            if got.hit {
+                return got;
+            }
+            now = got.seen;
+        }
+    }
+    return Hit { hit: false, seen: now };
+}
+
+// The parts of tuple type `t`, or nothing when it is not a tuple.
+fn K.tuple_parts(self, t: i64) -> [i64] {
+    if t < 0 || self.kind(t) != T_STRUCT {
+        return [];
+    }
+    let s: StructDef = self.c.structs[self.c.types[t].a];
+    if !s.tuple {
+        return [];
+    }
+    return s.args;
+}
+
+fn K.is_tuple(self, t: i64) -> bool {
+    return t >= 0 && self.kind(t) == T_STRUCT && self.c.structs[self.c.types[t].a].tuple;
+}
+
+// The value constant `v` comes to.
+fn const_x(v: Val) -> X {
+    if v.kind == V_INT {
+        return leaf(kind: "int", ty: v.ty, text: "{v.i}");
+    }
+    if v.kind == V_FLOAT {
+        return leaf(kind: "float", ty: v.ty, text: "{v.f}");
+    }
+    if v.kind == V_BOOL {
+        var t: str = "false";
+        if v.b {
+            t = "true";
+        }
+        return leaf(kind: "bool", ty: v.ty, text: t);
+    }
+    return leaf(kind: "str", ty: v.ty, text: v.s);
+}
+
+// `e` checked; `hint` (-1: none) is the type wanted where one is known, which types `[]`, `[:]`
+// and tuples.
+fn K.expr_hint(self, e: Node, hint: i64) -> Kx {
+    let kind: str = e.kind;
+    if kind == "int" {
+        return Kx { k: self, x: leaf(kind: "int", ty: I64, text: e.text) };
+    }
+    if kind == "name" {
+        return self.name(e.kids[0]);
+    }
+    if kind == "binary" {
+        return self.binary(e);
+    }
+    if kind == "field" {
+        return self.field(e);
+    }
+    if kind == "call" {
+        return self.call(e);
+    }
+    if kind == "str" {
+        return Kx { k: self, x: leaf(kind: "str", ty: STR, text: e.text) };
+    }
+    if kind == "index" {
+        return self.index(e);
+    }
+    if kind == "float" {
+        if e.kids[0].kind == "none" {
+            return Kx { k: self, x: leaf(kind: "float", ty: F64, text: e.text) };
+        }
+        var k: K = self;
+        let u: Unitd = k.c.unit_expr(e.kids[0]);
+        k.c = u.c;
+        if !u.ok {
+            return Kx { k: k, x: err_x() };
+        }
+        let t: Typed = k.c.f64_of(u.dims);
+        k.c = t.c;
+        return Kx { k: k, x: leaf(kind: "float", ty: t.ty, text: e.text) };
+    }
+    if kind == "bool" {
+        return Kx { k: self, x: leaf(kind: "bool", ty: BOOL, text: e.text) };
+    }
+    if kind == "bytes" {
+        return Kx { k: self, x: leaf(kind: "bytes", ty: BYTES, text: e.text) };
+    }
+    if kind == "paren" {
+        return self.expr_hint(e: e.kids[0], hint: hint);
+    }
+    if kind == "unary" {
+        return self.unary(e);
+    }
+    if kind == "ifvalue" {
+        return self.if_value(e: e, hint: hint);
+    }
+    if kind == "interp" {
+        return self.interp(e);
+    }
+    if kind == "arraylit" {
+        return self.array_lit(e: e, hint: hint);
+    }
+    if kind == "tuplelit" {
+        return self.tuple_lit(e: e, hint: hint);
+    }
+    if kind == "map" {
+        return self.map_lit(e: e, hint: hint);
+    }
+    if kind == "slice" {
+        return self.slice(e);
+    }
+    if kind == "structlit" {
+        return self.struct_lit(e);
+    }
+    if kind == "result" {
+        return self.result(e);
+    }
+    panic("{kind} is beyond this layer");
+}
+
+// A name read as a value: a local; a constant, a function or a built-in (not a value: E0412); or
+// unknown.
+fn K.name(self, id: Node) -> Kx {
+    let n: str = id.text;
+    let l: i64 = self.b.lookup(n);
+    if l >= 0 {
+        var k: K = self;
+        k.b.meta[l].used = true;
+        return Kx { k: k, x: local_x(id: l, ty: k.b.tys[l]) };
+    }
+    var k: K = self.touch(n);
+    match k.c.consts.get(n) {
+        Some(c) => {
+            k.c.used_consts.set(key: n, value: true);
+            return Kx { k: k, x: const_x(c.value) };
+        }
+        None => {}
+    }
+    match k.c.funcs.get(n) {
+        Some(f) => { return k.fn_value(f); }
+        None => {}
+    }
+    let builtin: bool = k.std.builtins.has(n);
+    if builtin || k.c.generic_fns.has(n) {
+        var what: str = "a generic function";
+        if builtin {
+            what = "a built-in";
+        }
+        let d: Diag = diag(code: "E0412", start: id.start, end: id.end, message: "`{n}` is {what}, which is not a value").note("pass a function literal that calls it, such as fn(x: i64) -> i64 {{ return {n}(x); }}");
+        return Kx { k: k.err(d), x: err_x() };
+    }
+    return Kx { k: k.unknown_name(id), x: err_x() };
+}
+
+// Declared function `f` as a value.
+fn K.fn_value(self, f: i64) -> Kx {
+    let sig: Sig = self.c.sigs[f];
+    var params: [i64] = [];
+    var bad: bool = sig.ret == ERROR;
+    for p in sig.params {
+        params.push(p.ty);
+        if p.ty == ERROR {
+            bad = true;
+        }
+    }
+    if bad {
+        return Kx { k: self, x: err_x() };
+    }
+    var k: K = self;
+    let t: Typed = k.c.fn_of(
+        params: params,
+        ret: sig.ret,
+        effects: sig.effects,
+        no_alloc: sig.no_alloc,
+    );
+    k.c = t.c;
+    return Kx { k: k, x: num_x(kind: "fnref", ty: t.ty, n: f, text: "", kids: []) };
+}
+
+// `result` in an ensures clause: the local the function's value is held in.
+fn K.result(self, e: Node) -> Kx {
+    if !self.b.in_ensures {
+        return Kx {
+            k: self.err(diag(code: "E0322", start: e.start, end: e.end, message: "`result` is only valid in ensures clauses")),
+            x: err_x(),
+        };
+    }
+    let l: i64 = self.b.result_local;
+    if l < 0 {
+        return Kx {
+            k: self.err(diag(code: "E0322", start: e.start, end: e.end, message: "this function returns nothing, so there is no result")),
+            x: err_x(),
+        };
+    }
+    return Kx { k: self, x: local_x(id: l, ty: self.b.tys[l]) };
+}
+
+// `base.field`: a field of a struct (a variant of an enum named is left to a later layer).
+fn K.field(self, e: Node) -> Kx {
+    let base: Node = e.kids[0];
+    let field: Node = e.kids[1];
+    var k: K = self;
+    if base.kind == "name" && !k.b.sees(base.kids[0].text) {
+        // Whether it names an enum (or a generic one) is asked of the name, as an import's use.
+        k = k.touch(base.kids[0].text).touch(base.kids[0].text);
+    }
+    let got: Kx = k.expr(base);
+    k = got.k;
+    let t: i64 = got.x.ty;
+    let tk: i64 = k.kind(t);
+    if tk == T_STRUCT {
+        let sid: i64 = k.c.types[t].a;
+        let f: Kl = k.field_index(sid: sid, field: field);
+        if f.id < 0 {
+            return Kx { k: f.k, x: err_x() };
+        }
+        let ft: i64 = f.k.c.structs[sid].fields[f.id].ty;
+        return Kx { k: f.k, x: num_x(kind: "field", ty: ft, n: f.id, text: "", kids: [got.x]) };
+    }
+    if t == ERROR {
+        return Kx { k: k, x: err_x() };
+    }
+    var d: Diag = diag(
+        code: "E0306",
+        start: field.start,
+        end: field.end,
+        message: "{k.show(t)} has no fields",
+    );
+    if tk == T_ENUM {
+        d = d.note("read a variant's fields with match");
+    }
+    return Kx { k: k.err(d), x: err_x() };
+}
+
+// `base[index]` of an array or bytes.
+fn K.index(self, e: Node) -> Kx {
+    let base: Kx = self.expr(e.kids[0]);
+    let i: Kx = base.k.expect(e: e.kids[1], want: I64);
+    let k: K = i.k;
+    let t: i64 = base.x.ty;
+    let tk: i64 = k.kind(t);
+    if tk == T_ARRAY || tk == T_BYTES {
+        var elem: i64 = I64;
+        if tk == T_ARRAY {
+            elem = k.c.types[t].a;
+        }
+        var plain: str = "true";
+        if mutates(i.x) {
+            plain = "false";
+        }
+        return Kx {
+            k: k,
+            x: xn(kind: "index", ty: elem, text: "{k.site(e.start)} {plain}", kids: [base.x, i.x]),
+        };
+    }
+    if t == ERROR {
+        return Kx { k: k, x: err_x() };
+    }
+    var d: Diag = diag(
+        code: "E0302",
+        start: e.start,
+        end: e.end,
+        message: "only arrays and bytes can be indexed, not {k.show(t)}",
+    );
+    if t == STR {
+        d = d.note("strings are not indexed by position in Anvil");
+    }
+    return Kx { k: k.err(d), x: err_x() };
+}
+
+// `base[from..to]` of an array, str or bytes: a new value.
+fn K.slice(self, e: Node) -> Kx {
+    let base: Kx = self.expr(e.kids[0]);
+    let f: Kx = base.k.expect(e: e.kids[1], want: I64);
+    let to: Kx = f.k.expect(e: e.kids[2], want: I64);
+    var k: K = to.k;
+    let t: i64 = base.x.ty;
+    let tk: i64 = k.kind(t);
+    if tk == T_ARRAY || tk == T_STR || tk == T_BYTES {
+        k = k.note_alloc(start: e.start, end: e.end, what: "a slice");
+        return Kx {
+            k: k,
+            x: xn(kind: "slice", ty: t, text: k.site(e.start), kids: [base.x, f.x, to.x]),
+        };
+    }
+    if t == ERROR {
+        return Kx { k: k, x: err_x() };
+    }
+    let d: Diag = diag(
+        code: "E0302",
+        start: e.start,
+        end: e.end,
+        message: "only arrays, str and bytes can be sliced, not {k.show(t)}",
+    );
+    return Kx { k: k.err(d), x: err_x() };
+}
+
+// `if c { a } else { b }` as a value: each branch counted for coverage.
+fn K.if_value(self, e: Node, hint: i64) -> Kx {
+    let cond: Kx = self.expect(e: e.kids[0], want: BOOL);
+    let yes: Node = e.kids[1];
+    let no: Node = e.kids[2];
+    let then: Kx = cond.k.expr_hint(e: yes, hint: hint);
+    let otherwise: Kx = then.k.expect(e: no, want: then.x.ty);
+    var k: K = otherwise.k;
+    if then.x.ty == VOID {
+        k = k.err(diag(
+            code: "E0300",
+            start: yes.start,
+            end: yes.end,
+            message: "an `if` that gives a value needs one from each branch",
+        ));
+    }
+    let tb: Kl = k.branch_id(start: yes.start, end: yes.end, kind: "ThenValue");
+    let eb: Kl = tb.k.branch_id(start: no.start, end: no.end, kind: "ElseValue");
+    var tbt: str = "-";
+    if tb.id >= 0 {
+        tbt = "{tb.id}";
+    }
+    var ebt: str = "-";
+    if eb.id >= 0 {
+        ebt = "{eb.id}";
+    }
+    return Kx {
+        k: eb.k,
+        x: xn(kind: "cond", ty: then.x.ty, text: "{tbt} {ebt}", kids: [cond.x, then.x, otherwise.x]),
+    };
+}
+
+// `-x`, `!x` and `~x`.
+fn K.unary(self, e: Node) -> Kx {
+    let got: Kx = self.expr(e.kids[0]);
+    let t: i64 = got.x.ty;
+    if t == ERROR {
+        return Kx { k: got.k, x: err_x() };
+    }
+    let op: str = e.text;
+    let tk: i64 = got.k.kind(t);
+    if op == "-" && t == I64 {
+        let overflow: str = overflow_message(op: "-", site: got.k.site(e.start));
+        return Kx {
+            k: got.k,
+            x: xn(kind: "ineg", ty: I64, text: "", kids: [got.x, text_x(overflow)]),
+        };
+    }
+    if op == "-" && tk == T_F64 {
+        return Kx { k: got.k, x: xn(kind: "fneg", ty: t, text: "", kids: [got.x]) };
+    }
+    if op == "!" && t == BOOL {
+        return Kx { k: got.k, x: xn(kind: "not", ty: BOOL, text: "", kids: [got.x]) };
+    }
+    if op == "~" && t == I64 {
+        return Kx { k: got.k, x: xn(kind: "bitnot", ty: I64, text: "", kids: [got.x]) };
+    }
+    let d: Diag = diag(
+        code: "E0302",
+        start: e.start,
+        end: e.end,
+        message: "`{op}` is not defined for {got.k.show(t)}",
+    );
+    return Kx { k: got.k.err(d), x: err_x() };
+}
+
+// `"text {x} more"`: each part an i64, f64, bool or str (E0407).
+fn K.interp(self, e: Node) -> Kx {
+    var k: K = self;
+    var out: [X] = [];
+    var bad: bool = false;
+    for part in e.kids {
+        if part.kind == "lit" {
+            out.push(leaf(kind: "str", ty: STR, text: part.text));
+            continue;
+        }
+        let got: Kx = k.expr(part);
+        k = got.k;
+        let t: i64 = got.x.ty;
+        let tk: i64 = k.kind(t);
+        if t == ERROR {
+            bad = true;
+        } else if tk != T_I64 && tk != T_F64 && tk != T_BOOL && tk != T_STR && tk != T_PARAM {
+            bad = true;
+            k = k.err(diag(
+                code: "E0407",
+                start: part.start,
+                end: part.end,
+                message: "{k.show(t)} has no text form; only i64, f64, bool and str can be interpolated",
+            ));
+        }
+        out.push(got.x);
+    }
+    if bad {
+        return Kx { k: k, x: err_x() };
+    }
+    k = k.note_alloc(start: e.start, end: e.end, what: "interpolation");
+    return Kx { k: k, x: xn(kind: "interp", ty: STR, text: "", kids: out) };
+}
+
+// `[a, b]`: the element type from what is wanted, or else from the first element.
+fn K.array_lit(self, e: Node, hint: i64) -> Kx {
+    var k: K = self;
+    if hint == ERROR {
+        for el in e.kids {
+            k = k.expr(el).k;
+        }
+        return Kx { k: k, x: err_x() };
+    }
+    var elem: i64 = -1;
+    if hint >= 0 && k.kind(hint) == T_ARRAY {
+        elem = k.c.types[hint].a;
+    } else if e.kids.len() > 0 {
+        let first: Kx = k.expr(e.kids[0]);
+        k = first.k;
+        elem = first.x.ty;
+    } else {
+        let d: Diag = diag(code: "E0404", start: e.start, end: e.end, message: "the element type of `[]` cannot be inferred here").note("state the type: let xs: [i64] = [];");
+        return Kx { k: k.err(d), x: err_x() };
+    }
+    if elem == ERROR {
+        for el in e.kids {
+            k = k.expr(el).k;
+        }
+        return Kx { k: k, x: err_x() };
+    }
+    var vals: [X] = [];
+    for el in e.kids {
+        let got: Kx = k.expect(e: el, want: elem);
+        k = got.k;
+        vals.push(got.x);
+    }
+    k = k.note_alloc(start: e.start, end: e.end, what: "an array literal");
+    let t: Typed = k.c.array_of(elem);
+    k.c = t.c;
+    return Kx { k: k, x: xn(kind: "arraylit", ty: t.ty, text: "", kids: vals) };
+}
+
+// `(a, b)`: each part typed by what is wanted of it, when a tuple of as many parts is wanted.
+fn K.tuple_lit(self, e: Node, hint: i64) -> Kx {
+    var k: K = self;
+    var hints: [i64] = k.tuple_parts(hint);
+    if hints.len() != e.kids.len() {
+        hints = [];
+    }
+    var vals: [X] = [];
+    var types: [i64] = [];
+    var bad: bool = false;
+    for i in 0..e.kids.len() {
+        var got: Kx = Kx { k: k, x: err_x() };
+        if hints.len() > 0 {
+            got = k.expect(e: e.kids[i], want: hints[i]);
+        } else {
+            got = k.expr(e.kids[i]);
+        }
+        k = got.k;
+        vals.push(got.x);
+        types.push(got.x.ty);
+        if got.x.ty == ERROR {
+            bad = true;
+        }
+    }
+    if bad {
+        return Kx { k: k, x: err_x() };
+    }
+    let t: Typed = k.c.tuple_of(types);
+    k.c = t.c;
+    return Kx {
+        k: k,
+        x: num_x(kind: "structlit", ty: t.ty, n: k.c.types[t.ty].a, text: "", kids: vals),
+    };
+}
+
+// `[k: v, ...]`: the key and value types from what is wanted, or else from the first entry.
+fn K.map_lit(self, e: Node, hint: i64) -> Kx {
+    var k: K = self;
+    let entries: [Node] = e.kids;
+    if hint == ERROR {
+        for en in entries {
+            k = k.expr(en.kids[0]).k;
+            k = k.expr(en.kids[1]).k;
+        }
+        return Kx { k: k, x: err_x() };
+    }
+    var key: i64 = -1;
+    var value: i64 = -1;
+    var hinted: bool = false;
+    if hint >= 0 && k.kind(hint) == T_MAP {
+        key = k.c.types[hint].a;
+        value = k.c.types[hint].b;
+        hinted = true;
+    } else if entries.len() > 0 {
+        let kx: Kx = k.expr(entries[0].kids[0]);
+        let vx: Kx = kx.k.expr(entries[0].kids[1]);
+        k = vx.k;
+        key = kx.x.ty;
+        value = vx.x.ty;
+    } else {
+        let d: Diag = diag(code: "E0404", start: e.start, end: e.end, message: "the key and value types of `[:]` cannot be inferred here").note("state the type: let m: Map[str, i64] = [:];");
+        return Kx { k: k.err(d), x: err_x() };
+    }
+    var bad: bool = key == ERROR || value == ERROR;
+    if !bad && !hinted {
+        let first: Node = entries[0].kids[0];
+        let ok: Named = k.c.map_key(k: key, start: first.start, end: first.end);
+        k.c = ok.c;
+        bad = !ok.ok;
+    }
+    if bad {
+        var from: i64 = 1;
+        if hinted {
+            from = 0;
+        }
+        for i in from..entries.len() {
+            k = k.expr(entries[i].kids[0]).k;
+            k = k.expr(entries[i].kids[1]).k;
+        }
+        return Kx { k: k, x: err_x() };
+    }
+    var kids: [X] = [text_x(duplicate_key_message(k.site(e.start)))];
+    for en in entries {
+        let kx: Kx = k.expect(e: en.kids[0], want: key);
+        let vx: Kx = kx.k.expect(e: en.kids[1], want: value);
+        k = vx.k;
+        kids.push(kx.x);
+        kids.push(vx.x);
+    }
+    k = k.note_alloc(start: e.start, end: e.end, what: "a map literal");
+    let t: Typed = k.c.map_of(key: key, value: value);
+    k.c = t.c;
+    return Kx { k: k, x: xn(kind: "maplit", ty: t.ty, text: "", kids: kids) };
+}
+
+// ---- operators ----
+
+fn K.f64_x(self, kind: str, op: str, l: X, r: X, dims: Map[str, i64]) -> Kx {
+    var k: K = self;
+    let t: Typed = k.c.f64_of(dims);
+    k.c = t.c;
+    return Kx { k: k, x: xn(kind: kind, ty: t.ty, text: op, kids: [l, r]) };
+}
+
+fn cmp_x(op: str, l: X, r: X) -> X {
+    return xn(kind: "cmp", ty: BOOL, text: cmp_name(op), kids: [l, r]);
+}
+
+// `l op r`: arithmetic and comparisons of numbers (units kept and matched), joining and comparing
+// str, bytes and arrays, bit operations, and the comparisons of compound values.
+fn K.binary(self, e: Node) -> Kx {
+    let op: str = e.text;
+    let l: Node = e.kids[0];
+    let r: Node = e.kids[1];
+    let lx: Kx = self.expr(l);
+    var k: K = lx.k;
+    let lt: i64 = lx.x.ty;
+    let lk: i64 = k.kind(lt);
+    // `xs == []`: the left side gives the right its type.
+    var ry: Kx = Kx { k: k, x: err_x() };
+    if ((op == "==" || op == "!=") && (lk == T_ENUM || lk == T_ARRAY || lk == T_MAP || lk == T_STRUCT)) || (op == "+" && lk == T_ARRAY) {
+        ry = k.expr_hint(e: r, hint: lt);
+    } else {
+        ry = k.expr(r);
+    }
+    k = ry.k;
+    let rt: i64 = ry.x.ty;
+    let rk: i64 = k.kind(rt);
+    let a: X = lx.x;
+    let b: X = ry.x;
+    if lt == ERROR || rt == ERROR {
+        return Kx { k: k, x: err_x() };
+    }
+    if op == "^" {
+        var ls: str = k.text(start: l.start, end: l.end);
+        let rs: str = k.text(start: r.start, end: r.end);
+        if !plain_name(ls) {
+            ls = "(" + ls + ")";
+        }
+        let d: Diag = diag(code: "E0393", start: e.start, end: e.end, message: "`^` is not an operator in Anvil expressions").note("`^` is a power in units (m/s^2); exclusive or is a.xor(b), and a square is x * x").fixed(
+            kind: "changes_meaning",
+            description: "exclusive or",
+            edits: [Edit { start: e.start, end: e.end, text: "{ls}.xor({rs})" }],
+        );
+        return Kx { k: k.err(d), x: err_x() };
+    }
+    if op == "&" || op == "|" || op == "<<" || op == ">>" {
+        if lt == I64 && rt == I64 {
+            var name: str = "Shr";
+            if op == "&" {
+                name = "And";
+            } else if op == "|" {
+                name = "Or";
+            } else if op == "<<" {
+                name = "Shl";
+            }
+            return Kx {
+                k: k,
+                x: xn(kind: "bits", ty: I64, text: "{name} {k.site(e.start)}", kids: [a, b]),
+            };
+        }
+        var d: Diag = diag(code: "E0302", start: e.start, end: e.end, message: "`{op}` is not defined for {k.show(lt)} and {k.show(rt)}").note("bit operators take i64");
+        if lt == BOOL && rt == BOOL && (op == "&" || op == "|") {
+            var logical: str = "||";
+            var word: str = "or";
+            if op == "&" {
+                logical = "&&";
+                word = "and";
+            }
+            let text: str = k.text(start: l.start, end: l.end) + " " + logical + " " + k.text(
+                start: r.start,
+                end: r.end,
+            );
+            d = d.fixed(
+                kind: "changes_meaning",
+                description: "logical {word}: `{logical}`",
+                edits: [Edit { start: e.start, end: e.end, text: text }],
+            );
+        }
+        return Kx { k: k.err(d), x: err_x() };
+    }
+    if op == "+" && lk == T_ARRAY && lt == rt {
+        k = k.note_alloc(start: e.start, end: e.end, what: "joining arrays");
+        return Kx { k: k, x: xn(kind: "arrconcat", ty: lt, text: k.site(e.start), kids: [a, b]) };
+    }
+    if lt == BYTES && rt == STR && op == "+" {
+        k = k.note_alloc(start: e.start, end: e.end, what: "joining bytes");
+        return Kx {
+            k: k,
+            x: xn(kind: "strconcat", ty: BYTES, text: k.site(e.start), kids: [a, b]),
+        };
+    }
+    if lt == BYTES && rt == BYTES {
+        if op == "+" {
+            k = k.note_alloc(start: e.start, end: e.end, what: "joining bytes");
+            return Kx {
+                k: k,
+                x: xn(kind: "strconcat", ty: BYTES, text: k.site(e.start), kids: [a, b]),
+            };
+        }
+        if is_comparison(op) {
+            return Kx { k: k, x: cmp_x(op: op, l: a, r: b) };
+        }
+        let d: Diag = diag(code: "E0302", start: e.start, end: e.end, message: "`{op}` is not defined for bytes").note("bytes have + (joining) and the comparisons");
+        return Kx { k: k.err(d), x: err_x() };
+    }
+    if op == "==" || op == "!=" {
+        let lf: bool = k.has_fn(lt);
+        if lf || k.has_fn(rt) {
+            var holder: i64 = rt;
+            if lf {
+                holder = lt;
+            }
+            var what: str = ", and {k.show(holder)} holds one";
+            if lk == T_FN {
+                what = "";
+            }
+            let d: Diag = diag(code: "E0411", start: e.start, end: e.end, message: "functions cannot be compared{what}").note("two functions that compute the same thing are not equal values; compare what they return");
+            return Kx { k: k.err(d), x: err_x() };
+        }
+    }
+    let site: str = k.site(e.start);
+    if lt == STR && rt == STR {
+        if op == "+" {
+            k = k.note_alloc(start: e.start, end: e.end, what: "joining strings");
+            return Kx { k: k, x: xn(kind: "strconcat", ty: STR, text: site, kids: [a, b]) };
+        }
+        if is_comparison(op) {
+            return Kx { k: k, x: cmp_x(op: op, l: a, r: b) };
+        }
+    }
+    if op == "&&" || op == "||" {
+        if lt == BOOL && rt == BOOL {
+            var kind: str = "or";
+            if op == "&&" {
+                kind = "and";
+            }
+            return Kx { k: k, x: xn(kind: kind, ty: BOOL, text: "", kids: [a, b]) };
+        }
+    } else if lt == I64 && rt == I64 {
+        var name: str = "";
+        if op == "+" {
+            name = "Add";
+        } else if op == "-" {
+            name = "Sub";
+        } else if op == "*" {
+            name = "Mul";
+        } else if op == "/" {
+            name = "Div";
+        } else if op == "%" {
+            name = "Rem";
+        }
+        if name != "" {
+            let kids: [X] = [
+                a,
+                b,
+                text_x(overflow_message(op: op, site: site)),
+                text_x(div_zero_message(site)),
+            ];
+            return Kx { k: k, x: xn(kind: "iarith", ty: I64, text: name, kids: kids) };
+        }
+        return Kx { k: k, x: cmp_x(op: op, l: a, r: b) };
+    } else {
+        if lk == T_F64 && rk == T_F64 {
+            let ud: Map[str, i64] = k.c.types[lt].dims;
+            let vd: Map[str, i64] = k.c.types[rt].dims;
+            if op == "*" {
+                return k.f64_x(kind: "farith", op: "Mul", l: a, r: b, dims: unit_mul(a: ud, b: vd));
+            }
+            if op == "/" {
+                return k.f64_x(kind: "farith", op: "Div", l: a, r: b, dims: unit_div(a: ud, b: vd));
+            }
+            if op != "%" {
+                if lt != rt {
+                    var d: Diag = diag(
+                        code: "E0301",
+                        start: e.start,
+                        end: e.end,
+                        message: "`{op}` needs matching units, found {k.show(lt)} and {k.show(rt)}",
+                    );
+                    d = unit_fix(d: d, l: l, r: r, a: ud, c: vd);
+                    return Kx { k: k.err(d), x: err_x() };
+                }
+                if op == "+" {
+                    return Kx { k: k, x: xn(kind: "farith", ty: lt, text: "Add", kids: [a, b]) };
+                }
+                if op == "-" {
+                    return Kx { k: k, x: xn(kind: "farith", ty: lt, text: "Sub", kids: [a, b]) };
+                }
+                return Kx { k: k, x: cmp_x(op: op, l: a, r: b) };
+            }
+        }
+        if lt == BOOL && rt == BOOL && (op == "==" || op == "!=") {
+            return Kx { k: k, x: cmp_x(op: op, l: a, r: b) };
+        }
+        let compound: bool = lk == T_ARRAY || lk == T_STRUCT || lk == T_ENUM || lk == T_MAP || lk == T_PARAM;
+        if compound && lt == rt && (op == "==" || op == "!=") {
+            return Kx { k: k, x: cmp_x(op: op, l: a, r: b) };
+        }
+        if lt == rt && is_comparison(op) && (k.is_tuple(lt) || lk == T_ARRAY) {
+            if k.c.satisfies(t: lt, k: C_ORDERED) {
+                return Kx { k: k, x: cmp_x(op: op, l: a, r: b) };
+            }
+            let d: Diag = diag(code: "E0302", start: e.start, end: e.end, message: "`{op}` is not defined for {k.show(lt)}").note("a tuple or an array is ordered when every part or element is: i64, f64, str, bytes, or a tuple or an array of them");
+            return Kx { k: k.err(d), x: err_x() };
+        }
+        // i64 mixed with f64: the fixes of the integer side, as an f64 is wanted of it.
+        if op != "%" && ((lt == I64 && rk == T_F64) || (lk == T_F64 && rt == I64)) {
+            var side: Node = l;
+            var sx: X = a;
+            var want: i64 = rt;
+            if lk == T_F64 {
+                side = r;
+                sx = b;
+                want = lt;
+            }
+            let before: i64 = k.c.found.len();
+            let fixes: K = k.require(e: side, x: sx, want: want);
+            var d: Diag = diag(
+                code: "E0300",
+                start: e.start,
+                end: e.end,
+                message: "`{op}` cannot mix {k.show(lt)} and {k.show(rt)}; Anvil never converts implicitly",
+            );
+            if fixes.c.found.len() > before {
+                d.fixes = fixes.c.found[before].diag.fixes;
+            }
+            return Kx { k: k.err(d), x: err_x() };
+        }
+    }
+    var d: Diag = diag(
+        code: "E0302",
+        start: e.start,
+        end: e.end,
+        message: "`{op}` is not defined for {k.show(lt)} and {k.show(rt)}",
+    );
+    if op == "%" && lk == T_F64 {
+        d = d.note("% is only defined for i64");
+    } else if lt == STR || rt == STR {
+        d = d.note("build text with interpolation: \"{{a}} and {{b}}\"");
+    } else if lt == rt && (lk == T_STRUCT || lk == T_ENUM || lk == T_MAP) {
+        d = d.note("only i64, f64, str, bytes, and tuples and arrays of them are ordered; == and != compare any two values of one type");
+    }
+    return Kx { k: k.err(d), x: err_x() };
+}
+
+// Whether `s` is one word of letters, digits and `_` (bytes past ASCII count as letters).
+fn plain_name(s: str) -> bool {
+    let b: bytes = s.to_bytes();
+    for i in 0..b.len() {
+        let c: i64 = b[i];
+        let ok: bool = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128;
+        if !ok {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A bare float literal on one side of mismatched units may just lack its unit.
+fn unit_fix(d: Diag, l: Node, r: Node, a: Map[str, i64], c: Map[str, i64]) -> Diag {
+    if r.kind == "float" && r.kids[0].kind == "none" && c.len() == 0 {
+        let u: str = unit_text(a);
+        return d.fixed(
+            kind: "changes_meaning",
+            description: "give the literal the unit {u}",
+            edits: [Edit { start: r.end, end: r.end, text: "[{u}]" }],
+        );
+    }
+    if l.kind == "float" && l.kids[0].kind == "none" && a.len() == 0 {
+        let u: str = unit_text(c);
+        return d.fixed(
+            kind: "changes_meaning",
+            description: "give the literal the unit {u}",
+            edits: [Edit { start: l.end, end: l.end, text: "[{u}]" }],
+        );
+    }
+    return d;
+}
+
+// ---- struct literals ----
+
+fn K.exprs(self, es: [Node]) -> K {
+    var k: K = self;
+    for e in es {
+        k = k.expr(e).k;
+    }
+    return k;
+}
+
+// The values of a struct literal's fields, each `fieldinit` [name, value].
+fn values_of(fields: [Node]) -> [Node] {
+    var out: [Node] = [];
+    for f in fields {
+        out.push(f.kids[1]);
+    }
+    return out;
+}
+
+// `Name { a: x, b: y }`: every field given once, in declaration order (E0305).
+fn K.struct_lit(self, e: Node) -> Kx {
+    let name: Node = e.kids[0];
+    let fields: [Node] = e.kids[1].kids;
+    var k: K = self.touch(name.text);
+    let sid: i64 = k.c.struct_index.get(name.text) else {
+        if k.c.failed.has(name.text) {
+            return Kx { k: k.exprs(values_of(fields)), x: err_x() };
+        }
+        var d: Diag = diag(
+            code: "E0200",
+            start: name.start,
+            end: name.end,
+            message: "unknown struct `{name.text}`",
+        );
+        let s: str = closest(name: name.text, candidates: k.c.struct_index.keys());
+        if s != "" {
+            d = d.fixed(
+                kind: "changes_meaning",
+                description: "did you mean `{s}`?",
+                edits: [Edit { start: name.start, end: name.end, text: s }],
+            );
+        }
+        return Kx { k: k.err(d).exprs(values_of(fields)), x: err_x() };
+    };
+    let decl: [Field] = k.c.structs[sid].fields;
+    var ok: bool = true;
+    var by_name: Map[str, i64] = [:];
+    for i in 0..fields.len() {
+        let f: Node = fields[i].kids[0];
+        if by_name.has(f.text) {
+            k = k.err(diag(
+                code: "E0305",
+                start: f.start,
+                end: f.end,
+                message: "field `{f.text}` is given twice",
+            ));
+            ok = false;
+        }
+        by_name.set(key: f.text, value: i);
+        var declared: bool = false;
+        for d in decl {
+            if d.name == f.text {
+                declared = true;
+            }
+        }
+        if !declared {
+            k = k.field_index(sid: sid, field: f).k;
+            ok = false;
+        }
+    }
+    var missing: [str] = [];
+    for d in decl {
+        if !by_name.has(d.name) {
+            missing.push("`{d.name}`");
+        }
+    }
+    if missing.len() > 0 {
+        k = k.err(diag(
+            code: "E0305",
+            start: e.start,
+            end: e.end,
+            message: "struct `{name.text}` literal is missing {missing.join(", ")}",
+        ));
+        ok = false;
+    }
+    var in_order: bool = true;
+    var i: i64 = 0;
+    while i < fields.len() && i < decl.len() {
+        if fields[i].kids[0].text != decl[i].name {
+            in_order = false;
+        }
+        i = i + 1;
+    }
+    if ok && !in_order {
+        var text: [str] = [];
+        var names: [str] = [];
+        for d in decl {
+            let at: i64 = by_name.get(d.name) else {
+                panic("every field is given");
+            };
+            let f: Node = fields[at];
+            text.push(f.kids[0].text + ": " + k.text(start: f.kids[1].start, end: f.kids[1].end));
+            names.push(d.name);
+        }
+        let first: i64 = fields[0].kids[0].start;
+        let last: i64 = fields[fields.len() - 1].kids[1].end;
+        let d: Diag = diag(code: "E0305", start: e.start, end: e.end, message: "fields of `{name.text}` must be in declaration order").note("declared order: {names.join(", ")}").fix(
+            description: "reorder the fields",
+            start: first,
+            end: last,
+            text: text.join(", "),
+        );
+        k = k.err(d);
+        ok = false;
+    }
+    var vals: [X] = [];
+    for f in fields {
+        var want: i64 = -1;
+        for d in decl {
+            if want < 0 && d.name == f.kids[0].text {
+                want = d.ty;
+            }
+        }
+        if want >= 0 {
+            let got: Kx = k.expect(e: f.kids[1], want: want);
+            k = got.k;
+            vals.push(got.x);
+        } else {
+            k = k.expr(f.kids[1]).k;
+        }
+    }
+    if !ok {
+        return Kx { k: k, x: err_x() };
+    }
+    let t: Typed = k.c.struct_ty(sid);
+    k.c = t.c;
+    return Kx { k: k, x: num_x(kind: "structlit", ty: t.ty, n: sid, text: "", kids: vals) };
+}
+
+// ---- calls ----
+
+fn arg_values(args: [Node]) -> [Node] {
+    var out: [Node] = [];
+    for a in args {
+        out.push(a.kids[1]);
+    }
+    return out;
+}
+
+// The standard module with a public function `name`, or "" when none has one.
+fn K.std_module_with(self, name: str) -> str {
+    match self.std.fn_modules.get(name) {
+        Some(m) => { return m; }
+        None => { return ""; }
+    }
+}
+
+// `f(args)`: a declared function, or a local holding a function value.
+fn K.call(self, e: Node) -> Kx {
+    let callee: Node = e.kids[0];
+    let name: str = callee.text;
+    let args: [Node] = e.kids[1].kids;
+    if self.b.sees(name) {
+        return self.call_value(e: e, l: self.b.lookup(name));
+    }
+    var k: K = self.touch(name);
+    let fid: i64 = k.c.funcs.get(name) else {
+        if k.c.failed.has(name) {
+            return Kx { k: k.exprs(arg_values(args)), x: err_x() };
+        }
+        var d: Diag = diag(
+            code: "E0200",
+            start: callee.start,
+            end: callee.end,
+            message: "unknown function `{name}`",
+        );
+        let module: str = k.std_module_with(name);
+        if module != "" {
+            d = d.note("std.{module} has it: import std.{module}.{{{name}}};");
+        } else {
+            var cands: [str] = k.c.funcs.keys();
+            for b in k.std.builtin_list {
+                cands.push(b);
+            }
+            let s: str = closest(name: name, candidates: cands);
+            if s != "" {
+                d = d.fixed(
+                    kind: "changes_meaning",
+                    description: "did you mean `{s}`?",
+                    edits: [Edit { start: callee.start, end: callee.end, text: s }],
+                );
+            }
+        }
+        return Kx { k: k.err(d).exprs(arg_values(args)), x: err_x() };
+    };
+    let sig: Sig = k.c.sigs[fid];
+    for bit in 0..4 {
+        if ((sig.effects >> bit) & 1) == 1 {
+            k = k.note_effect(
+                bit: bit,
+                start: callee.start,
+                end: callee.end,
+                what: "calling `{name}`",
+            );
+        }
+    }
+    if !sig.no_alloc {
+        k = k.note_alloc_call(start: callee.start, end: callee.end, name: name, callee: fid);
+    }
+    var sig_at: i64 = -1;
+    if k.c.sig_at[fid].module == k.c.module {
+        sig_at = k.c.sig_at[fid].start;
+    }
+    let checked: Kok = k.check_args(
+        name: name,
+        call: e,
+        args: args,
+        params: sig.params,
+        sig_at: sig_at,
+    );
+    k = checked.k;
+    // A wrong count leaves the arguments without parameters to be checked against.
+    if args.len() != sig.params.len() {
+        return Kx { k: k.exprs(arg_values(args)), x: err_x() };
+    }
+    var vals: [X] = [];
+    for i in 0..args.len() {
+        let got: Kx = k.expect(e: args[i].kids[1], want: sig.params[i].ty);
+        k = got.k;
+        vals.push(got.x);
+    }
+    if !checked.ok {
+        return Kx { k: k, x: err_x() };
+    }
+    return Kx {
+        k: k,
+        x: num_x(kind: "call", ty: sig.ret, n: fid, text: k.site(e.start), kids: vals),
+    };
+}
+
+// The plain value of type `t` to change, where it has one ("" when it has none).
+fn K.plain_value(self, t: i64) -> str {
+    if t == I64 {
+        return "0";
+    }
+    if t == BOOL {
+        return "false";
+    }
+    if t == STR {
+        return "\"\"";
+    }
+    if t == BYTES {
+        return "b\"\"";
+    }
+    if self.kind(t) == T_ARRAY {
+        return "[]";
+    }
+    let shown: str = self.show(t);
+    if shown == "f64" {
+        return "0.0";
+    }
+    if shown.starts_with("Option[") {
+        return "None";
+    }
+    return "";
+}
+
+// For a call (`call`) that leaves out parameters and names the arguments it gives, the fix that
+// adds each one left out, in parameter order, with the plain value of its type; none when a type
+// has no such value or the arguments are not named in order.
+fn K.missing_args_fix(self, call: Node, args: [Node], params: [Field], d: Diag) -> Diag {
+    if args.len() >= params.len() {
+        return d;
+    }
+    let close: i64 = call.end - 1;
+    if params.len() == 1 {
+        let v: str = self.plain_value(params[0].ty);
+        if v == "" {
+            return d;
+        }
+        return d.fixed(
+            kind: "changes_meaning",
+            description: "add the argument: {v}",
+            edits: [Edit { start: close, end: close, text: v }],
+        );
+    }
+    var given: [i64] = [];
+    for a in args {
+        if a.kids[0].kind == "none" {
+            return d;
+        }
+        var at: i64 = -1;
+        for i in 0..params.len() {
+            if at < 0 && params[i].name == a.kids[0].text {
+                at = i;
+            }
+        }
+        if at < 0 {
+            return d;
+        }
+        given.push(at);
+    }
+    for i in 1..given.len() {
+        if given[i - 1] >= given[i] {
+            return d;
+        }
+    }
+    var edits: [Edit] = [];
+    var added: [str] = [];
+    for p in 0..params.len() {
+        var has: bool = false;
+        for g in given {
+            if g == p {
+                has = true;
+            }
+        }
+        if has {
+            continue;
+        }
+        let v: str = self.plain_value(params[p].ty);
+        if v == "" {
+            return d;
+        }
+        let pn: str = params[p].name;
+        added.push("{pn}: {v}");
+        var j: i64 = -1;
+        for i in 0..given.len() {
+            if j < 0 && given[i] > p {
+                j = i;
+            }
+        }
+        if j >= 0 {
+            let at: i64 = args[j].kids[0].start;
+            edits.push(Edit { start: at, end: at, text: "{pn}: {v}, " });
+        } else if args.len() == 0 && edits.len() == 0 {
+            edits.push(Edit { start: close, end: close, text: "{pn}: {v}" });
+        } else if args.len() == 0 {
+            edits.push(Edit { start: close, end: close, text: ", {pn}: {v}" });
+        } else {
+            let at: i64 = args[args.len() - 1].kids[1].end;
+            edits.push(Edit { start: at, end: at, text: ", {pn}: {v}" });
+        }
+    }
+    // Insertions at one place become one edit, so no order of applying them can swap them.
+    var merged: [Edit] = [];
+    for ed in edits {
+        let n: i64 = merged.len();
+        if n > 0 && merged[n - 1].start == ed.start && merged[n - 1].end == ed.end {
+            merged[n - 1].text = merged[n - 1].text + ed.text;
+        } else {
+            merged.push(ed);
+        }
+    }
+    return d.fixed(
+        kind: "changes_meaning",
+        description: "add the missing argument(s) with plain values to change: {added.join(", ")}",
+        edits: merged,
+    );
+}
+
+// The count and naming of a call's arguments, shared by functions: E0303 when the count is wrong
+// (ok false); E0304 when names are wrong (ok false, the count right). A function of one parameter
+// takes its argument unnamed; of more, every argument named, each once, in parameter order.
+fn K.check_args(self, name: str, call: Node, args: [Node], params: [Field], sig_at: i64) -> Kok {
+    var k: K = self;
+    if args.len() != params.len() {
+        var list: [str] = [];
+        for p in params {
+            list.push("{p.name}: {k.show(p.ty)}");
+        }
+        var d: Diag = diag(code: "E0303", start: call.start, end: call.end, message: "`{name}` takes {params.len()} argument(s), found {args.len()}").note_on(
+            text: "signature: {name}({list.join(", ")})",
+            at: sig_at,
+        );
+        d = k.missing_args_fix(call: call, args: args, params: params, d: d);
+        return Kok { k: k.err(d), ok: false };
+    }
+    var ok: bool = true;
+    if params.len() == 1 {
+        let n: Node = args[0].kids[0];
+        if n.kind != "none" {
+            ok = false;
+            let d: Diag = diag(code: "E0304", start: n.start, end: n.end, message: "`{name}` has one parameter, so the argument is not named").fix(
+                description: "remove the name",
+                start: n.start,
+                end: args[0].kids[1].start,
+                text: "",
+            );
+            k = k.err(d);
+        }
+    } else if params.len() >= 2 {
+        var unnamed: [i64] = [];
+        for i in 0..args.len() {
+            if args[i].kids[0].kind == "none" {
+                unnamed.push(i);
+            }
+        }
+        if unnamed.len() == args.len() {
+            ok = false;
+            var edits: [Edit] = [];
+            for i in 0..args.len() {
+                let at: i64 = args[i].kids[1].start;
+                edits.push(Edit { start: at, end: at, text: "{params[i].name}: " });
+            }
+            let d: Diag = diag(code: "E0304", start: call.start, end: call.end, message: "calls to `{name}` name every argument").fixed(
+                kind: "mechanical",
+                description: "name the arguments in parameter order",
+                edits: edits,
+            );
+            k = k.err(d);
+        } else if unnamed.len() > 0 {
+            ok = false;
+            let u: i64 = unnamed[0];
+            let v: Node = args[u].kids[1];
+            let p: str = params[u].name;
+            let d: Diag = diag(code: "E0304", start: v.start, end: v.end, message: "argument {u + 1} is not named").fix(
+                description: "name it `{p}`",
+                start: v.start,
+                end: v.start,
+                text: "{p}: ",
+            );
+            k = k.err(d);
+        } else {
+            var names: [str] = [];
+            var pnames: [str] = [];
+            for p in params {
+                pnames.push(p.name);
+            }
+            for a in args {
+                let n: Node = a.kids[0];
+                names.push(n.text);
+                if !holds(names: pnames, name: n.text) {
+                    ok = false;
+                    var d: Diag = diag(code: "E0304", start: n.start, end: n.end, message: "`{name}` has no parameter `{n.text}`").note("parameters: {pnames.join(", ")}");
+                    let s: str = closest(name: n.text, candidates: pnames);
+                    if s != "" {
+                        d = d.fixed(
+                            kind: "changes_meaning",
+                            description: "did you mean `{s}`?",
+                            edits: [Edit { start: n.start, end: n.end, text: s }],
+                        );
+                    }
+                    k = k.err(d);
+                }
+            }
+            if ok && names.sorted() != pnames.sorted() {
+                ok = false;
+                k = k.err(diag(
+                    code: "E0304",
+                    start: call.start,
+                    end: call.end,
+                    message: "each parameter is named exactly once",
+                ));
+            } else if ok && names != pnames {
+                ok = false;
+                var text: [str] = [];
+                for p in pnames {
+                    var v: Node = args[0].kids[1];
+                    var found: bool = false;
+                    for a in args {
+                        if !found && a.kids[0].text == p {
+                            v = a.kids[1];
+                            found = true;
+                        }
+                    }
+                    text.push("{p}: " + k.text(start: v.start, end: v.end));
+                }
+                let first: i64 = args[0].kids[0].start;
+                let last: i64 = args[args.len() - 1].kids[1].end;
+                let d: Diag = diag(code: "E0304", start: call.start, end: call.end, message: "named arguments must be in parameter order").note("parameter order: {pnames.join(", ")}").fix(
+                    description: "reorder the arguments",
+                    start: first,
+                    end: last,
+                    text: text.join(", "),
+                );
+                k = k.err(d);
+            }
+        }
+    }
+    return Kok { k: k, ok: ok };
+}
+
+// `f(x, y)` where `f` is local `l`: a function value, its arguments in order and unnamed.
+fn K.call_value(self, e: Node, l: i64) -> Kx {
+    let callee: Node = e.kids[0];
+    let name: str = callee.text;
+    let args: [Node] = e.kids[1].kids;
+    var k: K = self;
+    k.b.meta[l].used = true;
+    let ft: i64 = k.b.tys[l];
+    if k.kind(ft) != T_FN {
+        if ft != ERROR {
+            let d: Diag = diag(code: "E0413", start: callee.start, end: callee.end, message: "`{name}` is {k.show(ft)}, not a function").note("only a local holding a function value can be called by its name");
+            k = k.err(d);
+        }
+        return Kx { k: k.exprs(arg_values(args)), x: err_x() };
+    }
+    let f: Ty = k.c.types[ft];
+    var named: bool = false;
+    for a in args {
+        let n: Node = a.kids[0];
+        if n.kind != "none" {
+            named = true;
+            let d: Diag = diag(code: "E0304", start: n.start, end: n.end, message: "`{name}` is a function value, whose parameters have no names: pass arguments in order").fix(
+                description: "remove the name",
+                start: n.start,
+                end: a.kids[1].start,
+                text: "",
+            );
+            k = k.err(d);
+        }
+    }
+    if args.len() != f.params.len() {
+        let d: Diag = diag(code: "E0303", start: e.start, end: e.end, message: "`{name}` takes {f.params.len()} argument(s), found {args.len()}").note("its type: {k.show(ft)}");
+        return Kx { k: k.err(d).exprs(arg_values(args)), x: err_x() };
+    }
+    for bit in 0..4 {
+        if ((f.effects >> bit) & 1) == 1 {
+            k = k.note_effect(
+                bit: bit,
+                start: callee.start,
+                end: callee.end,
+                what: "calling `{name}`",
+            );
+        }
+    }
+    if !f.no_alloc {
+        k = k.note_alloc_call(start: callee.start, end: callee.end, name: name, callee: -1);
+    }
+    var vals: [X] = [local_x(id: l, ty: ft)];
+    var bad: bool = named;
+    for i in 0..args.len() {
+        let got: Kx = k.expect(e: args[i].kids[1], want: f.params[i]);
+        k = got.k;
+        vals.push(got.x);
+        if got.x.ty == ERROR {
+            bad = true;
+        }
+    }
+    if bad {
+        return Kx { k: k, x: err_x() };
+    }
+    return Kx { k: k, x: xn(kind: "callvalue", ty: f.a, text: k.site(e.start), kids: vals) };
+}
+
+// ---- statements ----
+
+struct Kv {
+    k: K,
+    v: [X],
+}
+
+// `body` (the statements of the block at `start..end`) with a marker first that counts its runs,
+// unless it is empty or in a test.
+fn K.marked(self, start: i64, end: i64, kind: str, body: [X]) -> Kv {
+    if body.len() == 0 {
+        return Kv { k: self, v: body };
+    }
+    let got: Kl = self.branch_id(start: start, end: end, kind: kind);
+    if got.id < 0 {
+        return Kv { k: got.k, v: body };
+    }
+    var out: [X] = [num_x(kind: "reached", ty: -1, n: got.id, text: "", kids: [])];
+    for s in body {
+        out.push(s);
+    }
+    return Kv { k: got.k, v: out };
+}
+
+// The statements of a block, in a scope of its own: E0323 for those after a `return`, `break` or
+// `continue`, the rest left unchecked.
+fn K.block(self, blk: Node) -> Kv {
+    var k: K = self.open_scope();
+    var out: [X] = [];
+    let stmts: [Node] = blk.kids;
+    var ended: i64 = -1;
+    for i in 0..stmts.len() {
+        let s: Node = stmts[i];
+        if ended >= 0 {
+            let last: Node = stmts[stmts.len() - 1];
+            let d: Diag = diag(code: "E0323", start: s.start, end: s.end, message: "unreachable code").note_on(text: "control never gets past this statement", at: stmts[ended].start).fixed(
+                kind: "changes_meaning",
+                description: "delete the unreachable statements",
+                edits: [Edit { start: s.start, end: last.end, text: "" }],
+            );
+            k = k.err(d);
+            break;
+        }
+        if s.kind == "return" || s.kind == "break" || s.kind == "continue" {
+            ended = i;
+        }
+        let got: Ks = k.stmt(s);
+        k = got.k;
+        if got.some {
+            for b in k.b.before {
+                out.push(b);
+            }
+            k.b.before = [];
+            out.push(got.s);
+        }
+    }
+    return Kv { k: k.close_scope(), v: out };
+}
+
+fn some(k: K, s: X) -> Ks {
+    return Ks { k: k, some: true, s: s };
+}
+
+fn none_s(k: K) -> Ks {
+    return Ks { k: k, some: false, s: text_x("") };
+}
+
+fn K.stmt(self, s: Node) -> Ks {
+    let kind: str = s.kind;
+    if kind == "let" {
+        let t: Typed = self.c.resolve(s.kids[3]);
+        var k: K = self;
+        k.c = t.c;
+        let v: Kx = k.value(e: s.kids[4], want: t.ty);
+        let name: Node = s.kids[2];
+        var m: Meta = meta(start: name.start, end: name.end, is_param: false, is_loop_var: false);
+        m.kw_start = s.kids[1].start;
+        m.kw_end = s.kids[1].end;
+        m.mutable = s.text == "var";
+        let l: Kl = v.k.declare_local(name: name, ty: t.ty, m: m);
+        return some(k: l.k, s: num_x(kind: "let", ty: -1, n: l.id, text: "", kids: [v.x]));
+    }
+    if kind == "assign" {
+        let target: Node = s.kids[1];
+        let p: Kp = self.place(target);
+        if !p.ok {
+            return none_s(p.k);
+        }
+        var k: K = p.k;
+        for step in p.path {
+            if step.text.starts_with("index") {
+                k = k.note_alloc(
+                    start: target.start,
+                    end: target.end,
+                    what: "assigning to an array element",
+                );
+                break;
+            }
+        }
+        let v: Kx = k.value(e: s.kids[2], want: p.ty);
+        let text: str = v.k.site(s.start);
+        return some(
+            k: v.k,
+            s: num_x(kind: "assign", ty: -1, n: p.local, text: text, kids: [st(kind: "path", text: "", kids: p.path), v.x]),
+        );
+    }
+    if kind == "exprstmt" {
+        let e: Node = s.kids[1];
+        if e.kind != "call" && e.kind != "method" {
+            // Checked for what it says of its parts, but only this error is told.
+            let errors: i64 = self.c.found.len();
+            var k: K = self.expr(e).k;
+            k.c.found = k.c.found[0..errors];
+            return none_s(k.err(diag(
+                code: "E0392",
+                start: e.start,
+                end: e.end,
+                message: "this expression does nothing; only calls can be statements",
+            )));
+        }
+        let got: Kx = self.expr(e);
+        var k: K = got.k;
+        let t: i64 = got.x.ty;
+        if t != VOID && t != ERROR && got.x.kind != "pop" {
+            let shown: str = k.show(t);
+            let d: Diag = diag(code: "E0392", start: e.start, end: e.end, message: "the {shown} returned by this call is dropped").fixed(
+                kind: "changes_meaning",
+                description: "bind it to a name",
+                edits: [Edit { start: e.start, end: e.start, text: "let _unused: {shown} = " }],
+            );
+            k = k.err(d);
+        }
+        return some(k: k, s: st(kind: "expr", text: "", kids: [got.x]));
+    }
+    if kind == "if" {
+        let c: Kx = self.condition(s.kids[1]);
+        let then: Node = s.kids[2];
+        let t: Kv = c.k.block(then);
+        let tm: Kv = t.k.marked(start: then.start, end: then.end, kind: "Then", body: t.v);
+        var k: K = tm.k;
+        var otherwise: [X] = [];
+        let e: Node = s.kids[3];
+        if e.kind == "elseblock" {
+            let blk: Node = e.kids[0];
+            let got: Kv = k.block(blk);
+            let em: Kv = got.k.marked(start: blk.start, end: blk.end, kind: "Else", body: got.v);
+            k = em.k;
+            otherwise = em.v;
+        } else if e.kind != "none" {
+            let got: Ks = k.stmt(e);
+            k = got.k;
+            if got.some {
+                otherwise.push(got.s);
+            }
+        }
+        let parts: [X] = [
+            c.x,
+            st(kind: "then", text: "", kids: tm.v),
+            st(kind: "else", text: "", kids: otherwise),
+        ];
+        return some(k: k, s: st(kind: "if", text: "", kids: parts));
+    }
+    if kind == "while" {
+        let c: Kx = self.condition(s.kids[1]);
+        var k: K = c.k;
+        k.b.loop_depth = k.b.loop_depth + 1;
+        let blk: Node = s.kids[2];
+        let body: Kv = k.block(blk);
+        let m: Kv = body.k.marked(start: blk.start, end: blk.end, kind: "Loop", body: body.v);
+        k = m.k;
+        k.b.loop_depth = k.b.loop_depth - 1;
+        return some(
+            k: k,
+            s: st(kind: "while", text: "", kids: [c.x, st(kind: "body", text: "", kids: m.v)]),
+        );
+    }
+    if kind == "for" {
+        return self.for_range(s);
+    }
+    if kind == "foreach" {
+        return self.for_each(s);
+    }
+    if kind == "return" {
+        let v: Node = s.kids[1];
+        let ret: i64 = self.b.ret;
+        if v.kind == "none" && ret == VOID {
+            return some(k: self, s: st(kind: "return", text: "", kids: []));
+        }
+        if ret == VOID {
+            let d: Diag = diag(code: "E0321", start: v.start, end: v.end, message: "this function has no return type, so return takes no value").fixed(
+                kind: "changes_meaning",
+                description: "drop the value",
+                edits: [Edit { start: s.start + 6, end: v.end, text: "" }],
+            );
+            return none_s(self.err(d));
+        }
+        if v.kind == "none" {
+            return none_s(self.err(diag(
+                code: "E0321",
+                start: s.start,
+                end: s.end,
+                message: "this function must return a {self.show(ret)}",
+            )));
+        }
+        let got: Kx = self.value(e: v, want: ret);
+        return some(k: got.k, s: st(kind: "return", text: "", kids: [got.x]));
+    }
+    if kind == "break" || kind == "continue" {
+        if self.b.loop_depth == 0 {
+            return none_s(self.err(diag(
+                code: "E0370",
+                start: s.start,
+                end: s.end,
+                message: "break and continue only work inside a loop",
+            )));
+        }
+        return some(k: self, s: st(kind: kind, text: "", kids: []));
+    }
+    panic("{kind} is beyond this layer");
+}
+
+// `for i in start..end` (counting down when reversed: the ends held once, start then end, and a
+// counter from the end that steps down before each round, so `continue` steps too).
+fn K.for_range(self, s: Node) -> Ks {
+    let reversed: bool = s.text == "reversed";
+    let s0: Kx = self.expect(e: s.kids[2], want: I64);
+    let e0: Kx = s0.k.expect(e: s.kids[3], want: I64);
+    var k: K = e0.k;
+    var from: X = s0.x;
+    var to: X = e0.x;
+    var lo: i64 = -1;
+    var at: i64 = -1;
+    var ends: [X] = [];
+    if reversed {
+        let a: Kl = k.hidden(I64);
+        let b: Kl = a.k.hidden(I64);
+        k = b.k;
+        lo = a.id;
+        at = b.id;
+        ends.push(num_x(kind: "let", ty: -1, n: lo, text: "", kids: [from]));
+        ends.push(num_x(kind: "let", ty: -1, n: at, text: "", kids: [to]));
+        from = local_x(id: lo, ty: I64);
+        to = local_x(id: at, ty: I64);
+    }
+    k = k.open_scope();
+    let var_name: Node = s.kids[1];
+    let l: Kl = k.declare_local(
+        name: var_name,
+        ty: I64,
+        m: meta(start: var_name.start, end: var_name.end, is_param: false, is_loop_var: true),
+    );
+    k = l.k;
+    k.b.loop_depth = k.b.loop_depth + 1;
+    let blk: Node = s.kids[4];
+    let body: Kv = k.block(blk);
+    let m: Kv = body.k.marked(start: blk.start, end: blk.end, kind: "Loop", body: body.v);
+    k = m.k;
+    k.b.loop_depth = k.b.loop_depth - 1;
+    k = k.close_scope();
+    for x in ends {
+        k.b.before.push(x);
+    }
+    if reversed {
+        let site: str = k.site(s.start);
+        let less: X = xn(
+            kind: "iarith",
+            ty: I64,
+            text: "Sub",
+            kids: [local_x(id: at, ty: I64), leaf(kind: "int", ty: I64, text: "1"), text_x(overflow_message(op: "-", site: site)), text_x("")],
+        );
+        var round: [X] = [
+            num_x(kind: "assign", ty: -1, n: at, text: site, kids: [st(kind: "path", text: "", kids: []), less]),
+            num_x(kind: "let", ty: -1, n: l.id, text: "", kids: [local_x(id: at, ty: I64)]),
+        ];
+        for x in m.v {
+            round.push(x);
+        }
+        let more: X = xn(kind: "cmp", ty: BOOL, text: "Gt", kids: [to, from]);
+        return some(
+            k: k,
+            s: st(kind: "while", text: "", kids: [more, st(kind: "body", text: "", kids: round)]),
+        );
+    }
+    return some(
+        k: k,
+        s: num_x(kind: "for", ty: -1, n: l.id, text: "", kids: [from, to, st(kind: "body", text: "", kids: m.v)]),
+    );
+}
+
+// `for x in xs` over an array: a snapshot held in a hidden local.
+fn K.for_each(self, s: Node) -> Ks {
+    let iter: Node = s.kids[3];
+    let it: Kx = self.expr(iter);
+    var k: K = it.k;
+    let t: i64 = it.x.ty;
+    var elem: i64 = ERROR;
+    if k.kind(t) == T_ARRAY {
+        elem = k.c.types[t].a;
+    } else if t != ERROR {
+        var d: Diag = diag(
+            code: "E0300",
+            start: iter.start,
+            end: iter.end,
+            message: "for loops run over an array or a range start..end, not {k.show(t)}",
+        );
+        if k.kind(t) == T_MAP {
+            d = d.note("loop over its keys or values: for k in m.keys() {{ }}");
+        }
+        if t == BYTES {
+            d = d.note("loop by index: for i in 0..b.len() {{ }}, or over b.to_array()");
+        }
+        if t == STR {
+            d = d.note("loop over its characters: for c in s.chars() {{ }}");
+        }
+        k = k.err(d);
+    }
+    let held: Kl = k.hidden(t);
+    k = held.k.open_scope();
+    let var_name: Node = s.kids[1];
+    let l: Kl = k.declare_local(
+        name: var_name,
+        ty: elem,
+        m: meta(start: var_name.start, end: var_name.end, is_param: false, is_loop_var: true),
+    );
+    k = l.k;
+    k.b.loop_depth = k.b.loop_depth + 1;
+    let blk: Node = s.kids[4];
+    let body: Kv = k.block(blk);
+    let m: Kv = body.k.marked(start: blk.start, end: blk.end, kind: "Loop", body: body.v);
+    k = m.k;
+    k.b.loop_depth = k.b.loop_depth - 1;
+    k = k.close_scope();
+    return some(
+        k: k,
+        s: st(kind: "foreach", text: "{l.id} {held.id}", kids: [it.x, st(kind: "body", text: "", kids: m.v)]),
+    );
+}
+
+// Whether a function whose body is `stmts` cannot reach its end: a `return`, a `while true` that
+// does not break out, or an `if` whose every branch cannot (`exit` and `panic` are built-ins, left
+// to a later layer).
+fn always_returns(stmts: [Node]) -> bool {
+    for s in stmts {
+        let k: str = s.kind;
+        if k == "return" {
+            return true;
+        }
+        if k == "while" && s.kids[1].kind == "bool" && s.kids[1].text == "true" && !breaks_out(s.kids[2].kids) {
+            return true;
+        }
+        if k == "exprstmt" && s.kids[1].kind == "call" {
+            let callee: str = s.kids[1].kids[0].text;
+            if callee == "exit" || callee == "panic" {
+                return true;
+            }
+        }
+        if k == "if" && s.kids[3].kind != "none" && always_returns(s.kids[2].kids) {
+            let e: Node = s.kids[3];
+            if e.kind == "elseblock" {
+                if always_returns(e.kids[0].kids) {
+                    return true;
+                }
+            } else if always_returns([e]) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Whether a `break` in `stmts` leaves the loop they are the body of.
+fn breaks_out(stmts: [Node]) -> bool {
+    for s in stmts {
+        if s.kind == "break" {
+            return true;
+        }
+        if s.kind == "if" {
+            if breaks_out(s.kids[2].kids) {
+                return true;
+            }
+            let e: Node = s.kids[3];
+            if e.kind == "elseblock" && breaks_out(e.kids[0].kids) {
+                return true;
+            }
+            if e.kind == "if" && breaks_out([e]) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// ---- functions and tests ----
+
+// The standard modules' names and texts, for the note of an unknown function one of them has.
+pub struct Std {
+    fn_modules: Map[str, str],
+    builtins: Map[str, bool],
+    builtin_list: [str],
+}
+
+// The `allow` lines of an item that count: a known lint, a reason, the first of each lint.
+fn allowed(decls: [Node]) -> [X] {
+    var out: [X] = [];
+    var seen: [str] = [];
+    let lints: [str] = ["untested", "unreached", "contract", "undocumented", "mutants"];
+    for a in decls {
+        let lint: str = a.kids[0].text;
+        if holds(names: lints, name: lint) && !blank_text(a.text) && !holds(names: seen, name: lint) {
+            seen.push(lint);
+            out.push(text_x("{lint} {a.text}"));
+        }
+    }
+    return out;
+}
+
+fn blank_text(text: str) -> bool {
+    return text.trim() == "";
+}
+
+// The locals of a body, one line each.
+fn K.locals_x(self) -> X {
+    var out: [X] = [];
+    for i in 0..self.b.names.len() {
+        out.push(X {
+            kind: "local_line",
+            ty: self.b.tys[i],
+            text: "{i} {self.b.names[i]}",
+            kids: [],
+            n: -1,
+        });
+    }
+    return st(kind: "locals", text: "", kids: out);
+}
+
+fn K.effects_x(self, effects: i64) -> X {
+    return st(kind: "effects", text: effects_text(effects).join(", "), kids: []);
+}
+
+// A contract clause: `e` checked as a `want`, with the message its failure gives.
+fn K.check_x(self, e: Node, want: i64, what: str) -> Kx {
+    let got: Kx = self.expect(e: e, want: want);
+    let message: str = "{what} at {got.k.site(e.start)}: {got.k.text(start: e.start, end: e.end)}";
+    return Kx { k: got.k, x: st(kind: "check", text: message, kids: [got.x]) };
+}
+
+struct Cx {
+    c: Ck,
+    x: X,
+}
+
+// The body of function `d` (signature `id`, named `name` in the IR), checked: its parameters, its
+// contracts (which cannot have effects), then its block; E0320 when its end can be reached and it
+// returns a value; its locals and effects finished.
+fn func_at(ck: Ck, d: Node, id: i64, name: str, src: Source, std: Std) -> Cx {
+    let sig: Sig = ck.sigs[id];
+    let ret: i64 = sig.ret;
+    var body: Body = new_body(
+        c: ck,
+        ret: ret,
+        effects: sig.effects,
+        listed: d.kids[4].kids,
+        uses_span: d.kids[5],
+        uses_insert: d.kids[6],
+        no_alloc: d.kids[7],
+    );
+    body.owner = d.kids[0].start;
+    var k: K = K { c: ck, b: body, src: src, std: std };
+    var params: [str] = [];
+    let ps: [Node] = d.kids[2].kids;
+    for i in 0..ps.len() {
+        let pn: Node = ps[i].kids[0];
+        let l: Kl = k.declare_local(
+            name: pn,
+            ty: sig.params[i].ty,
+            m: meta(start: pn.start, end: pn.end, is_param: true, is_loop_var: false),
+        );
+        k = l.k;
+        params.push("{l.id}");
+    }
+    k.b.in_contract = true;
+    var required: [X] = [];
+    for e in d.kids[9].kids {
+        let got: Kx = k.check_x(e: e, want: BOOL, what: "requires failed");
+        k = got.k;
+        required.push(got.x);
+    }
+    var ensured: [X] = [];
+    if d.kids[10].kids.len() > 0 && ret != VOID {
+        let at: Node = d.kids[0];
+        k.b.result_local = k.b.names.len();
+        k.b.names.push("result");
+        k.b.tys.push(ret);
+        var m: Meta = meta(start: at.start, end: at.end, is_param: false, is_loop_var: false);
+        m.used = true;
+        k.b.meta.push(m);
+    }
+    k.b.in_ensures = true;
+    for e in d.kids[10].kids {
+        let got: Kx = k.check_x(e: e, want: BOOL, what: "ensures failed");
+        k = got.k;
+        ensured.push(got.x);
+    }
+    k.b.in_ensures = false;
+    var stepped: [X] = [];
+    if d.kids[11].kind != "none" {
+        let got: Kx = k.check_x(e: d.kids[11], want: I64, what: "its steps bound");
+        k = got.k;
+        stepped.push(got.x);
+    }
+    var allocated: [X] = [];
+    if d.kids[12].kind != "none" {
+        let got: Kx = k.check_x(e: d.kids[12], want: I64, what: "its allocs bound");
+        k = got.k;
+        allocated.push(got.x);
+    }
+    k.b.in_contract = false;
+    let blk: Node = d.kids[13];
+    let got: Kv = k.block(blk);
+    k = got.k.close_scope();
+    if ret != VOID && ret != ERROR && !always_returns(blk.kids) {
+        let d2: Diag = diag(code: "E0320", start: blk.end - 1, end: blk.end, message: "`{d.kids[0].text}` must return {k.show(ret)} on every path").note("the end of the function body can be reached without a return");
+        k = k.err(d2);
+    }
+    k = k.finish_locals().check_effect_usage();
+    // The allow lines are checked again for their errors: the declarations read only the constants'.
+    k.c = k.c.allows(decls: d.kids[14].kids, item_start: d.start);
+    var held: str = "-";
+    if k.b.result_local >= 0 {
+        held = "{k.b.result_local}";
+    }
+    let head: X = text_x("module {k.c.module} at {d.kids[0].start} {d.kids[0].end} sample false instance false external false");
+    let kids: [X] = [
+        head,
+        st(kind: "allows", text: "", kids: allowed(d.kids[14].kids)),
+        st(kind: "params", text: params.join(" "), kids: []),
+        X { kind: "ret", ty: ret, text: "", kids: [], n: -1 },
+        k.effects_x(sig.effects),
+        st(kind: "requires", text: "", kids: required),
+        st(kind: "ensures", text: "", kids: ensured),
+        st(kind: "steps", text: "", kids: stepped),
+        st(kind: "allocs", text: "", kids: allocated),
+        st(kind: "result", text: held, kids: []),
+        st(kind: "captures", text: "-", kids: []),
+        k.locals_x(),
+        st(kind: "body", text: "", kids: got.v),
+    ];
+    return Cx { c: k.c, x: st(kind: "fn", text: "{id} {name}", kids: kids) };
+}
+
+// A number known before the program runs: an int literal (a constant is one), or one negated.
+fn known(e: X) -> Option[i64] {
+    if e.kind == "int" {
+        return e.text.parse_i64();
+    }
+    if e.kind == "ineg" {
+        let v: i64 = known(e.kids[0])?;
+        if v == -9223372036854775807 - 1 {
+            return None;
+        }
+        return Some(-v);
+    }
+    return None;
+}
+
+// Test `t` (a `test` node), checked: its inputs (each of a range of numbers known before it runs,
+// or generated: never a function), then its block.
+fn check_test(ck: Ck, t: Node, src: Source, std: Std) -> Cx {
+    let fx: Fx = ck.effects(t.kids[3].kids);
+    let none: Node = Node { kind: "none", start: 0, end: 0, text: "", kids: [] };
+    var k: K = K {
+        c: fx.c,
+        b: new_body(c: fx.c, ret: VOID, effects: fx.effects, listed: t.kids[3].kids, uses_span: t.kids[4], uses_insert: t.kids[5], no_alloc: none),
+        src: src,
+        std: std,
+    };
+    var inputs: [str] = [];
+    var ranges: [X] = [];
+    let ps: [Node] = t.kids[1].kids;
+    for i in 0..ps.len() {
+        let got: Kin = k.test_input(p: ps[i], range: t.kids[2].kids[i]);
+        k = got.k;
+        inputs.push("{got.id}");
+        ranges.push(got.range);
+    }
+    let got: Kv = k.block(t.kids[6]);
+    k = got.k.close_scope().finish_locals().check_effect_usage();
+    let kids: [X] = [
+        st(kind: "inputs", text: inputs.join(" "), kids: []),
+        st(kind: "ranges", text: "", kids: ranges),
+        k.effects_x(fx.effects),
+        k.locals_x(),
+        st(kind: "body", text: "", kids: got.v),
+    ];
+    return Cx { c: k.c, x: st(kind: "test", text: t.text, kids: kids) };
+}
+
+// An input of a property test: its type, its range (each end a number known before the test runs,
+// below the other) or none, never a function; then its local.
+struct Kin {
+    k: K,
+    id: i64,
+    range: X,
+}
+
+fn K.test_input(self, p: Node, range: Node) -> Kin {
+    var k: K = self;
+    var line: X = text_x("-");
+    let rt: Typed = k.c.resolve(p.kids[1]);
+    k.c = rt.c;
+    var ty: i64 = rt.ty;
+    if range.kind != "none" {
+        let lo: Node = range.kids[0];
+        let hi: Node = range.kids[1];
+        let a: Kx = k.expr(lo);
+        let c: Kx = a.k.expr(hi);
+        k = c.k;
+        var got: str = "-";
+        if ty == I64 {
+            match known(a.x) {
+                Some(av) => {
+                    match known(c.x) {
+                        Some(cv) => {
+                            if av < cv {
+                                got = "{av} {cv}";
+                            } else {
+                                k = k.err(diag(
+                                    code: "E0300",
+                                    start: lo.start,
+                                    end: hi.end,
+                                    message: "the range has no values: its end must be above its start",
+                                ));
+                            }
+                        }
+                        None => { k = k.not_known(lo: lo, hi: hi); }
+                    }
+                }
+                None => { k = k.not_known(lo: lo, hi: hi); }
+            }
+        } else {
+            let d: Diag = diag(code: "E0300", start: p.kids[1].start, end: p.kids[1].end, message: "a range draws i64 inputs, not {k.show(ty)}").note("for other types, a sample fn makes the values: see Tests");
+            k = k.err(d);
+        }
+        line = text_x(got);
+    }
+    if k.has_fn(ty) {
+        let d: Diag = diag(code: "E0414", start: p.kids[1].start, end: p.kids[1].end, message: "a property test cannot generate {k.show(ty)}").note("inputs are generated values; a function is not one: write a plain test that passes the functions to check");
+        k = k.err(d);
+        ty = ERROR;
+    }
+    let pn: Node = p.kids[0];
+    let l: Kl = k.declare_local(
+        name: pn,
+        ty: ty,
+        m: meta(start: pn.start, end: pn.end, is_param: true, is_loop_var: false),
+    );
+    return Kin { k: l.k, id: l.id, range: line };
+}
+
+fn K.not_known(self, lo: Node, hi: Node) -> K {
+    let d: Diag = diag(code: "E0300", start: lo.start, end: hi.end, message: "the ends of an input's range are whole numbers known before it runs").note("write numbers or constants: for all year: i64 in 1..10000");
+    return self.err(d);
+}
+
+// ---- modules ----
+
+// A module checked to the end of its bodies: the checker after it, its functions and (the root's)
+// its tests, and main's signature (-1: none).
+struct Checked {
+    c: Ck,
+    funcs: [X],
+    tests: [X],
+    main: i64,
+}
+
+// E0604 for each name the root imports and never uses, the fix taking it out (with its import
+// when it is the only name).
+fn unused_imports(ck: Ck, imports: [Node], src: Source) -> Ck {
+    var c: Ck = ck;
+    for k in 0..imports.len() {
+        let imp: Node = imports[k];
+        let names: [Node] = imp.kids[1].kids;
+        for i in 0..names.len() {
+            let n: Node = names[i];
+            var by: i64 = -1;
+            match c.imported.get(n.text) {
+                Some(imp_at) => { by = imp_at.k; }
+                None => {}
+            }
+            if by != k || c.touched.has(n.text) {
+                continue;
+            }
+            var start: i64 = 0;
+            var end: i64 = 0;
+            if names.len() == 1 {
+                start = imp.start;
+                end = imp.end;
+                while end < src.b.len() && (src.b[end] == 32 || src.b[end] == 9) {
+                    end = end + 1;
+                }
+                if end < src.b.len() && src.b[end] == 10 {
+                    end = end + 1;
+                }
+            } else if i + 1 < names.len() {
+                start = n.start;
+                end = names[i + 1].start;
+            } else {
+                start = names[i - 1].end;
+                end = n.end;
+            }
+            let d: Diag = diag(code: "E0604", start: n.start, end: n.end, message: "`{n.text}` is imported but never used").fix(
+                description: "remove it from the import",
+                start: start,
+                end: end,
+                text: "",
+            );
+            c = c.err(d);
+        }
+    }
+    return c;
+}
+
+// Checks module `m` of the program: its declarations, then the body of each of its functions in
+// order and, in the root, its tests (each named once), main's signature, the names it imports and
+// the constants it declares that are never used; in another module, that it defines no main.
+fn check_module(ck: Ck, p: Program, m: i64, std: Std) -> Checked {
+    let sig_base: i64 = ck.sigs.len();
+    var c: Ck = ck.declare_module(p: p, m: m, want_lines: false).c;
+    let tree: Node = p.trees[m];
+    let src: Source = p.sources[m];
+    var funcs: [X] = [];
+    var tests: [X] = [];
+    var imports: [Node] = [];
+    var consts: [Node] = [];
+    var test_decls: [Node] = [];
+    var main_decl: Node = Node { kind: "none", start: 0, end: 0, text: "", kids: [] };
+    var k: i64 = 0;
+    for item in tree.kids {
+        if item.kind == "import" {
+            imports.push(item);
+        } else if item.kind == "const" {
+            consts.push(item);
+        } else if item.kind == "test" {
+            test_decls.push(item);
+        } else if item.kind == "fn" && item.kids[1].kids.len() == 0 {
+            var name: str = item.kids[0].text;
+            if main_decl.kind == "none" && name == "main" {
+                main_decl = item;
+            }
+            if item.kids[16].kind != "none" {
+                name = item.kids[16].kids[0].text + "." + name;
+            }
+            if p.names[m] != "" {
+                name = p.names[m] + "." + name;
+            }
+            let got: Cx = func_at(ck: c, d: item, id: sig_base + k, name: name, src: src, std: std);
+            c = got.c;
+            funcs.push(got.x);
+            k = k + 1;
+        }
+    }
+    var main: i64 = -1;
+    if m == 0 {
+        var seen: Map[str, i64] = [:];
+        for t in test_decls {
+            let at: Node = t.kids[0];
+            match seen.get(t.text) {
+                Some(prev) => {
+                    let d: Diag = diag(code: "E0201", start: at.start, end: at.end, message: "test \"{t.text}\" is declared twice").note_on(
+                        text: "first declared here",
+                        at: prev,
+                    );
+                    c = c.err(d);
+                }
+                None => {}
+            }
+            seen.set(key: t.text, value: at.start);
+            let got: Cx = check_test(ck: c, t: t, src: src, std: std);
+            c = got.c;
+            tests.push(got.x);
+        }
+        match c.funcs.get("main") {
+            Some(f) => {
+                if c.sig_at[f].module == 0 {
+                    main = f;
+                    let sig: Sig = c.sigs[f];
+                    if sig.params.len() > 0 || (sig.ret != VOID && sig.ret != I64 && sig.ret != ERROR) {
+                        let at: SigAt = c.sig_at[f];
+                        c = c.err(diag(
+                            code: "E0350",
+                            start: at.start,
+                            end: at.end,
+                            message: "main takes no parameters and returns nothing or i64",
+                        ));
+                    }
+                }
+            }
+            None => {}
+        }
+    } else if main_decl.kind != "none" {
+        let at: Node = main_decl.kids[0];
+        let d: Diag = diag(code: "E0606", start: at.start, end: at.end, message: "module `{p.names[m]}` defines main").note("only the program's root file defines main; this file is imported");
+        c = c.err(d);
+    }
+    if m == 0 {
+        c = unused_imports(ck: c, imports: imports, src: src);
+        for d in consts {
+            let name: Node = d.kids[0];
+            let n: str = name.text;
+            if d.text != "pub" && !n.starts_with("_") && !c.used_consts.has(n) && c.consts.has(n) {
+                c = c.err(diag(
+                    code: "E0340",
+                    start: name.start,
+                    end: name.end,
+                    message: "`{n}` is never used",
+                ));
+            }
+        }
+    }
+    c.exports[m] = c.own_exports(tree);
+    return Checked { c: c, funcs: funcs, tests: tests, main: main };
+}
+
+// ---- what is left to a later layer ----
+
+// What a program has that this layer leaves to a later one, and where it starts ("" when none).
+struct Beyond {
+    what: str,
+    at: i64,
+}
+
+fn no_beyond() -> Beyond {
+    return Beyond { what: "", at: -1 };
+}
+
+fn beyond_expr(e: Node, fns: Map[str, bool]) -> Beyond {
+    let k: str = e.kind;
+    if k == "lambda" {
+        return Beyond { what: "a function literal", at: e.start };
+    }
+    if k == "method" {
+        return Beyond { what: "a method call", at: e.start };
+    }
+    if k == "try" {
+        return Beyond { what: "`?`", at: e.start };
+    }
+    if k == "name" {
+        if e.kids[0].text == "None" {
+            return Beyond { what: "a constructor", at: e.start };
+        }
+        return no_beyond();
+    }
+    if k == "call" {
+        let callee: str = e.kids[0].text;
+        if is_constructor(callee) {
+            return Beyond { what: "a constructor", at: e.start };
+        }
+        if fns.has(callee) {
+            return Beyond { what: "a built-in function", at: e.start };
+        }
+        for a in e.kids[1].kids {
+            let b: Beyond = beyond_expr(e: a.kids[1], fns: fns);
+            if b.at >= 0 {
+                return b;
+            }
+        }
+        return no_beyond();
+    }
+    if k == "field" {
+        let base: Node = e.kids[0];
+        if base.kind == "name" && base.kids[0].text == "FileError" {
+            return Beyond { what: "a variant", at: e.start };
+        }
+        return beyond_expr(e: base, fns: fns);
+    }
+    if k == "unary" || k == "paren" {
+        return beyond_expr(e: e.kids[0], fns: fns);
+    }
+    if k == "index" || k == "binary" || k == "slice" || k == "ifvalue" || k == "arraylit" || k == "tuplelit" {
+        return beyond_all(es: e.kids, fns: fns);
+    }
+    if k == "map" {
+        for en in e.kids {
+            let b: Beyond = beyond_all(es: en.kids, fns: fns);
+            if b.at >= 0 {
+                return b;
+            }
+        }
+        return no_beyond();
+    }
+    if k == "interp" {
+        for part in e.kids {
+            if part.kind != "lit" {
+                let b: Beyond = beyond_expr(e: part, fns: fns);
+                if b.at >= 0 {
+                    return b;
+                }
+            }
+        }
+        return no_beyond();
+    }
+    if k == "structlit" {
+        for f in e.kids[1].kids {
+            let b: Beyond = beyond_expr(e: f.kids[1], fns: fns);
+            if b.at >= 0 {
+                return b;
+            }
+        }
+    }
+    return no_beyond();
+}
+
+fn beyond_all(es: [Node], fns: Map[str, bool]) -> Beyond {
+    for e in es {
+        let b: Beyond = beyond_expr(e: e, fns: fns);
+        if b.at >= 0 {
+            return b;
+        }
+    }
+    return no_beyond();
+}
+
+fn beyond_block(blk: Node, fns: Map[str, bool]) -> Beyond {
+    for s in blk.kids {
+        let b: Beyond = beyond_stmt(s: s, fns: fns);
+        if b.at >= 0 {
+            return b;
+        }
+    }
+    return no_beyond();
+}
+
+fn beyond_stmt(s: Node, fns: Map[str, bool]) -> Beyond {
+    let k: str = s.kind;
+    if (k == "let" && s.kids[5].kind != "none") || (k == "assign" && s.kids[3].kind != "none") {
+        return Beyond { what: "`let ... else`", at: s.start };
+    }
+    if k == "letparts" || (k == "assign" && s.kids[1].kind == "tuplelit") || (k == "foreach" && s.kids[2].kids.len() > 0) {
+        return Beyond { what: "taking parts", at: s.start };
+    }
+    if k == "match" {
+        return Beyond { what: "match", at: s.start };
+    }
+    if k == "let" {
+        return beyond_expr(e: s.kids[4], fns: fns);
+    }
+    if k == "assign" {
+        return beyond_all(es: [s.kids[1], s.kids[2]], fns: fns);
+    }
+    if k == "exprstmt" {
+        return beyond_expr(e: s.kids[1], fns: fns);
+    }
+    if k == "if" {
+        let b: Beyond = beyond_expr(e: s.kids[1], fns: fns);
+        if b.at >= 0 {
+            return b;
+        }
+        let t: Beyond = beyond_block(blk: s.kids[2], fns: fns);
+        if t.at >= 0 {
+            return t;
+        }
+        let e: Node = s.kids[3];
+        if e.kind == "elseblock" {
+            return beyond_block(blk: e.kids[0], fns: fns);
+        }
+        if e.kind != "none" {
+            return beyond_stmt(s: e, fns: fns);
+        }
+        return no_beyond();
+    }
+    if k == "while" {
+        let b: Beyond = beyond_expr(e: s.kids[1], fns: fns);
+        if b.at >= 0 {
+            return b;
+        }
+        return beyond_block(blk: s.kids[2], fns: fns);
+    }
+    if k == "for" {
+        let b: Beyond = beyond_all(es: [s.kids[2], s.kids[3]], fns: fns);
+        if b.at >= 0 {
+            return b;
+        }
+        return beyond_block(blk: s.kids[4], fns: fns);
+    }
+    if k == "foreach" {
+        let b: Beyond = beyond_expr(e: s.kids[3], fns: fns);
+        if b.at >= 0 {
+            return b;
+        }
+        return beyond_block(blk: s.kids[4], fns: fns);
+    }
+    if k == "return" && s.kids[1].kind != "none" {
+        return beyond_expr(e: s.kids[1], fns: fns);
+    }
+    return no_beyond();
+}
+
+fn beyond_item(item: Node, fns: Map[str, bool]) -> Beyond {
+    let k: str = item.kind;
+    if k == "interface" {
+        return Beyond { what: "an interface", at: item.start };
+    }
+    if k == "enum" {
+        return Beyond { what: "an enum", at: item.start };
+    }
+    if k == "struct" && item.kids[1].kids.len() > 0 {
+        return Beyond { what: "a generic", at: item.start };
+    }
+    if k == "fn" {
+        let r: Node = item.kids[16];
+        if item.kids[1].kids.len() > 0 || (r.kind != "none" && r.kids[1].kids.len() > 0) {
+            return Beyond { what: "a generic", at: item.start };
+        }
+        if item.kids[8].kind != "none" {
+            return Beyond { what: "an extern function", at: item.start };
+        }
+        if item.kids[15].kind != "none" {
+            return Beyond { what: "a sample function", at: item.start };
+        }
+        var contracts: [Node] = [];
+        for e in item.kids[9].kids {
+            contracts.push(e);
+        }
+        for e in item.kids[10].kids {
+            contracts.push(e);
+        }
+        for i in [11, 12] {
+            if item.kids[i].kind != "none" {
+                contracts.push(item.kids[i]);
+            }
+        }
+        let b: Beyond = beyond_all(es: contracts, fns: fns);
+        if b.at >= 0 {
+            return b;
+        }
+        return beyond_block(blk: item.kids[13], fns: fns);
+    }
+    if k == "test" {
+        for r in item.kids[2].kids {
+            if r.kind != "none" {
+                let b: Beyond = beyond_all(es: r.kids, fns: fns);
+                if b.at >= 0 {
+                    return b;
+                }
+            }
+        }
+        return beyond_block(blk: item.kids[6], fns: fns);
+    }
+    return no_beyond();
+}
+
+// Where the first doc example of a file's functions starts, or -1 when none has one.
+fn first_example(src: Source, tree: Node) -> i64 {
+    for item in tree.kids {
+        if item.kind != "fn" {
+            continue;
+        }
+        for line in lines_above(text: src.text, b: src.b, at: item.kids[0].start) {
+            if line.text.starts_with("example:") {
+                return space_end(b: src.b, from: line.at + 8, to: line.at + line.text.len());
+            }
+        }
+    }
+    return -1;
+}
+
+// The first construct of a program that this layer leaves to a later one: each file in the order
+// it is checked, each item in order (its contracts, then its body), then the root's doc examples.
+pub fn beyond(p: Program) -> str {
+    let fns: Map[str, bool] = builtin_set();
+    for m in p.order {
+        for item in p.trees[m].kids {
+            let b: Beyond = beyond_item(item: item, fns: fns);
+            if b.at >= 0 {
+                return "beyond this layer: {b.what} in {p.sources[m].name} at {b.at}\n";
+            }
+        }
+        if m == 0 {
+            let at: i64 = first_example(src: p.sources[m], tree: p.trees[m]);
+            if at >= 0 {
+                return "beyond this layer: a doc example in {p.sources[m].name} at {at}\n";
+            }
+        }
+    }
+    return "";
+}
+
+// ---- printing ----
+
+// A type as the test prints the compiler's: struct and enum names with their number.
+fn ir_ty(c: Ck, t: i64) -> str {
+    let ty: Ty = c.types[t];
+    let k: i64 = ty.kind;
+    if k == T_ERROR {
+        return "error";
+    }
+    if k == T_I64 {
+        return "i64";
+    }
+    if k == T_F64 {
+        if ty.dims.len() == 0 {
+            return "f64";
+        }
+        return "f64[{unit_text(ty.dims)}]";
+    }
+    if k == T_BOOL {
+        return "bool";
+    }
+    if k == T_STR {
+        return "str";
+    }
+    if k == T_BYTES {
+        return "bytes";
+    }
+    if k == T_STRUCT {
+        return "{c.structs[ty.a].name}#{ty.a}";
+    }
+    if k == T_ARRAY {
+        return "[" + ir_ty(c: c, t: ty.a) + "]";
+    }
+    if k == T_MAP {
+        return "Map[" + ir_ty(c: c, t: ty.a) + ", " + ir_ty(c: c, t: ty.b) + "]";
+    }
+    if k == T_ENUM {
+        return "{c.enums[ty.a].name}#{ty.a}";
+    }
+    if k == T_FN {
+        var params: [str] = [];
+        for p in ty.params {
+            params.push(ir_ty(c: c, t: p));
+        }
+        var out: str = "fn(" + params.join(", ") + ") -> " + ir_ty(c: c, t: ty.a);
+        if ty.effects != 0 {
+            out = out + " uses " + effects_text(ty.effects).join(", ");
+        }
+        if ty.no_alloc {
+            out = out + " noalloc";
+        }
+        return out;
+    }
+    if k == T_PARAM {
+        return "param {ty.name}";
+    }
+    return "void";
+}
+
+// Whether an expression of `kind` prints its type alone.
+fn type_alone(kind: str) -> bool {
+    return kind == "ret" || kind == "arraylit" || kind == "maplit" || kind == "interp" || kind == "and" || kind == "or" || kind == "not" || kind == "ineg" || kind == "fneg" || kind == "bitnot";
+}
+
+fn print_x(c: Ck, n: X, depth: i64, out: [str]) -> [str] {
+    var text: str = n.text;
+    if n.n >= 0 {
+        if text == "" {
+            text = "{n.n}";
+        } else {
+            text = "{n.n} " + text;
+        }
+    }
+    var kind: str = n.kind;
+    if kind == "local_line" {
+        kind = "text";
+        text = n.text + " " + ir_ty(c: c, t: n.ty);
+    } else if n.ty >= 0 {
+        if type_alone(n.kind) {
+            text = ir_ty(c: c, t: n.ty);
+        } else {
+            text = ir_ty(c: c, t: n.ty) + " " + text;
+        }
+    }
+    var line: str = kind;
+    for _i in 0..depth {
+        line = "  " + line;
+    }
+    if text != "" {
+        line = line + " " + escaped(text);
+    }
+    var o: [str] = out;
+    o.push(line);
+    for kid in n.kids {
+        o = print_x(c: c, n: kid, depth: depth + 1, out: o);
+    }
+    return o;
+}
+
+// Each public function of the standard modules (`pub fn NAME(` or `pub fn NAME[` in its text),
+// with the first module that has it.
+fn std_fns(names: [str], texts: [str]) -> Map[str, str] {
+    var out: Map[str, str] = [:];
+    let head: bytes = "pub fn ".to_bytes();
+    for i in 0..texts.len() {
+        let t: str = texts[i];
+        let b: bytes = t.to_bytes();
+        var at: i64 = 0;
+        while at + head.len() <= b.len() {
+            var here: bool = true;
+            for j in 0..head.len() {
+                if here && b[at + j] != head[j] {
+                    here = false;
+                }
+            }
+            if !here {
+                at = at + 1;
+                continue;
+            }
+            let from: i64 = at + head.len();
+            var end: i64 = from;
+            while end < b.len() && b[end] != 40 && b[end] != 91 && b[end] != 32 && b[end] != 10 {
+                end = end + 1;
+            }
+            if end < b.len() && (b[end] == 40 || b[end] == 91) && !out.has(t[from..end]) {
+                out.set(key: t[from..end], value: names[i]);
+            }
+            at = end;
+        }
+    }
+    return out;
+}
+
+// The standard modules, read from the directory `std`.
+pub fn std_of(std: str) -> Std uses fs {
+    let names: [str] = ["expect", "heap", "list", "math", "set", "text"];
+    var texts: [str] = [];
+    for n in names {
+        let text: str = read_file(std + n + ".anv") else {
+            texts.push("");
+            continue;
+        };
+        texts.push(text);
+    }
+    return Std {
+        fn_modules: std_fns(names: names, texts: texts),
+        builtins: builtin_set(),
+        builtin_list: builtin_fns(),
+    };
+}
+
+// A program's bodies, checked: the checker after them, the errors in the order checking sorts them,
+// each function's IR, the root's tests, and main's signature (-1: none).
+pub struct Bodies {
+    c: Ck,
+    found: [Found],
+    funcs: [X],
+    tests: [X],
+    main: i64,
+}
+
+// Checks the bodies of every module of a program that was read without errors and has nothing left
+// to a later layer, in the order they are checked.
+pub fn check_bodies(p: Program, std: Std) -> Bodies {
+    var c: Ck = checker(p.sources.len());
+    var funcs: [X] = [];
+    var tests: [X] = [];
+    var main: i64 = -1;
+    for m in p.order {
+        c = c.begin(m);
+        let got: Checked = check_module(ck: c, p: p, m: m, std: std);
+        c = got.c;
+        for f in got.funcs {
+            funcs.push(f);
+        }
+        if m == 0 {
+            tests = got.tests;
+            main = got.main;
+        }
+    }
+    return Bodies { c: c, found: sorted_found(c.found), funcs: funcs, tests: tests, main: main };
+}
+
+// What checking says of the bodies of the program rooted at `root`: the errors that stop reading
+// it; or the first construct left to a later layer; or the errors up to the end of its bodies,
+// written as `anvil check` writes them, with each fix's edits, then each function's IR, the root's
+// tests, main, and the blocks counted for coverage.
+pub fn dump(root: str, text: str, std: str) -> str uses fs {
+    let p: Program = load(root: root, text: text, std: std);
+    if p.found.len() > 0 {
+        return rendered(sources: p.sources, found: p.found);
+    }
+    let far: str = beyond(p);
+    if far != "" {
+        return far;
+    }
+    let got: Bodies = check_bodies(p: p, std: std_of(std));
+    let c: Ck = got.c;
+    let found: [Found] = got.found;
+    let funcs: [X] = got.funcs;
+    let tests: [X] = got.tests;
+    let main: i64 = got.main;
+    var out: [str] = [rendered(sources: p.sources, found: found)];
+    for i in 0..found.len() {
+        let f: Found = found[i];
+        for fx in f.diag.fixes {
+            for e in fx.edits {
+                out.push("fix {i} {f.diag.code} {e.start} {e.end} " + escaped(e.text) + "\n");
+            }
+        }
+    }
+    var lines: [str] = [];
+    for f in funcs {
+        lines = print_x(c: c, n: f, depth: 0, out: lines);
+    }
+    for t in tests {
+        lines = print_x(c: c, n: t, depth: 0, out: lines);
+    }
+    if main >= 0 {
+        lines.push("main {main}");
+    } else {
+        lines.push("main -");
+    }
+    for i in 0..c.branches.len() {
+        let b: Branch = c.branches[i];
+        lines.push("branch {i} {b.module} {b.start} {b.end} {b.owner} {b.kind}");
+    }
+    out.push(lines.join("\n") + "\n");
+    return out.join("");
+}

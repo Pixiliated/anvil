@@ -431,6 +431,26 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M104: Bodies, statements and expressions (v0.105)
+- [x] selfhost/bodies.anv checks the bodies of each module's functions and methods, and the root's
+  tests, after its declarations, building the IR the compiler builds (each local numbered, each
+  expression typed, the blocks counted for coverage): statements, expressions, operators with
+  units, struct literals, calls of declared functions and function values, effects, `noalloc`,
+  contracts, unused locals, constants and imports, main and tests, with every error, note and fix
+- [x] crates/anvil_cli/tests/selfhost.rs prints the compiler's IR of every function and test and
+  compares it with bodydump.anv's on every `.anv` file of the repository (54 reach their bodies;
+  the others say what they use that is left to a later layer) and 800 generated programs of three
+  files (747 reach them), natively and interpreted, and requires each of forty errors in at least
+  ten programs; 77 deliberate breaks kept, all caught
+- [x] anvil_front: `body_program` and `check::body_modules`, checking up to the end of the bodies
+- [x] Quicker for it: numbers kept as numbers in the IR until printed, built-in and standard names
+  looked up in a set and a map made once, smaller state for a body; the Anvil bodies 1.26x as
+  fast, from 1.82x to 1.44x the compiler's time
+- [ ] Left from writing it: a call of the checker carries its state of about seventy words in and
+  out, where the compiler passes one reference; it is most of what is left between them
+- [ ] Next: methods and built-in functions; then enums, `match`, `?`, `let ... else`, taking parts,
+  function literals and the bodies of generics; then moves
+
 ## M103: Generics and interfaces (v0.104)
 - [x] selfhost/declare.anv declares interfaces, generic structs, enums, functions and methods as
   checking does: type parameters and constraints, generic types instantiated for the types named

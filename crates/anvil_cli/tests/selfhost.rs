@@ -1629,3 +1629,763 @@ fn every_selfhost_file_checks_on_its_own() {
         assert!(out.status.success(), "{shown} does not check alone:\n{}", String::from_utf8_lossy(&out.stdout));
     }
 }
+
+// ---- bodies ----
+
+/// The first construct of a program that selfhost/bodies.anv leaves to a later layer, walking its
+/// files in the order they are checked, each item in order (its contracts, then its body,
+/// pre-order), then the root's doc examples: what it is, its file and where it starts.
+fn beyond(sources: &[SourceFile], order: &[(String, String)]) -> Option<(&'static str, String, usize)> {
+    use anvil_front::check::{BUILTINS, CONSTRUCTORS};
+    fn in_expr(e: &Expr) -> Option<(&'static str, usize)> {
+        let here = |what| Some((what, e.span.start));
+        match &e.kind {
+            ExprKind::Lambda(_) => here("a function literal"),
+            ExprKind::Method { .. } => here("a method call"),
+            ExprKind::Try(_) => here("`?`"),
+            ExprKind::Name(n) if n.name == "None" => here("a constructor"),
+            ExprKind::Call { callee, .. } if CONSTRUCTORS.contains(&callee.name.as_str()) => here("a constructor"),
+            ExprKind::Call { callee, .. } if BUILTINS.contains(&callee.name.as_str()) => here("a built-in function"),
+            ExprKind::Field(base, _) if matches!(&base.kind, ExprKind::Name(n) if n.name == "FileError") => {
+                here("a variant")
+            }
+            ExprKind::Call { args, .. } => args.iter().find_map(|a| in_expr(&a.value)),
+            ExprKind::Field(x, _) | ExprKind::Unary(_, x) | ExprKind::Paren(x) => in_expr(x),
+            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => in_expr(a).or_else(|| in_expr(b)),
+            ExprKind::Slice(a, b, c) | ExprKind::If(a, b, c) => {
+                in_expr(a).or_else(|| in_expr(b)).or_else(|| in_expr(c))
+            }
+            ExprKind::Array(v) | ExprKind::Tuple(v) => v.iter().find_map(in_expr),
+            ExprKind::MapLit(v) => v.iter().find_map(|(k, x)| in_expr(k).or_else(|| in_expr(x))),
+            ExprKind::Interp(parts) => parts.iter().find_map(|p| match p {
+                InterpPart::Expr(x) => in_expr(x),
+                InterpPart::Lit(_) => None,
+            }),
+            ExprKind::StructLit { fields, .. } => fields.iter().find_map(|(_, x)| in_expr(x)),
+            _ => None,
+        }
+    }
+    fn in_block(b: &Block) -> Option<(&'static str, usize)> {
+        b.stmts.iter().find_map(in_stmt)
+    }
+    fn in_stmt(s: &Stmt) -> Option<(&'static str, usize)> {
+        let here = |what| Some((what, s.span.start));
+        match &s.kind {
+            StmtKind::Let { otherwise: Some(_), .. } | StmtKind::Assign { otherwise: Some(_), .. } => {
+                here("`let ... else`")
+            }
+            StmtKind::LetParts { .. } => here("taking parts"),
+            StmtKind::Assign { target: Expr { kind: ExprKind::Tuple(_), .. }, .. } => here("taking parts"),
+            StmtKind::ForEach { parts, .. } if !parts.is_empty() => here("taking parts"),
+            StmtKind::Match { .. } => here("match"),
+            StmtKind::Let { init, .. } => in_expr(init),
+            StmtKind::Assign { target, value, .. } => in_expr(target).or_else(|| in_expr(value)),
+            StmtKind::Expr(e) => in_expr(e),
+            StmtKind::If { cond, then, else_ } => {
+                in_expr(cond).or_else(|| in_block(then)).or_else(|| match else_.as_deref() {
+                    Some(Else::Block(b)) => in_block(b),
+                    Some(Else::If(st)) => in_stmt(st),
+                    None => None,
+                })
+            }
+            StmtKind::While { cond, body } => in_expr(cond).or_else(|| in_block(body)),
+            StmtKind::For { start, end, body, .. } => {
+                in_expr(start).or_else(|| in_expr(end)).or_else(|| in_block(body))
+            }
+            StmtKind::ForEach { iter, body, .. } => in_expr(iter).or_else(|| in_block(body)),
+            StmtKind::Return(v) => v.as_ref().and_then(in_expr),
+            StmtKind::Break | StmtKind::Continue => None,
+        }
+    }
+    fn in_item(item: &Item) -> Option<(&'static str, usize)> {
+        match item {
+            Item::Interface(d) => Some(("an interface", d.span.start)),
+            Item::Enum(d) => Some(("an enum", d.span.start)),
+            Item::Struct(d) if !d.type_params.is_empty() => Some(("a generic", d.span.start)),
+            Item::Fn(d) => {
+                if !d.type_params.is_empty() || d.receiver.as_ref().is_some_and(|r| !r.type_params.is_empty()) {
+                    return Some(("a generic", d.span.start));
+                }
+                if d.external.is_some() {
+                    return Some(("an extern function", d.span.start));
+                }
+                if d.sample.is_some() {
+                    return Some(("a sample function", d.span.start));
+                }
+                let mut contracts = d.requires.iter().chain(&d.ensures).chain(&d.steps).chain(&d.allocs);
+                contracts.find_map(in_expr).or_else(|| in_block(&d.body))
+            }
+            Item::Test(t) => t
+                .ranges
+                .iter()
+                .flatten()
+                .find_map(|(lo, hi)| in_expr(lo).or_else(|| in_expr(hi)))
+                .or_else(|| in_block(&t.body)),
+            _ => None,
+        }
+    }
+    let root_file = &order.last().unwrap().0;
+    for (file, _) in order {
+        let src = sources.iter().find(|s| s.name == *file).unwrap();
+        let tokens = lexer::lex_all(&src.text).ok()?;
+        let (tree, _) = anvil_front::parser::parse(tokens);
+        if let Some((what, at)) = tree.items.iter().find_map(in_item) {
+            return Some((what, file.clone(), at));
+        }
+        if file == root_file {
+            let (examples, _) = anvil_front::doc::examples(src, &tree);
+            if let Some(t) = examples.first() {
+                return Some(("a doc example", file.clone(), t.span.start));
+            }
+        }
+    }
+    None
+}
+
+/// An IR node: its kind and a line of text, and the nodes under it.
+fn ir_node(kind: &'static str, text: impl Into<String>, kids: Vec<N>) -> N {
+    n(kind, Span::new(0, 0), text, kids)
+}
+
+fn ir_text(text: impl Into<String>) -> N {
+    ir_node("text", text, Vec::new())
+}
+
+fn ir_effects(e: anvil_front::ir::Effects) -> String {
+    e.iter().map(|x| x.name()).collect::<Vec<_>>().join(", ")
+}
+
+fn ir_ty(t: &anvil_front::ir::Ty, b: &anvil_front::check::Bodies) -> String {
+    use anvil_front::ir::Ty as T;
+    match t {
+        T::Void => "void".into(),
+        T::I64 => "i64".into(),
+        T::F64(u) if u.is_dimensionless() => "f64".into(),
+        T::F64(u) => format!("f64[{u}]"),
+        T::Bool => "bool".into(),
+        T::Str => "str".into(),
+        T::Bytes => "bytes".into(),
+        T::Struct(id) => format!("{}#{id}", b.structs[*id].name),
+        T::Array(e) => format!("[{}]", ir_ty(e, b)),
+        T::Map(k, v) => format!("Map[{}, {}]", ir_ty(k, b), ir_ty(v, b)),
+        T::Enum(id) => format!("{}#{id}", b.enums[*id].name),
+        T::Fn(f) => {
+            let params: Vec<String> = f.params.iter().map(|p| ir_ty(p, b)).collect();
+            let mut s = format!("fn({}) -> {}", params.join(", "), ir_ty(&f.ret, b));
+            if !f.effects.is_pure() {
+                write!(s, " uses {}", ir_effects(f.effects)).unwrap();
+            }
+            if f.noalloc {
+                s.push_str(" noalloc");
+            }
+            s
+        }
+        T::Param(name) => format!("param {name}"),
+        T::Error => "error".into(),
+    }
+}
+
+fn ir_expr(x: &anvil_front::ir::Expr, b: &anvil_front::check::Bodies) -> N {
+    use anvil_front::ir::{Builtin, ExprKind as K};
+    let ty = ir_ty(&x.ty, b);
+    let e = |x: &anvil_front::ir::Expr| ir_expr(x, b);
+    let all = |xs: &[anvil_front::ir::Expr]| xs.iter().map(|x| ir_expr(x, b)).collect::<Vec<_>>();
+    let branch = |id: &Option<usize>| id.map_or("-".to_string(), |i| i.to_string());
+    match &x.kind {
+        K::Cond { cond, then, otherwise, then_branch, else_branch } => ir_node(
+            "cond",
+            format!("{ty} {} {}", branch(then_branch), branch(else_branch)),
+            vec![e(cond), e(then), e(otherwise)],
+        ),
+        K::Int(v) => ir_node("int", format!("{ty} {v}"), Vec::new()),
+        K::Float(v) => ir_node("float", format!("{ty} {}", anvil_front::ir::format_f64(*v)), Vec::new()),
+        K::Bool(v) => ir_node("bool", format!("{ty} {v}"), Vec::new()),
+        K::Str(s) => ir_node("str", format!("{ty} {s}"), Vec::new()),
+        K::BytesLit(v) => ir_node("bytes", format!("{ty} {}", hex(v)), Vec::new()),
+        K::Local(l) => ir_node("local", format!("{ty} {l}"), Vec::new()),
+        K::Field(base, i) => ir_node("field", format!("{ty} {i}"), vec![e(base)]),
+        K::Call(f, args, site) => ir_node("call", format!("{ty} {f} {site}"), all(args)),
+        K::FnRef(f) => ir_node("fnref", format!("{ty} {f}"), Vec::new()),
+        K::CallValue(callee, args, site) => {
+            let mut kids = vec![e(callee)];
+            kids.extend(all(args));
+            ir_node("callvalue", format!("{ty} {site}"), kids)
+        }
+        K::StructLit(id, vals) => ir_node("structlit", format!("{ty} {id}"), all(vals)),
+        K::ArrayLit(vals) => ir_node("arraylit", ty, all(vals)),
+        K::Index { base, index, site, plain } => {
+            ir_node("index", format!("{ty} {site} {plain}"), vec![e(base), e(index)])
+        }
+        K::Slice { base, from, to, site } => ir_node("slice", format!("{ty} {site}"), vec![e(base), e(from), e(to)]),
+        K::MapLit { entries, duplicate } => {
+            let mut kids = vec![ir_text(duplicate)];
+            for (k, v) in entries {
+                kids.push(e(k));
+                kids.push(e(v));
+            }
+            ir_node("maplit", ty, kids)
+        }
+        K::Interp(parts) => ir_node("interp", ty, all(parts)),
+        K::StrConcat(l, r, site) => ir_node("strconcat", format!("{ty} {site}"), vec![e(l), e(r)]),
+        K::IArith { op, l, r, overflow, div_zero } => {
+            ir_node("iarith", format!("{ty} {op:?}"), vec![e(l), e(r), ir_text(overflow), ir_text(div_zero)])
+        }
+        K::FArith(op, l, r) => ir_node("farith", format!("{ty} {op:?}"), vec![e(l), e(r)]),
+        K::Cmp(op, l, r) => ir_node("cmp", format!("{ty} {op:?}"), vec![e(l), e(r)]),
+        K::And(l, r) => ir_node("and", ty, vec![e(l), e(r)]),
+        K::Or(l, r) => ir_node("or", ty, vec![e(l), e(r)]),
+        K::Not(v) => ir_node("not", ty, vec![e(v)]),
+        K::INeg { e: v, overflow } => ir_node("ineg", ty, vec![e(v), ir_text(overflow)]),
+        K::FNeg(v) => ir_node("fneg", ty, vec![e(v)]),
+        K::Bits { op, l, r, site } => ir_node("bits", format!("{ty} {op:?} {site}"), vec![e(l), e(r)]),
+        K::BitNot(v) => ir_node("bitnot", ty, vec![e(v)]),
+        K::Builtin(Builtin::ArrConcat { site }, args) => ir_node("arrconcat", format!("{ty} {site}"), all(args)),
+        other => ir_node("other", format!("{ty} {other:?}"), Vec::new()),
+    }
+}
+
+fn ir_block(kind: &'static str, stmts: &[anvil_front::ir::Stmt], b: &anvil_front::check::Bodies) -> N {
+    ir_node(kind, "", stmts.iter().map(|s| ir_stmt(s, b)).collect())
+}
+
+fn ir_stmt(s: &anvil_front::ir::Stmt, b: &anvil_front::check::Bodies) -> N {
+    use anvil_front::ir::{Step, Stmt as S};
+    let e = |x: &anvil_front::ir::Expr| ir_expr(x, b);
+    match s {
+        S::Let(l, x) => ir_node("let", l.to_string(), vec![e(x)]),
+        S::Assign(l, path, x, site) => {
+            let steps = path
+                .iter()
+                .map(|p| match p {
+                    Step::Field(i) => ir_node("step", format!("field {i}"), Vec::new()),
+                    Step::Index { index, site } => ir_node("step", format!("index {site}"), vec![e(index)]),
+                })
+                .collect();
+            ir_node("assign", format!("{l} {site}"), vec![ir_node("path", "", steps), e(x)])
+        }
+        S::Expr(x) => ir_node("expr", "", vec![e(x)]),
+        S::If(c, t, f) => ir_node("if", "", vec![e(c), ir_block("then", t, b), ir_block("else", f, b)]),
+        S::While(c, body) => ir_node("while", "", vec![e(c), ir_block("body", body, b)]),
+        S::For(l, from, to, body) => ir_node("for", l.to_string(), vec![e(from), e(to), ir_block("body", body, b)]),
+        S::ForEach { var, held, iter, body } => {
+            ir_node("foreach", format!("{var} {held}"), vec![e(iter), ir_block("body", body, b)])
+        }
+        S::Return(v) => ir_node("return", "", v.iter().map(e).collect()),
+        S::Break => ir_node("break", "", Vec::new()),
+        S::Continue => ir_node("continue", "", Vec::new()),
+        S::Reached(id) => ir_node("reached", id.to_string(), Vec::new()),
+        other => ir_node("other", format!("{other:?}"), Vec::new()),
+    }
+}
+
+fn ir_check(c: &anvil_front::ir::Check, b: &anvil_front::check::Bodies) -> N {
+    ir_node("check", c.message.clone(), vec![ir_expr(&c.expr, b)])
+}
+
+fn ir_locals(locals: &[anvil_front::ir::Local], b: &anvil_front::check::Bodies) -> N {
+    let kids = locals.iter().enumerate().map(|(i, l)| ir_text(format!("{i} {} {}", l.name, ir_ty(&l.ty, b)))).collect();
+    ir_node("locals", "", kids)
+}
+
+fn ir_func(id: usize, f: &anvil_front::ir::Func, b: &anvil_front::check::Bodies) -> N {
+    let opt = |v: Option<usize>| v.map_or("-".to_string(), |v| v.to_string());
+    let params: Vec<String> = f.params.iter().map(|p| p.to_string()).collect();
+    ir_node(
+        "fn",
+        format!("{id} {}", f.name),
+        vec![
+            ir_text(format!(
+                "module {} at {} {} sample {} instance {} external {}",
+                f.module,
+                f.span.start,
+                f.span.end,
+                f.sample,
+                f.instance,
+                f.external.is_some()
+            )),
+            ir_node("allows", "", f.allows.iter().map(|(l, r)| ir_text(format!("{l} {r}"))).collect()),
+            ir_node("params", params.join(" "), Vec::new()),
+            ir_node("ret", ir_ty(&f.ret, b), Vec::new()),
+            ir_node("effects", ir_effects(f.effects), Vec::new()),
+            ir_node("requires", "", f.requires.iter().map(|c| ir_check(c, b)).collect()),
+            ir_node("ensures", "", f.ensures.iter().map(|c| ir_check(c, b)).collect()),
+            ir_node("steps", "", f.steps.iter().map(|c| ir_check(c, b)).collect()),
+            ir_node("allocs", "", f.allocs.iter().map(|c| ir_check(c, b)).collect()),
+            ir_node("result", opt(f.result_local), Vec::new()),
+            ir_node("captures", opt(f.captures), Vec::new()),
+            ir_locals(&f.locals, b),
+            ir_block("body", &f.body, b),
+        ],
+    )
+}
+
+fn ir_test(t: &anvil_front::ir::Test, b: &anvil_front::check::Bodies) -> N {
+    let inputs: Vec<String> = t.inputs.iter().map(|p| p.to_string()).collect();
+    let ranges = t.ranges.iter().map(|r| ir_text(r.map_or("-".to_string(), |(lo, hi)| format!("{lo} {hi}")))).collect();
+    ir_node(
+        "test",
+        t.name.clone(),
+        vec![
+            ir_node("inputs", inputs.join(" "), Vec::new()),
+            ir_node("ranges", "", ranges),
+            ir_node("effects", ir_effects(t.effects), Vec::new()),
+            ir_locals(&t.locals, b),
+            ir_block("body", &t.body, b),
+        ],
+    )
+}
+
+fn print_ir(x: &N, depth: usize, out: &mut String) {
+    out.push_str(&"  ".repeat(depth));
+    out.push_str(x.kind);
+    if !x.text.is_empty() {
+        out.push(' ');
+        out.push_str(&escaped(&x.text));
+    }
+    out.push('\n');
+    for k in &x.kids {
+        print_ir(k, depth + 1, out);
+    }
+}
+
+/// What the compiler says of the bodies of the program rooted at `text`, as bodydump.anv prints its
+/// own: the errors that stop reading it; or the first construct left to a later layer; or the
+/// errors up to the end of its bodies with each fix's edits, then each function, the root's tests
+/// and main, and the branches counted for coverage.
+fn body_dump(shown: &str, text: &str) -> String {
+    let r = root();
+    let src = SourceFile::new(shown, text);
+    let load = |name: &str| std::fs::read_to_string(r.join(name)).map_err(|e| read_why(&e));
+    let (sources, order) = match anvil_front::read_program(&src, &load) {
+        (sources, Ok(order)) => (sources, order),
+        (sources, Err(diags)) => return anvil_ops::errors_text(&sources, &diags),
+    };
+    if let Some((what, file, at)) = beyond(&sources, &order) {
+        return format!("beyond this layer: {what} in {file} at {at}\n");
+    }
+    let (sources, bodies) = anvil_front::body_program(&src, &load);
+    let b = bodies.expect("a program that was read is checked");
+    let mut out = anvil_ops::errors_text(&sources, &b.diags);
+    for (i, e) in b.diags.iter().enumerate() {
+        for f in &e.fixes {
+            for x in &f.edits {
+                writeln!(out, "fix {i} {} {} {} {}", e.code, x.span.start, x.span.end, escaped(&x.text)).unwrap();
+            }
+        }
+    }
+    for (id, f) in &b.funcs {
+        print_ir(&ir_func(*id, f, &b), 0, &mut out);
+    }
+    for t in &b.tests {
+        print_ir(&ir_test(t, &b), 0, &mut out);
+    }
+    writeln!(out, "main {}", b.main.map_or("-".to_string(), |m| m.to_string())).unwrap();
+    for (i, br) in b.branches.iter().enumerate() {
+        writeln!(out, "branch {i} {} {} {} {} {:?}", br.module, br.at.start, br.at.end, br.owner.start, br.kind)
+            .unwrap();
+    }
+    out
+}
+
+/// What every file of a generated program declares, each piece kept seven times in eight: the
+/// types, constants and units its statements name, and functions to call (pure, with effects,
+/// noalloc, with contracts).
+const BODY_PRELUDE: &[&str] = &[
+    "pub unit m;\n",
+    "unit s;\n",
+    "pub struct P {\n    a: i64,\n    b: str,\n}\n",
+    "struct Q {\n    p: P,\n    xs: [i64],\n    t: (i64, str),\n}\n",
+    "pub const N: i64 = 3;\n",
+    "const NAME: str = \"n\";\n",
+    "pub const RATE: f64[m] = 2.5[m];\n",
+    "pub fn h(a: i64, b: str) -> i64 {\n    let n: i64 = a;\n    return n;\n}\n",
+    "pub fn one(x: i64) -> i64 {\n    return x;\n}\n",
+    "fn two(a: i64, b: i64) -> i64 noalloc {\n    return a * b;\n}\n",
+    "fn mk(x: i64) -> P {\n    return P { a: x, b: \"p\" };\n}\n",
+    "pub fn loud() uses io {}\n",
+    "fn timed(n: i64) -> i64 uses clock, io {\n    return n;\n}\n",
+    "fn pos(x: i64) -> i64 requires x > 0 ensures result >= x {\n    return x;\n}\n",
+    "fn slow(n: i64) -> i64 steps n * 2 + 1 allocs 0 {\n    return n;\n}\n",
+    "fn unit_fn(f: f64[m]) -> f64[m^2] {\n    return f * f;\n}\n",
+    "fn pick(c: bool, a: i64, b: i64) -> i64 {\n    if c {\n        return a;\n    }\n    return b;\n}\n",
+    "fn take_fn(g: fn(i64) -> i64, x: i64) -> i64 {\n    return g(x);\n}\n",
+    "fn opt(a: i64, o: Option[i64]) -> i64 {\n    return a;\n}\n",
+];
+
+/// What the module every other one imports declares besides: names to import and use.
+const BODY_LIB: &str = "pub fn lc(x: i64) -> i64 {\n    return x + LN;\n}\n\npub struct LP {\n    v: i64,\n}\n\npub const LN: i64 = 7;\n\nfn hidden_fn() -> i64 {\n    return 1;\n}\n";
+
+/// Other items: unused and quiet constants, a function declared twice, loops that never end, allow
+/// lines, mains, and tests of every kind.
+const BODY_ITEMS: &[&str] = &[
+    "const _QUIET: i64 = 1;\n",
+    "const BASE: i64 = 2;\nconst TWICE: i64 = BASE * 2;\n",
+    "const UNUSED: i64 = 4;\n",
+    "pub fn h(a: i64, b: str) -> i64 {\n    return a + 1;\n}\n",
+    "fn spin() -> i64 {\n    while true {\n        return 1;\n    }\n}\n",
+    "fn loop_forever() -> i64 {\n    while true {}\n}\n",
+    "fn breaks2() -> i64 {\n    while true {\n        if N > 2 {\n            return 1;\n        } else if N < 0 {\n            break;\n        }\n    }\n}\n",
+    "test \"one value\" for all n: i64 in 3..4 {\n    let _m: i64 = n;\n}\n",
+    "fn breaks() -> i64 {\n    while true {\n        if N > 2 {\n            break;\n        }\n    }\n}\n",
+    "fn branches(x: i64) -> i64 {\n    if x > 0 {\n        return 1;\n    } else if x < 0 {\n        return 2;\n    } else {\n        return 3;\n    }\n}\n",
+    "// Steps.\nallow contract \"checked by hand\"\nallow contract \"twice\"\nallow nope \"x\"\nallow untested \"\"\nfn allowed(x: i64) -> i64 {\n    return x;\n}\n",
+    "allow unreached \"the else\"\nfn quietly(x: i64) -> i64 {\n    return x;\n}\n",
+    "fn main() {}\n",
+    "fn main() -> i64 {\n    return 0;\n}\n",
+    "test \"adds\" {\n    let a: i64 = one(2);\n}\n",
+    "test \"adds\" {\n    let _a: i64 = 1;\n}\n",
+    "test \"ranged\" for all n: i64 in 1..10, k: i64 in -5..N {\n    let _m: i64 = n + k;\n}\n",
+    "test \"empty range\" for all n: i64 in 10..1 {\n    let _m: i64 = n;\n}\n",
+    "test \"unknown range\" for all n: i64 in 1..one(2) {\n    let _m: i64 = n;\n}\n",
+    "test \"not i64\" for all t: str in 1..2 {\n    let _u: str = t;\n}\n",
+    "test \"functions\" for all g: fn(i64) -> i64 {\n    let _u: i64 = 1;\n}\n",
+    "test \"loud\" uses io {\n    loud();\n}\n",
+    "test \"quiet\" uses io, fs {\n    let _x: i64 = 1;\n}\n",
+    "test \"pure\" {\n    loud();\n}\n",
+    "test \"loops\" {\n    for i in 0..3 {\n        let _j: i64 = i;\n    }\n}\n",
+];
+
+/// Broken items: a function with no return on a path, one that returns in its contracts or reads
+/// `result` without a value, main with parameters, a noalloc function that allocates or calls one
+/// that may, contracts with effects.
+const BODY_BROKEN: &[&str] = &[
+    "fn noret(x: i64) -> i64 {\n    if x > 0 {\n        return 1;\n    }\n}\n",
+    "fn r2(x: i64) requires result > 0 {\n    let _y: i64 = x;\n}\n",
+    "fn main(x: i64) {\n    let _y: i64 = x;\n}\n",
+    "fn tight(x: i64) -> [i64] noalloc {\n    return [x, one(x)];\n}\n",
+    "fn tighter(s: str) -> str noalloc {\n    return \"{s}!\" + s;\n}\n",
+    "fn contracted(x: i64) -> i64 requires timed(x) > 0 {\n    return x;\n}\n",
+    "fn unused_param(x: i64, _y: i64) -> i64 {\n    return 1;\n}\n",
+    "fn unread(x: i64) uses io, fs, random {\n    let _y: i64 = x;\n}\n",
+    "fn twice_fx() uses io, io {}\n",
+    "fn quiet() uses io {\n    timed(1);\n}\n",
+    "fn loud2() {\n    let _t: i64 = timed(2);\n}\n",
+];
+
+/// The headers of generated functions, each with its parameters, and the ends of their bodies.
+const BODY_HEADS: &[&str] = &[
+    "(x: i64, s: str, p: P, xs: [i64], f: f64[m], b: bytes, m: Map[str, i64], t: (i64, str), g: fn(i64) -> i64, q: Q) -> i64 {\n",
+    "(x: i64, s: str, p: P, xs: [i64], f: f64[m], b: bytes, m: Map[str, i64], t: (i64, str), g: fn(i64) -> i64, q: Q) {\n",
+    "(x: i64, s: str, p: P, xs: [i64], f: f64[m]) -> i64 {\n",
+    "(x: i64, s: str, xs: [i64]) {\n",
+    "(x: i64, b: bytes, m: Map[str, i64], t: (i64, str)) -> i64 uses io {\n",
+    "(x: i64, p: P, g: fn(i64) -> i64) -> str noalloc {\n",
+    "(x: i64, s: str, xs: [i64], b: bytes) -> i64 noalloc {\n",
+    "(q: Q, x: i64, f: f64[m]) -> f64[m] {\n",
+];
+const BODY_ENDS: &[&str] = &[
+    "    return x;\n",
+    "    return 1;\n",
+    "    return \"s\";\n",
+    "    return f;\n",
+    "    return;\n",
+    "",
+    "    return x;\n    let late: i64 = 1;\n",
+];
+
+/// Statements of generated bodies: every kind this layer checks, whole and with each of its errors.
+const BODY_STMTS: &[&str] = &[
+    "let a: i64 = x + 1;",
+    "var v: i64 = 0;\n    v = v + x * 2 - 1;",
+    "var v: i64 = x / 2 % 3;",
+    "if x > 2 {\n        v = 1;\n    } else if x < 0 {\n        v = 2;\n    } else {\n        v = 3;\n    }",
+    "if x == 1 {}",
+    "for i in 0..x {\n        v = v + i;\n    }",
+    "for i in (0..x).reversed() {\n        v = v - i;\n        continue;\n    }",
+    "for i in 0..3 {}",
+    "for e in xs {\n        v = v + e;\n    }",
+    "for c in s {}",
+    "for k in m {}",
+    "for y in b {}",
+    "for z in 5 {}",
+    "while v < 10 {\n        v = v + 1;\n        if v == 5 {\n            break;\n        }\n    }",
+    "while true {\n        break;\n    }",
+    "let u: i64 = t.0;",
+    "let w: str = t.1 + s;",
+    "let tt: (i64, str) = (x, s);",
+    "let mm: Map[str, i64] = [\"a\": 1, \"b\": x];",
+    "let mk2: Map[(i64, str), i64] = [(1, \"a\"): 2];",
+    "let mf: Map[f64, i64] = [1.0: 2];",
+    "let em: Map[str, i64] = [:];",
+    "let bad_map: i64 = [:];",
+    "let e1: [i64] = [];",
+    "let e2: i64 = [];",
+    "let e3: [str] = [s, \"t\", x];",
+    "let q1: P = P { a: x, b: s };",
+    "let q2: P = P { b: s, a: x };",
+    "let q3: P = P { a: 1 };",
+    "let q4: P = P { a: 1, a: 2, b: s };",
+    "let q5: P = P { a: 1, b: s, c: 3 };",
+    "let q6: P = Pp { a: 1 };",
+    "let qq: Q = Q { p: p, xs: xs, t: (1, \"a\") };",
+    "p.a = 3;",
+    "x = 2;",
+    "N = 2;",
+    "xs[0] = 1;",
+    "q.p.a = 2;",
+    "q.xs[x] = 2;",
+    "s[0] = 1;",
+    "b[0] = 1;",
+    "one(1) = 2;",
+    "v.c = 2;",
+    "let w2: f64[m] = f * 2.0;",
+    "let w3: f64[m] = f + 1.0;",
+    "let w4: f64[m^2] = f * f + RATE * RATE;",
+    "let w5: f64[m] = 1.5 * f / 1.0 - f;",
+    "let w6: bool = f < RATE;",
+    "let w7: f64 = x;",
+    "let w8: f64 = 2;",
+    "let w9: i64 = 2.5;",
+    "let w10: f64[m] = 2;",
+    "let w11: f64[s] = f;",
+    "let w12: f64 = 1.0 + x;",
+    "let w13: i64 = x - 1.0;",
+    "let w14: f64 = f % 2.0;",
+    "let r: str = \"{x} and {s} {f} {x > 1}\";",
+    "let r2: str = \"{xs}\";",
+    "let r3: str = \"{p} {b}\";",
+    "let k1: i64 = h(a: x, b: s);",
+    "h(x, s);",
+    "h(a: x);",
+    "h(b: s, a: x);",
+    "h(a: x, c: s);",
+    "h(a: x, a: x);",
+    "h(x, b: s);",
+    "one(x: 1);",
+    "let z: i64 = one(2);",
+    "one(2);",
+    "two(a: 1, b: 2);",
+    "let z2: i64 = two();",
+    "let z3: i64 = mk(1).a;",
+    "let z4: i64 = nope(1);",
+    "let z5: i64 = tow(a: 1, b: 2);",
+    "let z6: i64 = sum(xs);",
+    "x + 1;",
+    "(x);",
+    "return;",
+    "return x;",
+    "return 1, 2;",
+    "break;",
+    "continue;",
+    "if x {}",
+    "if s {}",
+    "while 1 {}",
+    "let c1: i64 = x & 1 | x << 2 >> 1;",
+    "let c2: bool = true & false;",
+    "let c3: bool = true | x;",
+    "let c4: i64 = 2 ^ 3;",
+    "let c5: i64 = x ^ (x + 1);",
+    "let c6: str = s - s;",
+    "let c7: bool = p < p;",
+    "let c8: bool = p == p && xs != [1];",
+    "let c9: bool = tt < tt || xs <= [1, 2];",
+    "let c10: bool = s < \"b\" && s == s;",
+    "let c11: bool = true == false || !true;",
+    "let c12: bool = x && true;",
+    "let c13: [i64] = xs + [1] + xs;",
+    "let c14: str = s + \"!\" + s;",
+    "let c15: bytes = b + \"c\" + b;",
+    "let c16: bool = b < b\"z\";",
+    "let c17: bytes = b - b;",
+    "let c18: bool = m == m;",
+    "let c19: bool = m < m;",
+    "let c20: bool = [p] < [p];",
+    "let sl: [i64] = xs[0..1];",
+    "let ss: str = s[0..x];",
+    "let sb: bytes = b[1..2];",
+    "let sx: i64 = x[0..1];",
+    "let ia: i64 = x[0];",
+    "let ib: i64 = s[0];",
+    "let ic: i64 = b[x] + xs[x];",
+    "let n1: i64 = undefined_thing;",
+    "let n2: i64 = cuont;",
+    "let n3: i64 = vv + 1;",
+    "let a: i64 = 1;\n    let a: i64 = 2;",
+    "if true {\n        let inner: i64 = 1;\n    }\n    let o: i64 = inner;",
+    "let N: i64 = 2;",
+    "let one: i64 = 1;",
+    "let P: i64 = 1;",
+    "let Some: i64 = 1;",
+    "var never: i64 = 1;",
+    "let unused_local: i64 = 1;",
+    "let _fine: i64 = 1;",
+    "let fv: fn(i64) -> i64 = one;",
+    "let fr: i64 = g(1);",
+    "g(x: 1);",
+    "g(1, 2);",
+    "let notfn: i64 = 1;\n    let nf: i64 = notfn(2);",
+    "let cmpf: bool = one == one;",
+    "let cmpg: bool = g != g;",
+    "let pr: i64 = print;",
+    "let gv: fn(i64) -> i64 = h;",
+    "let gw: fn(i64, str) -> i64 uses io = h;",
+    "let gx: fn(i64) -> i64 noalloc = one;",
+    "let gy: fn() uses io = loud;",
+    "let gz: fn() = loud;",
+    "loud();",
+    "let tm: i64 = timed(1);",
+    "let x2: i64 = -x;",
+    "let nb: bool = !true;",
+    "let bn: i64 = ~x;",
+    "let fn2: f64[m] = -f;",
+    "let ns: str = -s;",
+    "let nn: bool = !x;",
+    "let iv: i64 = if x > 0 { 1 } else { 2 };",
+    "let iv2: i64 = if x { 1 } else { 2.0 };",
+    "let iv3: str = if true { s } else { \"t\" };",
+    "let res: i64 = result;",
+    "let fa: i64 = p.c;",
+    "let fb: i64 = x.a;",
+    "let fc: str = t.2;",
+    "let fd: i64 = q.p.a + q.xs[0];",
+    "let ba: bytes = b\"ab\" + b;",
+    "let k2: i64 = pick(c: true, a: x, b: 2);",
+    "let k3: i64 = take_fn(g: one, x: 2);",
+    "let k4: i64 = slow(N);",
+    "let k5: i64 = pos(x);",
+    "let k6: f64[m^2] = unit_fn(f);",
+    "let k7: i64 = NAME;",
+    "let k8: f64[m] = RATE;",
+    "let k9: i64 = N * N;",
+    "let lp: [P] = [p, mk(1)];",
+    "let lq: [[i64]] = [xs, [], [1]];",
+    "let lv: i64 = lc(x) + LN;",
+    "let lp: LP = LP { v: LN };",
+    "let lw: i64 = lc(x: 1);",
+    "let pv: i64 = asb(x);",
+    "nope_name + 1;",
+    "let te: (i64, [i64]) = (1, []);",
+    "let tw: (i64, str) = (x, 1);",
+    "let sa: [str] = [s];\n    let c21: [str] = xs + sa;",
+    "let q8: Q = Q { p: p };",
+    "let ov: i64 = opt(a: 1);",
+    "let rv: i64 = v * 2;",
+    "var w: i64 = x;\n    let rw: i64 = w + 1;",
+    "var held: [i64] = xs;\n    for e in held {\n        let _e2: i64 = e;\n    }",
+];
+
+/// The names the generated files import from each other.
+const BODY_IMPORTS: &[&str] = &["lc", "LP", "LN", "lc", "LP", "LN", "P", "hidden_fn", "missing"];
+
+/// Programs of three files (a root importing two modules, one of them importing the other), each
+/// file some items and functions whose bodies are generated statements.
+fn body_programs(work: &Path, count: usize) -> Vec<PathBuf> {
+    let mut x: u64 = 105;
+    let mut next = |n: usize| {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 33) as usize % n.max(1)
+    };
+    let mut roots = Vec::new();
+    for k in 0..count {
+        let dir = work.join(format!("b{k:04}"));
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        for (file, targets) in [("main.anv", &["a", "lib.c"][..]), ("a.anv", &["lib.c"][..]), ("lib/c.anv", &[][..])] {
+            let mut text = String::new();
+            if !targets.is_empty() && next(3) > 0 {
+                for _ in 0..1 + next(2) {
+                    let module = targets[next(targets.len())];
+                    let names: Vec<&str> = (0..1 + next(3)).map(|_| BODY_IMPORTS[next(BODY_IMPORTS.len())]).collect();
+                    text.push_str(&format!("import {module}.{{{}}};\n", names.join(", ")));
+                }
+            }
+            if targets.is_empty() {
+                text.push_str(BODY_LIB);
+            }
+            for piece in BODY_PRELUDE {
+                if next(8) > 0 {
+                    text.push_str(piece);
+                }
+            }
+            for _ in 0..next(4) {
+                let piece = if next(3) == 0 {
+                    BODY_BROKEN[next(BODY_BROKEN.len())]
+                } else {
+                    BODY_ITEMS[next(BODY_ITEMS.len())]
+                };
+                text.push_str(piece);
+            }
+            for f in 0..1 + next(3) {
+                text.push_str(&format!("fn g{f}{}", BODY_HEADS[next(BODY_HEADS.len())]));
+                if next(2) == 0 {
+                    text.push_str("    var v: i64 = x;\n");
+                }
+                for _ in 0..next(7) {
+                    text.push_str(&format!("    {}\n", BODY_STMTS[next(BODY_STMTS.len())]));
+                }
+                text.push_str(BODY_ENDS[next(BODY_ENDS.len())]);
+                text.push_str("}\n");
+            }
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        roots.push(dir.join("main.anv"));
+    }
+    roots
+}
+
+#[test]
+fn the_bodies_written_in_anvil_say_what_the_compiler_does() {
+    let r = root();
+    let mut files = Vec::new();
+    for dir in ["examples", "tests", "bench", "crates/anvil_front/std", "selfhost"] {
+        programs(&r.join(dir), &mut files);
+    }
+    files.sort();
+    let repo = files.len();
+    let work = std::env::temp_dir().join(format!("anvil-selfhost-bodies-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    files.extend(body_programs(&work, 800));
+    let mut expected = Vec::new();
+    for p in &files {
+        let text = std::fs::read_to_string(p).unwrap();
+        let shown = p.strip_prefix(&r).unwrap_or(p).to_string_lossy().replace('\\', "/");
+        let want = format!("== {shown}\n{}", body_dump(&shown, &text));
+        expected.push((shown, text, want));
+    }
+    // Programs of the repository reach their bodies when they use only what this layer checks; the
+    // generated ones nearly all do, and between them have every error of it.
+    let reached = |e: &&(String, String, String)| e.2.contains("\nmain ");
+    let in_repo = expected[..repo].iter().filter(reached).count();
+    let generated = &expected[repo..];
+    let reached_generated = generated.iter().filter(reached).count();
+    assert!(in_repo >= 50, "only {in_repo} files of the repository reach their bodies");
+    assert!(reached_generated > 700, "only {reached_generated} of 800 generated programs reach their bodies");
+    let codes = [
+        "E0200", "E0201", "E0202", "E0300", "E0301", "E0302", "E0303", "E0304", "E0305", "E0306", "E0310", "E0311",
+        "E0320", "E0321", "E0322", "E0323", "E0330", "E0331", "E0333", "E0334", "E0340", "E0341", "E0350", "E0370",
+        "E0380", "E0390", "E0392", "E0393", "E0404", "E0407", "E0408", "E0411", "E0412", "E0413", "E0414", "E0500",
+        "E0501", "E0502", "E0604", "E0606",
+    ];
+    for code in codes {
+        let n = generated.iter().filter(|e| e.2.contains(&format!("error[{code}]"))).count();
+        assert!(n >= 10, "only {n} generated programs have {code}");
+    }
+    let driver = "selfhost/bodydump.anv";
+    let exe = work.join(format!("bodydump{}", std::env::consts::EXE_SUFFIX));
+    let built = Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .args(["build", driver, "-o"])
+        .arg(&exe)
+        .current_dir(&r)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{driver} does not build: {}", String::from_utf8_lossy(&built.stderr));
+    let run_with = |list: &[(String, String, String)], how: &mut Command| -> String {
+        let text: String = list.iter().map(|e| format!("{}\n", e.0)).collect();
+        let list_path = work.join("files.txt");
+        std::fs::write(&list_path, &text).unwrap();
+        let out = how.arg(&list_path).arg("crates/anvil_front/std/").output().unwrap();
+        assert!(out.status.success(), "{driver} failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let native = run_with(&expected, Command::new(&exe).current_dir(&r));
+    let few: Vec<_> = expected
+        .iter()
+        .filter(|e| e.0.starts_with("selfhost/") || e.0.starts_with("tests/errors/E03") || e.0.contains("/b00"))
+        .cloned()
+        .collect();
+    assert!(few.len() > 100);
+    let interpreted =
+        run_with(&few, Command::new(env!("CARGO_BIN_EXE_anvil")).args(["run", driver, "--"]).current_dir(&r));
+    std::fs::remove_dir_all(&work).ok();
+    compare(&expected, &native, &format!("{driver}'s native build"));
+    compare(&few, &interpreted, &format!("{driver} interpreted"));
+}

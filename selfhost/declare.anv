@@ -10,44 +10,44 @@ import lexer.{Diag, Edit, char_len, code_point, diag, is_space};
 import parser.{Node, escaped};
 
 // What a type is, as a number.
-const T_ERROR: i64 = 0;
-const T_VOID: i64 = 1;
-const T_I64: i64 = 2;
-const T_F64: i64 = 3;
-const T_BOOL: i64 = 4;
-const T_STR: i64 = 5;
-const T_BYTES: i64 = 6;
-const T_STRUCT: i64 = 7;
-const T_ARRAY: i64 = 8;
-const T_MAP: i64 = 9;
-const T_ENUM: i64 = 10;
-const T_FN: i64 = 11;
+pub const T_ERROR: i64 = 0;
+pub const T_VOID: i64 = 1;
+pub const T_I64: i64 = 2;
+pub const T_F64: i64 = 3;
+pub const T_BOOL: i64 = 4;
+pub const T_STR: i64 = 5;
+pub const T_BYTES: i64 = 6;
+pub const T_STRUCT: i64 = 7;
+pub const T_ARRAY: i64 = 8;
+pub const T_MAP: i64 = 9;
+pub const T_ENUM: i64 = 10;
+pub const T_FN: i64 = 11;
 // A type parameter, standing for itself while a generic's shape is worked out.
-const T_PARAM: i64 = 12;
+pub const T_PARAM: i64 = 12;
 
 // The types every program has, by the number each is interned as: they come first, in this order.
-const ERROR: i64 = 0;
-const VOID: i64 = 1;
-const I64: i64 = 2;
-const F64: i64 = 3;
-const BOOL: i64 = 4;
-const STR: i64 = 5;
-const BYTES: i64 = 6;
+pub const ERROR: i64 = 0;
+pub const VOID: i64 = 1;
+pub const I64: i64 = 2;
+pub const F64: i64 = 3;
+pub const BOOL: i64 = 4;
+pub const STR: i64 = 5;
+pub const BYTES: i64 = 6;
 
 // What a constant's value is.
-const V_INT: i64 = 0;
-const V_FLOAT: i64 = 1;
-const V_BOOL: i64 = 2;
-const V_STR: i64 = 3;
+pub const V_INT: i64 = 0;
+pub const V_FLOAT: i64 = 1;
+pub const V_BOOL: i64 = 2;
+pub const V_STR: i64 = 3;
 
 // How many numbers and texts a tuple key holds at most.
 const MAX_KEY_PARTS: i64 = 32;
 
 // A constraint on a type parameter: a built-in one is a negative number, an interface its own
 // number.
-const C_ORDERED: i64 = -1;
-const C_TEXT: i64 = -2;
-const C_KEY: i64 = -3;
+pub const C_ORDERED: i64 = -1;
+pub const C_TEXT: i64 = -2;
+pub const C_KEY: i64 = -3;
 
 // What a generic is.
 const G_FN: i64 = 0;
@@ -72,7 +72,7 @@ const FIELDS: i64 = 2;
 // A type, interned: two types are the same when their numbers are. `a` is a struct's or an enum's
 // number, an array's element, a map's key or a function's result; `b` a map's value; `name` a type
 // parameter's.
-struct Ty {
+pub struct Ty {
     kind: i64,
     a: i64,
     b: i64,
@@ -83,14 +83,14 @@ struct Ty {
     name: str,
 }
 
-struct Field {
+pub struct Field {
     name: str,
     ty: i64,
 }
 
 // A struct: declared, a tuple (its parts in `args`, of no module: `module` is -1), or an instance
 // of generic type `generic` for the types in `args` (of the generic's module).
-struct StructDef {
+pub struct StructDef {
     name: str,
     fields: [Field],
     module: i64,
@@ -100,14 +100,14 @@ struct StructDef {
     generic: i64,
 }
 
-struct Variant {
+pub struct Variant {
     name: str,
     fields: [Field],
 }
 
 // An enum: declared, built in (Option, Result and FileError, of no module: `module` is -1, with
 // their type arguments in `args`), or an instance of generic type `generic` for the types in `args`.
-struct EnumDef {
+pub struct EnumDef {
     name: str,
     variants: [Variant],
     module: i64,
@@ -117,7 +117,7 @@ struct EnumDef {
 }
 
 // A function's signature: what it takes, gives, may do and promises.
-struct Sig {
+pub struct Sig {
     params: [Field],
     ret: i64,
     effects: i64,
@@ -125,7 +125,7 @@ struct Sig {
 }
 
 // A constant's value: one of `i`, `f`, `b` and `s`, as `kind` says, and its type.
-struct Val {
+pub struct Val {
     kind: i64,
     i: i64,
     f: f64,
@@ -135,7 +135,7 @@ struct Val {
 }
 
 // A constant worked out, and where it is declared (its module and the first byte of its name).
-struct Const {
+pub struct Const {
     value: Val,
     module: i64,
     at: i64,
@@ -143,7 +143,7 @@ struct Const {
 
 // A type parameter: its name, its constraints, where `: c` or ` + c` would go, and whether it has
 // any.
-struct TParam {
+pub struct TParam {
     name: str,
     constraints: [i64],
     insert: i64,
@@ -153,7 +153,7 @@ struct TParam {
 // A generic function, struct or enum (a method of a generic type is a generic function named
 // `Type.method`): its declaration, its type parameters, and its shape once worked out, with the
 // parameters standing for themselves; `unfilled` the instances made before the shape was known.
-struct Generic {
+pub struct Generic {
     name: str,
     kind: i64,
     decl: Node,
@@ -168,34 +168,34 @@ struct Generic {
 }
 
 // An interface: its methods' signatures after `self`, `Self` standing for the type.
-struct Iface {
+pub struct Iface {
     name: str,
     module: i64,
     at: i64,
     methods: [IMethod],
 }
 
-struct IMethod {
+pub struct IMethod {
     name: str,
     sig: Sig,
 }
 
 // A method: where its name is written, and its signature's number or (-1 for that) its generic's.
-struct Method {
+pub struct Method {
     at: i64,
     sig: i64,
     generic: i64,
 }
 
 // A name brought in by an import: where it is written, and which import of the module it is.
-struct Imported {
+pub struct Imported {
     start: i64,
     end: i64,
     k: i64,
 }
 
 // What a module declares itself (never what it imports), and which of it is pub.
-struct Exports {
+pub struct Exports {
     consts: Map[str, Const],
     funcs: Map[str, i64],
     structs: Map[str, i64],
@@ -210,7 +210,7 @@ struct Exports {
 // The checker: the program's types, structs, enums, signatures, methods, generics, instances and
 // interfaces, what each module checked so far exports, the errors, the names the module being
 // checked can see, and the type parameters in scope while a generic's shape is worked out.
-struct Ck {
+pub struct Ck {
     types: [Ty],
     type_ids: Map[str, i64],
     structs: [StructDef],
@@ -245,11 +245,35 @@ struct Ck {
     depth_reported: bool,
     declaring: bool,
     deferred: [Deferred],
+    touched: Map[str, bool],
+    used_consts: Map[str, bool],
+    sig_at: [SigAt],
+    branches: [Branch],
+    branch_ids: Map[i64, i64],
+}
+
+// Where a signature's function is declared: its module, its name's bytes, and where ` noalloc`
+// would go in it.
+pub struct SigAt {
+    module: i64,
+    start: i64,
+    end: i64,
+    insert: i64,
+}
+
+// A block whose runs count for coverage: its module, its bytes, the first byte of the name of the
+// function it is in, and what kind of block it is (`Then`, `Else`, `Loop`, `ThenValue`, `ElseValue`).
+pub struct Branch {
+    module: i64,
+    start: i64,
+    end: i64,
+    owner: i64,
+    kind: str,
 }
 
 // An interface constraint of generic `generic` on a concrete type, met while a module's
 // declarations are read and checked once its methods and interfaces are known.
-struct Deferred {
+pub struct Deferred {
     ty: i64,
     iface: i64,
     start: i64,
@@ -259,12 +283,12 @@ struct Deferred {
 }
 
 // What a step of checking gives besides the checker: a type, a unit, effects, a value or a yes.
-struct Typed {
+pub struct Typed {
     c: Ck,
     ty: i64,
 }
 
-struct Unitd {
+pub struct Unitd {
     c: Ck,
     ok: bool,
     dims: Map[str, i64],
@@ -277,17 +301,17 @@ struct Aliased {
     visiting: Map[str, bool],
 }
 
-struct Fx {
+pub struct Fx {
     c: Ck,
     effects: i64,
 }
 
-struct Named {
+pub struct Named {
     c: Ck,
     ok: bool,
 }
 
-struct Folded {
+pub struct Folded {
     c: Ck,
     ok: bool,
     v: Val,
@@ -306,7 +330,7 @@ struct Problem {
 }
 
 // A module checked: the checker after it, and what it declares, one line per item.
-struct Moduled {
+pub struct Moduled {
     c: Ck,
     lines: [str],
 }
@@ -324,7 +348,7 @@ fn type_names() -> [str] {
     return ["i64", "f64", "bool", "str", "bytes", "Option", "Result", "Map", "FileError", "Self"];
 }
 
-fn builtin_names() -> [str] {
+pub fn builtin_names() -> [str] {
     return [
         "print",
         "print_raw",
@@ -358,7 +382,7 @@ fn builtin_names() -> [str] {
     ];
 }
 
-fn effect_names() -> [str] {
+pub fn effect_names() -> [str] {
     return ["io", "fs", "clock", "random"];
 }
 
@@ -366,7 +390,7 @@ fn lint_names() -> [str] {
     return ["untested", "unreached", "contract", "undocumented", "mutants"];
 }
 
-fn holds(names: [str], name: str) -> bool {
+pub fn holds(names: [str], name: str) -> bool {
     for n in names {
         if n == name {
             return true;
@@ -416,7 +440,7 @@ fn distance(a: str, b: str) -> i64 {
 
 // The candidate within a small edit distance of `name` (the nearest, then the first bytewise), for
 // "did you mean" fixes; `""` when none is near.
-fn closest(name: str, candidates: [str]) -> str {
+pub fn closest(name: str, candidates: [str]) -> str {
     var limit: i64 = name.len() / 3;
     if limit < 1 {
         limit = 1;
@@ -470,7 +494,7 @@ fn term(name: str, e: i64) -> str {
 
 // A unit as the compiler writes it: its positive exponents joined by `*`, then each negative one as
 // `/x^n` (`1/s` with nothing above); `""` for none.
-fn unit_text(u: Map[str, i64]) -> str {
+pub fn unit_text(u: Map[str, i64]) -> str {
     let names: [str] = u.keys();
     let exps: [i64] = u.values();
     var num: [str] = [];
@@ -505,7 +529,7 @@ fn unit_pow(u: Map[str, i64], exp: i64) -> Map[str, i64] {
     return out;
 }
 
-fn unit_mul(a: Map[str, i64], b: Map[str, i64]) -> Map[str, i64] {
+pub fn unit_mul(a: Map[str, i64], b: Map[str, i64]) -> Map[str, i64] {
     var out: Map[str, i64] = a;
     let names: [str] = b.keys();
     let exps: [i64] = b.values();
@@ -526,7 +550,7 @@ fn unit_mul(a: Map[str, i64], b: Map[str, i64]) -> Map[str, i64] {
     return out;
 }
 
-fn unit_div(a: Map[str, i64], b: Map[str, i64]) -> Map[str, i64] {
+pub fn unit_div(a: Map[str, i64], b: Map[str, i64]) -> Map[str, i64] {
     return unit_mul(a: a, b: unit_pow(u: b, exp: -1));
 }
 
@@ -558,7 +582,7 @@ fn ty_key(t: Ty) -> str {
 }
 
 // The number of type `t`, interned the first time it is met.
-fn Ck.intern(self, t: Ty) -> Typed {
+pub fn Ck.intern(self, t: Ty) -> Typed {
     let key: str = ty_key(t);
     match self.type_ids.get(key) {
         Some(id) => { return Typed { c: self, ty: id }; }
@@ -571,38 +595,38 @@ fn Ck.intern(self, t: Ty) -> Typed {
     return Typed { c: c, ty: id };
 }
 
-fn Ck.f64_of(self, dims: Map[str, i64]) -> Typed {
+pub fn Ck.f64_of(self, dims: Map[str, i64]) -> Typed {
     var t: Ty = plain(T_F64);
     t.dims = dims;
     return self.intern(t);
 }
 
-fn Ck.array_of(self, elem: i64) -> Typed {
+pub fn Ck.array_of(self, elem: i64) -> Typed {
     var t: Ty = plain(T_ARRAY);
     t.a = elem;
     return self.intern(t);
 }
 
-fn Ck.map_of(self, key: i64, value: i64) -> Typed {
+pub fn Ck.map_of(self, key: i64, value: i64) -> Typed {
     var t: Ty = plain(T_MAP);
     t.a = key;
     t.b = value;
     return self.intern(t);
 }
 
-fn Ck.struct_ty(self, id: i64) -> Typed {
+pub fn Ck.struct_ty(self, id: i64) -> Typed {
     var t: Ty = plain(T_STRUCT);
     t.a = id;
     return self.intern(t);
 }
 
-fn Ck.enum_ty(self, id: i64) -> Typed {
+pub fn Ck.enum_ty(self, id: i64) -> Typed {
     var t: Ty = plain(T_ENUM);
     t.a = id;
     return self.intern(t);
 }
 
-fn Ck.fn_of(self, params: [i64], ret: i64, effects: i64, no_alloc: bool) -> Typed {
+pub fn Ck.fn_of(self, params: [i64], ret: i64, effects: i64, no_alloc: bool) -> Typed {
     var t: Ty = plain(T_FN);
     t.params = params;
     t.a = ret;
@@ -611,7 +635,7 @@ fn Ck.fn_of(self, params: [i64], ret: i64, effects: i64, no_alloc: bool) -> Type
     return self.intern(t);
 }
 
-fn effects_text(effects: i64) -> [str] {
+pub fn effects_text(effects: i64) -> [str] {
     var out: [str] = [];
     let names: [str] = effect_names();
     for i in 0..names.len() {
@@ -623,7 +647,7 @@ fn effects_text(effects: i64) -> [str] {
 }
 
 // A type as the compiler shows it in messages.
-fn Ck.show(self, id: i64) -> str {
+pub fn Ck.show(self, id: i64) -> str {
     let t: Ty = self.types[id];
     let k: i64 = t.kind;
     if k == T_VOID {
@@ -687,7 +711,7 @@ fn Ck.show(self, id: i64) -> str {
 
 // The tuple of `parts` (two or more), made on first use: a struct named as the type is written,
 // whose fields are `0`, `1`, ... in order, of no module.
-fn Ck.tuple_of(self, parts: [i64]) -> Typed {
+pub fn Ck.tuple_of(self, parts: [i64]) -> Typed {
     var key: [str] = [];
     for p in parts {
         key.push("{p}");
@@ -772,7 +796,7 @@ fn no_exports() -> Exports {
 }
 
 // A checker for a program of `files` files, with the types every program has.
-fn checker(files: i64) -> Ck {
+pub fn checker(files: i64) -> Ck {
     var exports: [Exports] = [];
     for _i in 0..files {
         exports.push(no_exports());
@@ -812,6 +836,11 @@ fn checker(files: i64) -> Ck {
         depth_reported: false,
         declaring: false,
         deferred: [],
+        touched: [:],
+        used_consts: [:],
+        sig_at: [],
+        branches: [],
+        branch_ids: [:],
     };
     for k in [T_ERROR, T_VOID, T_I64, T_F64, T_BOOL, T_STR, T_BYTES] {
         c = c.intern(plain(k)).c;
@@ -823,7 +852,7 @@ fn checker(files: i64) -> Ck {
     return c.builtin_enum(key: "FileError", name: "FileError", variants: variants, args: []).c;
 }
 
-fn Ck.err(self, d: Diag) -> Ck {
+pub fn Ck.err(self, d: Diag) -> Ck {
     var c: Ck = self;
     c.found.push(Found { file: c.module, diag: d });
     return c;
@@ -835,7 +864,7 @@ fn Ck.here(self, at: i64) -> i64 {
 }
 
 // Starts checking module `m`: its own names, nothing imported yet.
-fn Ck.begin(self, m: i64) -> Ck {
+pub fn Ck.begin(self, m: i64) -> Ck {
     var c: Ck = self;
     c.module = m;
     c.funcs = [:];
@@ -849,6 +878,18 @@ fn Ck.begin(self, m: i64) -> Ck {
     c.consts = [:];
     c.imported = [:];
     c.failed = [:];
+    c.touched = [:];
+    c.used_consts = [:];
+    return c;
+}
+
+// Records that the module being checked used `name`, for the unused-import check.
+pub fn Ck.touch(self, name: str) -> Ck {
+    if !self.imported.has(name) || self.touched.has(name) {
+        return self;
+    }
+    var c: Ck = self;
+    c.touched.set(key: name, value: true);
     return c;
 }
 
@@ -928,13 +969,18 @@ fn term_exp(t: Node) -> i64 {
 
 // The unit named `name`, written from `start` to `end`: E0200 when there is none.
 fn Ck.lookup_unit(self, name: str, start: i64, end: i64) -> Unitd {
-    match self.units.get(name) {
-        Some(u) => { return Unitd { c: self, ok: true, dims: u }; }
+    let c: Ck = self.touch(name);
+    match c.units.get(name) {
+        Some(u) => { return Unitd { c: c, ok: true, dims: u }; }
         None => {}
     }
-    if self.failed.has(name) {
-        return Unitd { c: self, ok: false, dims: [:] };
+    if c.failed.has(name) {
+        return Unitd { c: c, ok: false, dims: [:] };
     }
+    return c.unknown_unit(name: name, start: start, end: end);
+}
+
+fn Ck.unknown_unit(self, name: str, start: i64, end: i64) -> Unitd {
     var d: Diag = diag(code: "E0200", start: start, end: end, message: "unknown unit `{name}`");
     let s: str = closest(name: name, candidates: self.units.keys());
     if s != "" {
@@ -950,7 +996,7 @@ fn Ck.lookup_unit(self, name: str, start: i64, end: i64) -> Unitd {
 }
 
 // The unit a written unit (a `unitexpr` node) comes to: every name it uses must be a unit.
-fn Ck.unit_expr(self, e: Node) -> Unitd {
+pub fn Ck.unit_expr(self, e: Node) -> Unitd {
     var c: Ck = self;
     var u: Map[str, i64] = [:];
     var ok: bool = true;
@@ -1016,7 +1062,7 @@ fn Ck.resolve_alias(self, name: str, aliases: Map[str, Node], visiting: Map[str,
 
 // The effects a `uses` clause lists (its identifier nodes): E0201 for one listed twice, E0332 for
 // one that is not an effect.
-fn Ck.effects(self, listed: [Node]) -> Fx {
+pub fn Ck.effects(self, listed: [Node]) -> Fx {
     var c: Ck = self;
     var out: i64 = 0;
     let names: [str] = effect_names();
@@ -1069,7 +1115,7 @@ fn Ck.key_leaves(self, t: i64) -> i64 {
 }
 
 // Whether `k` can key a map, which the bytes from `start` to `end` give: E0408 when it cannot.
-fn Ck.map_key(self, k: i64, start: i64, end: i64) -> Named {
+pub fn Ck.map_key(self, k: i64, start: i64, end: i64) -> Named {
     let kind: i64 = self.types[k].kind;
     if kind == T_I64 || kind == T_STR || kind == T_BYTES {
         return Named { c: self, ok: true };
@@ -1105,7 +1151,7 @@ fn Ck.map_key(self, k: i64, start: i64, end: i64) -> Named {
 // The type a type node names: E0307 for a name that is not a type or a type given the wrong
 // arguments, E0200 for an unknown unit, E0408 for a map keyed by what cannot key it. ERROR after
 // an error, so one mistake is reported once.
-fn Ck.resolve(self, t: Node) -> Typed {
+pub fn Ck.resolve(self, t: Node) -> Typed {
     if t.kind == "array" {
         let e: Typed = self.resolve(t.kids[0]);
         if e.ty == ERROR {
@@ -1172,6 +1218,12 @@ fn Ck.resolve(self, t: Node) -> Typed {
         }
         None => {}
     }
+    return self.touch(n).resolve_named(t: t, n: n, dims: dims, args: args);
+}
+
+// A named type, `n` not a type parameter in scope.
+fn Ck.resolve_named(self, t: Node, n: str, dims: Node, args: [Node]) -> Typed {
+    let name: Node = t.kids[0];
     match self.generic_types.get(n) {
         Some(g) => { return self.generic_type(g: g, t: t, args: args); }
         None => {}
@@ -1297,7 +1349,7 @@ fn Ck.resolve(self, t: Node) -> Typed {
 
 // The allows written above a constant (its `allow` nodes), the constant starting at `item_start`:
 // E0500 for a lint that does not exist, E0501 for one without a reason, E0502 for one allowed twice.
-fn Ck.allows(self, decls: [Node], item_start: i64) -> Ck {
+pub fn Ck.allows(self, decls: [Node], item_start: i64) -> Ck {
     var c: Ck = self;
     var allowed: [str] = [];
     for i in 0..decls.len() {
@@ -1506,7 +1558,7 @@ fn Ck.fields(self, decls: [Node]) -> Fielded {
     return Fielded { c: c, fields: fields };
 }
 
-struct Fielded {
+pub struct Fielded {
     c: Ck,
     fields: [Field],
 }
@@ -1819,12 +1871,23 @@ fn Ck.register_method(self, d: Node, sig: i64, generic: i64) -> Ck {
     return c;
 }
 
+// Where function `d` of module `m` is declared: its name, and where ` noalloc` would go (after its
+// uses clause, or where one would go).
+fn sig_at(module: i64, d: Node) -> SigAt {
+    var insert: i64 = d.kids[6].start;
+    if d.kids[5].kind != "none" {
+        insert = d.kids[5].end;
+    }
+    return SigAt { module: module, start: d.kids[0].start, end: d.kids[0].end, insert: insert };
+}
+
 // The module's functions (their nodes), each with its signature: methods recorded on their types,
 // the others named once and not after a built-in (E0201).
 fn Ck.declare_fns(self, decls: [Node]) -> Ck {
     var c: Ck = self;
     c.seen_items = [:];
     for d in decls {
+        c.sig_at.push(sig_at(module: c.module, d: d));
         if d.kids[16].kind != "none" {
             let s: Signed = c.signature(d);
             c = s.c;
@@ -2110,22 +2173,20 @@ fn Ck.fold(self, e: Node, decls: [Node], own: Map[str, i64], doing: [str]) -> Fo
     }
     if k == "name" {
         let id: Node = e.kids[0];
+        var c: Ck = self.touch(id.text);
+        c.used_consts.set(key: id.text, value: true);
         match own.get(id.text) {
-            Some(i) => { return self.const_value(i: i, decls: decls, own: own, doing: doing); }
+            Some(i) => { return c.const_value(i: i, decls: decls, own: own, doing: doing); }
             None => {}
         }
-        match self.consts.get(id.text) {
-            Some(c) => { return self.folded(c.value); }
+        match c.consts.get(id.text) {
+            Some(x) => { return c.folded(x.value); }
             None => {}
         }
-        if self.failed.has(id.text) {
-            return Folded { c: self, ok: false, v: int_val(0) };
+        if c.failed.has(id.text) {
+            return Folded { c: c, ok: false, v: int_val(0) };
         }
-        return self.no_const(
-            start: id.start,
-            end: id.end,
-            message: "`{id.text}` is not a constant",
-        );
+        return c.no_const(start: id.start, end: id.end, message: "`{id.text}` is not a constant");
     }
     if k == "unary" {
         let x: Folded = self.fold(e: e.kids[0], decls: decls, own: own, doing: doing);
@@ -2416,6 +2477,7 @@ fn Ck.declare_params(self, decls: [Node]) -> TParams {
         var insert: i64 = name.end;
         for k in d.kids[1].kids {
             insert = k.end;
+            c = c.touch(k.text);
             if k.text == "ordered" {
                 constraints.push(C_ORDERED);
             } else if k.text == "text" {
@@ -2850,7 +2912,7 @@ fn Ck.subst_fields(self, fields: [Field], map: Map[str, i64]) -> Fielded {
     return Fielded { c: c, fields: out };
 }
 
-struct Typeds {
+pub struct Typeds {
     c: Ck,
     tys: [i64],
 }
@@ -2996,7 +3058,7 @@ fn Ck.unify(self, pattern: i64, actual: i64, binds: Map[str, i64]) -> Map[str, i
 }
 
 // Whether `t` meets constraint `k`; a type parameter meets what it declares.
-fn Ck.satisfies(self, t: i64, k: i64) -> bool {
+pub fn Ck.satisfies(self, t: i64, k: i64) -> bool {
     let ty: Ty = self.types[t];
     let kind: i64 = ty.kind;
     if kind == T_PARAM {
@@ -3555,7 +3617,7 @@ fn Ck.check_public(
 }
 
 // What the module being checked (its tree `tree`) declares itself, and which of it is pub.
-fn Ck.own_exports(self, tree: Node) -> Exports {
+pub fn Ck.own_exports(self, tree: Node) -> Exports {
     var ex: Exports = no_exports();
     for k in self.consts.keys() {
         if !self.imported.has(k) {
@@ -3788,7 +3850,7 @@ fn Ck.declared_lines(
 // Checks the declarations of module `m` of program `p`: its imports, units, interfaces, generic
 // items, structs, enums, methods, functions and constants, then the interfaces' methods and the
 // generics' shapes, then what its pub items show.
-fn Ck.declare_module(self, p: Program, m: i64) -> Moduled {
+pub fn Ck.declare_module(self, p: Program, m: i64, want_lines: bool) -> Moduled {
     let tree: Node = p.trees[m];
     let from: Start = Start { structs: self.structs.len(), enums: self.enums.len() };
     var imports: [Node] = [];
@@ -3865,6 +3927,10 @@ fn Ck.declare_module(self, p: Program, m: i64) -> Moduled {
         }
     }
     c = c.check_public(structs: structs, enums: enums, fns: fns, sig_base: sig_base, generics: own);
+    if !want_lines {
+        c.exports[m] = c.own_exports(tree);
+        return Moduled { c: c, lines: [] };
+    }
     let lines: [str] = c.declared_lines(
         from: from,
         units: units,
@@ -3889,7 +3955,7 @@ fn sort_key(f: Found) -> i64 {
 }
 
 // The errors sorted by where they sort, those that sort together kept in the order found.
-fn sorted_found(found: [Found]) -> [Found] {
+pub fn sorted_found(found: [Found]) -> [Found] {
     var keys: [i64] = [];
     for f in found {
         keys.push(sort_key(f));
@@ -3919,7 +3985,7 @@ pub fn declare(p: Program) -> Declared {
     var tables: [[str]] = [];
     for m in p.order {
         c = c.begin(m);
-        let got: Moduled = c.declare_module(p: p, m: m);
+        let got: Moduled = c.declare_module(p: p, m: m, want_lines: true);
         c = got.c;
         tables.push(got.lines);
     }

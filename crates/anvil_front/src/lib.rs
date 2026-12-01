@@ -152,6 +152,21 @@ pub fn declare_program(
     (r.sources, Ok(d))
 }
 
+/// Reads the program rooted at `src` and checks it up to the end of its bodies, as `analyze_with`
+/// does before it looks at layout or marks moves: the errors that stop reading it, or what its
+/// bodies come to (each file's doc examples among the root's tests, as there). What
+/// selfhost/bodies.anv is compared with.
+pub fn body_program(src: &SourceFile, load: Load) -> (Vec<SourceFile>, Result<check::Bodies, Vec<Diagnostic>>) {
+    let r = match read(src, load) {
+        Ok(r) => r,
+        Err((sources, diags)) => return (sources, Err(diags)),
+    };
+    let modules = modules_of(&r);
+    let b = check::body_modules(&modules, &r.order);
+    drop(modules);
+    (r.sources, Ok(b))
+}
+
 /// The checker's view of each file of a program that was read.
 fn modules_of(r: &Read) -> Vec<check::Module<'_>> {
     (0..r.sources.len())

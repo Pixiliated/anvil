@@ -3,6 +3,31 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.105.0
+- The bodies of functions written in Anvil (selfhost/bodies.anv), the first layer of them: after a
+  module's declarations it checks the body of each function and method, and the root's tests, as
+  `anvil check` does, and builds the same IR: every statement and expression typed, each local
+  numbered, the blocks counted for coverage, and every error with its notes and fixes. It covers
+  `let` and `var`, assignments to locals, fields and elements, `if`, `while`, ranges (counting down
+  too) and loops over arrays, `return`, `break` and `continue`; literals, names, constants and
+  functions as values, fields, indexing, slices, arrays, maps, tuples, interpolation, every
+  operator with units, `if` values, struct literals, and calls of declared functions and of local
+  function values with their argument rules and fixes; effects, `noalloc` and contracts, unused
+  locals, variables, constants and imports, main's signature, tests and their inputs. Methods,
+  built-ins, enums, `match`, `?`, `let ... else`, taking parts, function literals and generics are
+  left to the next layers: a program with one says which and where. Compared with the compiler on
+  every program of the repository (54 reach their bodies) and 800 generated programs of three
+  files (747 reach them, with each of forty errors), natively and interpreted; the 77
+  deliberate breaks kept (77 new) are all caught.
+- anvil_front: `body_program` and `check::body_modules` check a program up to the end of its
+  bodies, as `analyze_with` does before layout and moves, and give the errors, each function with
+  its FuncId, the root's tests and main, and the branches; `analyze_modules` shares the walk.
+- Quicker: the Anvil bodies keep each IR node's number as a number until it is printed, the
+  built-in names as a set and the standard library's functions as a map made once, a `uses`
+  clause's places as numbers, and a test's inputs in a function of their own (it had grown past
+  MSVC's size for optimizing): 1.26x as fast, 1.44x the compiler's time (was 1.82x; 772 programs
+  of one file, best of 30 rounds, the three taken in turn).
+
 ## 0.104.0
 - Generic items and interfaces in the declarations written in Anvil (selfhost/declare.anv), so it
   now covers every declaration `anvil check` reads before the bodies: interfaces and their

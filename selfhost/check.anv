@@ -58,7 +58,7 @@ pub fn source(name: str, text: str) -> Source {
 }
 
 // The 0-based index of the line holding byte `at`.
-fn Source.line_index(self, at: i64) -> i64 {
+pub fn Source.line_index(self, at: i64) -> i64 {
     var lo: i64 = 0;
     var hi: i64 = self.starts.len();
     // The last line starting at or before `at`.
@@ -74,7 +74,7 @@ fn Source.line_index(self, at: i64) -> i64 {
 }
 
 // How many characters the bytes from `from` up to `to` hold.
-fn Source.chars(self, from: i64, to: i64) -> i64 {
+pub fn Source.chars(self, from: i64, to: i64) -> i64 {
     var n: i64 = 0;
     for i in from..to {
         if (self.b[i] & 192) != 128 {
@@ -85,12 +85,12 @@ fn Source.chars(self, from: i64, to: i64) -> i64 {
 }
 
 // The 1-based line of byte `at`.
-fn Source.line(self, at: i64) -> i64 {
+pub fn Source.line(self, at: i64) -> i64 {
     return self.line_index(at) + 1;
 }
 
 // The 1-based column of byte `at`, in characters.
-fn Source.col(self, at: i64) -> i64 {
+pub fn Source.col(self, at: i64) -> i64 {
     let start: i64 = self.starts[self.line_index(at)];
     var to: i64 = at;
     if to > self.b.len() {
@@ -113,7 +113,7 @@ fn Source.line_text(self, line: i64) -> str {
 }
 
 // `file:line:col` of byte `at`, as panics and notes name a place.
-fn Source.site(self, at: i64) -> str {
+pub fn Source.site(self, at: i64) -> str {
     return "{self.name}:{self.line(at)}:{self.col(at)}";
 }
 
@@ -395,7 +395,7 @@ fn Loading.visit(self, m: i64) -> Loading uses fs {
 // The doc lines right above the line holding byte `at`, each with where its text starts (after
 // `//` and one space), top to bottom; `allow` lines and the strings that go on with their reasons
 // are passed over.
-fn lines_above(text: str, b: bytes, at: i64) -> [Line] {
+pub fn lines_above(text: str, b: bytes, at: i64) -> [Line] {
     var out: [Line] = [];
     var line_start: i64 = at;
     while line_start > 0 && b[line_start - 1] != '\n' {
@@ -436,13 +436,13 @@ fn lines_above(text: str, b: bytes, at: i64) -> [Line] {
 }
 
 // A doc line: where its text starts and the text.
-struct Line {
+pub struct Line {
     at: i64,
     text: str,
 }
 
 // Where the white space (as the compiler trims it) starting at byte `from` ends, before `to`.
-fn space_end(b: bytes, from: i64, to: i64) -> i64 {
+pub fn space_end(b: bytes, from: i64, to: i64) -> i64 {
     var i: i64 = from;
     while i < to && is_space(code_point(b: b, at: i)) {
         i = i + char_len(b[i]);

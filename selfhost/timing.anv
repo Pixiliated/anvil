@@ -1,8 +1,9 @@
-// Times the Anvil lexer, parser, formatter and declarations: reads every file a list names first
-// (and reads each as a program), then lexes them all, lexes and parses them all, formats them all,
-// and checks the declarations of every program that reads without errors, `rounds` times, and
-// prints the best round of each.
+// Times the Anvil lexer, parser, formatter, declarations and bodies: reads every file a list names
+// first (and reads each as a program), then lexes them all, lexes and parses them all, formats them
+// all, checks the declarations of every program that reads without errors, and the bodies of those
+// with nothing left to a later layer, `rounds` times, and prints the best round of each.
 // `anvil build selfhost/timing.anv --release` and run it with the list and the rounds.
+import bodies.{Bodies, Std, beyond, check_bodies, std_of};
 import check.{Program, load};
 import declare.{Declared, declare};
 import formatter.{format};
@@ -19,6 +20,8 @@ fn main() uses io, fs, clock {
     };
     var texts: [str] = [];
     var programs: [Program] = [];
+    var bodied: [Program] = [];
+    let std: Std = std_of("crates/anvil_front/std/");
     var size: i64 = 0;
     for path in list.split("\n") {
         if path.len() == 0 {
@@ -32,12 +35,17 @@ fn main() uses io, fs, clock {
         let p: Program = load(root: path, text: text, std: "crates/anvil_front/std/");
         if p.found.len() == 0 {
             programs.push(p);
+            if beyond(p) == "" {
+                bodied.push(p);
+            }
         }
     }
     var best_lex: i64 = 0;
     var best_both: i64 = 0;
     var best_format: i64 = 0;
     var best_declare: i64 = 0;
+    var best_bodies: i64 = 0;
+    var checked_bodies: i64 = 0;
     var lines: i64 = 0;
     var tokens: i64 = 0;
     var out: i64 = 0;
@@ -77,6 +85,16 @@ fn main() uses io, fs, clock {
             }
         }
         let checked: i64 = clock_ns();
+        var in_bodies: i64 = 0;
+        for p in bodied {
+            let b: Bodies = check_bodies(p: p, std: std);
+            in_bodies = in_bodies + b.found.len() + b.funcs.len();
+        }
+        let bodies_done: i64 = clock_ns();
+        if r == 0 || bodies_done - checked < best_bodies {
+            best_bodies = bodies_done - checked;
+        }
+        checked_bodies = in_bodies;
         if r == 0 || checked - formatted < best_declare {
             best_declare = checked - formatted;
         }
@@ -97,4 +115,5 @@ fn main() uses io, fs, clock {
     print("{texts.len()} files, {size} bytes, {tokens} tokens, {nodes} items");
     print("lex {best_lex / 1000} us, lex and parse {best_both / 1000} us, format {best_format / 1000} us ({out} bytes out)");
     print("declare {best_declare / 1000} us ({programs.len()} programs, {lines} errors and lines)");
+    print("bodies {best_bodies / 1000} us ({bodied.len()} programs, {checked_bodies} errors and functions)");
 }

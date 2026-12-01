@@ -546,27 +546,58 @@ pub fn declare_modules(modules: &[Module<'_>], order: &[usize]) -> Declarations 
     Declarations { diags: c.diags, modules: tables }
 }
 
+/// A program's bodies, checked as `analyze_modules` checks them before it looks at layout or
+/// marks moves: the errors found by then, sorted as checking sorts them, each function with its
+/// FuncId in FuncId order, the root's tests and main, and the types and branches they name. What
+/// selfhost/bodies.anv is compared with.
+pub struct Bodies {
+    pub diags: Vec<Diagnostic>,
+    pub funcs: Vec<(FuncId, Func)>,
+    pub tests: Vec<Test>,
+    pub main: Option<FuncId>,
+    pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
+    pub branches: Vec<Branch>,
+}
+
+/// Checks the modules of a program in `order` up to the end of their bodies (see `Bodies`).
+pub fn body_modules(modules: &[Module<'_>], order: &[usize]) -> Bodies {
+    let mut c = Checker::new(modules, false);
+    let (funcs, tests, main) = c.bodies(modules, order);
+    c.diags.sort_by_key(|d| (d.file, d.span.start, d.code));
+    Bodies { diags: c.diags, funcs, tests, main, structs: c.structs, enums: c.enums, branches: c.branches }
+}
+
+impl<'a> Checker<'a> {
+    /// Checks every module in `order`, each up to the end of its bodies; the functions in FuncId
+    /// order (function literals were given FuncIds as they were met, between the declared
+    /// functions and the instances), and the root's tests and main.
+    #[allow(clippy::type_complexity)]
+    fn bodies(&mut self, modules: &[Module<'a>], order: &[usize]) -> (Vec<(FuncId, Func)>, Vec<Test>, Option<FuncId>) {
+        let srcs: Vec<&'a SourceFile> = modules.iter().map(|m| m.src).collect();
+        let mut funcs = Vec::new();
+        let mut tests = Vec::new();
+        let mut main = None;
+        for &m in order {
+            self.begin_module(m, modules[m].src);
+            let (fs, ts, mn) = self.module(&modules[m], &srcs);
+            funcs.extend(fs);
+            if m == 0 {
+                tests = ts;
+                main = mn;
+            }
+        }
+        funcs.append(&mut self.lifted);
+        funcs.sort_by_key(|(id, _)| *id);
+        (funcs, tests, main)
+    }
+}
+
 /// Checks the modules of a program in `order` (each after the modules it imports, the root
 /// last) and joins them into one program; diagnostics carry the index of their module's file.
-pub fn analyze_modules<'a>(modules: &[Module<'a>], order: &[usize], keep_lines: bool) -> Analysis {
-    let srcs: Vec<&'a SourceFile> = modules.iter().map(|m| m.src).collect();
+pub fn analyze_modules(modules: &[Module<'_>], order: &[usize], keep_lines: bool) -> Analysis {
     let mut c = Checker::new(modules, keep_lines);
-    let mut funcs = Vec::new();
-    let mut tests = Vec::new();
-    let mut main = None;
-    for &m in order {
-        c.begin_module(m, modules[m].src);
-        let (fs, ts, mn) = c.module(&modules[m], &srcs);
-        funcs.extend(fs);
-        if m == 0 {
-            tests = ts;
-            main = mn;
-        }
-    }
-    // Function literals were given FuncIds as they were met, between the declared functions
-    // and the instances: put every function in FuncId order.
-    funcs.append(&mut c.lifted);
-    funcs.sort_by_key(|(id, _)| *id);
+    let (funcs, tests, main) = c.bodies(modules, order);
     if c.diags.is_empty() {
         assert!(funcs.iter().enumerate().all(|(i, (id, _))| i == *id), "FuncIds have a gap");
     }
