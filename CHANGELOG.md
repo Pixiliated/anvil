@@ -3,6 +3,27 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.106.0
+- Methods and built-in functions in the Anvil bodies (selfhost/bodies.anv): calls of every built-in
+  (`print` and its kin, `assert` split at its `&&`s with each comparison's sides kept, `sqrt` with
+  its units, `abs`, `to_i64` and the rest, files, `args`, `env`, the clock and random numbers), the
+  constructors `Some`, `None`, `Ok` and `Err` typed by what is expected, the built-in methods of
+  numbers, text, bytes, arrays and maps (those that change a value in place need it as a place:
+  `push`, `pop`, `truncate`, `set`, `get_or_set`, `remove`), and methods of the program's structs
+  (private ones from another module told, signatures, effects, `noalloc`), building the IR the
+  compiler builds, every error with its notes and fixes. Enums, `match`, `?`, `let ... else`,
+  taking parts, function literals and generics are still left to the next layers. Compared with the
+  compiler on every program of the repository (251 reach their bodies, from 54) and 800 generated
+  programs of three files (762 reach them, with each of forty-four errors), natively and
+  interpreted; the 57 deliberate breaks of this layer are all caught.
+- Fixed: `print()` with no arguments crashed the checker (it offered to join the arguments into one
+  string, and there were none); it is E0303 as for any other count.
+- Fixed: a long chain of operators overflowed the stack of `anvil` (300 `||` in one expression; 30
+  in a debug build, which bodies.anv's built-in tables reached): checking and lowering go one call
+  deeper for each level, and the command's work now runs on a thread with a deep stack, as the
+  interpreter's did; anvil-mcp too.
+- Quicker: declare.anv takes a table out of the checker before adding a name to it, and reads the rest of a result before keeping its checker, so the tables of names and signatures grow in place instead of being copied whole for each function declared: about 11x fewer bytes copied while checking bodies, and about 4% faster, within this machine's noise. The Anvil bodies take about 1.6x the compiler's time on 789 programs of one file that use methods and built-ins (325 ms against 203 ms, best of 10 rounds, the two taken in turn).
+
 ## 0.105.0
 - The bodies of functions written in Anvil (selfhost/bodies.anv), the first layer of them: after a
   module's declarations it checks the body of each function and method, and the root's tests, as

@@ -7,6 +7,10 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: anvil-mcp [--root <dir>]   (MCP over stdio; file paths resolve against the root, default: the current directory)";
 
 fn main() -> ExitCode {
+    anvil_ops::on_deep_stack(serve)
+}
+
+fn serve() -> ExitCode {
     let mut root = PathBuf::from(".");
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {

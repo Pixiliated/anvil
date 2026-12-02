@@ -2,12 +2,13 @@
 // declarations of each module (declare.anv), it checks the body of each of its functions and, in
 // the root, each test, as the compiler does (crates/anvil_front/src/check.rs, `module` and
 // `func_at`), building the same IR: each statement and expression typed, each local numbered, the
-// blocks counted for coverage, and every error with its notes and fixes. Calls of methods and
-// built-in functions, enums, `match`, `?`, `let ... else`, taking parts, function literals,
-// generics, interfaces, externs, sample functions and doc examples are left to a later layer: a
-// program with any of them says which and where, and goes no further.
+// blocks counted for coverage, and every error with its notes and fixes: statements, expressions,
+// calls of functions, methods and built-ins, and the constructors of Option and Result (with
+// check_methods.rs). Enums and their variants, `match`, `?`, `let ... else`, taking parts, function
+// literals, generics, interfaces, externs, sample functions and doc examples are left to a later
+// layer: a program with any of them says which and where, and goes no further.
 import check.{Found, Program, Source, lines_above, load, rendered, space_end};
-import declare.{BOOL, BYTES, Branch, C_ORDERED, Ck, ERROR, F64, Field, Fx, I64, Named, STR, Sig, SigAt, StructDef, T_ARRAY, T_BOOL, T_BYTES, T_ENUM, T_ERROR, T_F64, T_FN, T_I64, T_MAP, T_PARAM, T_STR, T_STRUCT, Ty, Typed, Unitd, VOID, V_BOOL, V_FLOAT, V_INT, Val, builtin_names, checker, closest, effects_text, holds, sorted_found, unit_div, unit_mul, unit_text};
+import declare.{BOOL, BYTES, Branch, C_ORDERED, Ck, ERROR, EnumDef, F64, Field, Fx, I64, Method, Named, STR, Sig, SigAt, StructDef, T_ARRAY, T_BOOL, T_BYTES, T_ENUM, T_ERROR, T_F64, T_FN, T_I64, T_MAP, T_PARAM, T_STR, T_STRUCT, Ty, Typed, Unitd, VOID, V_BOOL, V_FLOAT, V_INT, Val, builtin_names, checker, closest, effects_text, holds, sorted_found, unit_div, unit_mul, unit_text};
 import lexer.{Diag, Edit, diag};
 import parser.{Node, escaped};
 
@@ -1112,6 +1113,9 @@ fn K.expr_hint(self, e: Node, hint: i64) -> Kx {
         return Kx { k: self, x: leaf(kind: "int", ty: I64, text: e.text) };
     }
     if kind == "name" {
+        if e.kids[0].text == "None" {
+            return self.builtin_ctor(e: e, callee: e.kids[0], args: [], called: false, hint: hint);
+        }
         return self.name(e.kids[0]);
     }
     if kind == "binary" {
@@ -1121,7 +1125,19 @@ fn K.expr_hint(self, e: Node, hint: i64) -> Kx {
         return self.field(e);
     }
     if kind == "call" {
+        if is_constructor(e.kids[0].text) {
+            return self.builtin_ctor(
+                e: e,
+                callee: e.kids[0],
+                args: e.kids[1].kids,
+                called: true,
+                hint: hint,
+            );
+        }
         return self.call(e);
+    }
+    if kind == "method" {
+        return self.method(e);
     }
     if kind == "str" {
         return Kx { k: self, x: leaf(kind: "str", ty: STR, text: e.text) };
@@ -2039,6 +2055,9 @@ fn K.call(self, e: Node) -> Kx {
     let callee: Node = e.kids[0];
     let name: str = callee.text;
     let args: [Node] = e.kids[1].kids;
+    if self.std.builtins.has(name) {
+        return self.builtin(e);
+    }
     if self.b.sees(name) {
         return self.call_value(e: e, l: self.b.lookup(name));
     }
@@ -2424,6 +2443,1266 @@ fn K.call_value(self, e: Node, l: i64) -> Kx {
 
 // ---- statements ----
 
+// ---- built-in functions, constructors and methods ----
+
+// A call of a built-in in the IR: its name in the compiler, the texts it keeps (messages and
+// sites, in order), and its values.
+fn builtin_x(name: str, ty: i64, texts: [str], args: [X]) -> X {
+    var kids: [X] = [];
+    for t in texts {
+        kids.push(text_x(t));
+    }
+    for a in args {
+        kids.push(a);
+    }
+    return xn(kind: "builtin", ty: ty, text: name, kids: kids);
+}
+
+fn read_line_message(site: str) -> str {
+    return "read_line read text that is not UTF-8 at {site}";
+}
+
+fn pop_message(site: str) -> str {
+    return "pop from an empty array at {site}";
+}
+
+fn truncate_message(site: str) -> str {
+    return "truncate to a length outside 0..=len() at {site}";
+}
+
+fn split_message(site: str) -> str {
+    return "split with an empty separator at {site}";
+}
+
+fn replace_message(site: str) -> str {
+    return "replace with an empty `old` at {site}";
+}
+
+fn fixed_message(site: str) -> str {
+    return "fixed takes 0..=17 digits at {site}";
+}
+
+fn sorted_message(site: str) -> str {
+    return "sorted found nan, which has no order, at {site}";
+}
+
+fn missing_key_message(site: str) -> str {
+    return "remove of a key the map does not have at {site}";
+}
+
+// The type of the built-in enum FileError.
+fn K.file_error(self) -> Typed {
+    return self.c.enum_ty(0);
+}
+
+// `Option[t]`, made once.
+fn K.option_of(self, t: i64) -> Kl {
+    var k: K = self;
+    let got: Typed = k.c.option_of(t);
+    k.c = got.c;
+    return Kl { k: k, id: got.ty };
+}
+
+// `Result[t, FileError]`, made once.
+fn K.file_result(self, t: i64) -> Kl {
+    var k: K = self;
+    let fe: Typed = k.file_error();
+    k.c = fe.c;
+    let got: Typed = k.c.result_of(t: t, e: fe.ty);
+    k.c = got.c;
+    return Kl { k: k, id: got.ty };
+}
+
+// `[t]`, made once.
+fn K.array_of(self, t: i64) -> Kl {
+    var k: K = self;
+    let got: Typed = k.c.array_of(t);
+    k.c = got.c;
+    return Kl { k: k, id: got.ty };
+}
+
+// "Option" or "Result" for an instance of a built-in enum, "" for any other enum.
+fn K.builtin_kind(self, id: i64) -> str {
+    let e: EnumDef = self.c.enums[id];
+    if e.module >= 0 {
+        return "";
+    }
+    if e.name.starts_with("Option[") {
+        return "Option";
+    }
+    if e.name.starts_with("Result[") {
+        return "Result";
+    }
+    return "";
+}
+
+// Whether `t` has an f64 in it, which has no order (nan), for `sorted`.
+fn K.holds_float(self, t: i64) -> bool {
+    let ty: Ty = self.c.types[t];
+    if ty.kind == T_F64 || ty.kind == T_PARAM {
+        return true;
+    }
+    if ty.kind == T_ARRAY {
+        return self.holds_float(ty.a);
+    }
+    if ty.kind == T_STRUCT && self.c.structs[ty.a].tuple {
+        for p in self.c.structs[ty.a].args {
+            if self.holds_float(p) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// `print(a, " ", b)` as `"{a} {b}"`, when every argument can be written inside a string ("" when
+// one cannot).
+fn K.as_interpolation(self, args: [Node]) -> str {
+    var out: str = "\"";
+    for a in args {
+        let v: Node = a.kids[1];
+        let text: str = self.text(start: v.start, end: v.end);
+        if v.kind == "str" || v.kind == "interp" {
+            let inner: str = text[1..text.len() - 1];
+            if v.kind == "str" {
+                out = out + inner.replace(old: "{{", new: "{{{{").replace(old: "}}", new: "}}}}");
+            } else {
+                out = out + inner;
+            }
+        } else {
+            if text.contains("\"") || text.contains("{{") || text.contains("}}") || text.contains("\n") || a.kids[0].kind != "none" {
+                return "";
+            }
+            out = out + "{{" + text + "}}";
+        }
+    }
+    return out + "\"";
+}
+
+// A part of an asserted `a && b && ...`: its source and what it was checked as.
+struct Part {
+    node: Node,
+    x: X,
+}
+
+// The parts of an asserted `a && b && ...`, in order; anything else is one part.
+fn and_parts(a: Node, x: X, out: [Part]) -> [Part] {
+    if a.kind == "binary" && a.text == "&&" && x.kind == "and" {
+        let left: [Part] = and_parts(a: a.kids[0], x: x.kids[0], out: out);
+        return and_parts(a: a.kids[1], x: x.kids[1], out: left);
+    }
+    var o: [Part] = out;
+    o.push(Part { node: a, x: x });
+    return o;
+}
+
+// An assert of one condition; a comparison keeps both sides, to show them when it fails.
+fn assert_one(message: str, x: X) -> X {
+    if x.kind == "cmp" && x.kids[0].ty != ERROR {
+        return builtin_x(
+            name: "AssertCmp",
+            ty: VOID,
+            texts: [message, x.text],
+            args: [x.kids[0], x.kids[1]],
+        );
+    }
+    return builtin_x(name: "Assert", ty: VOID, texts: [message], args: [x]);
+}
+
+// `name(args)` of a built-in function.
+fn K.builtin(self, e: Node) -> Kx {
+    let callee: Node = e.kids[0];
+    let name: str = callee.text;
+    let args: [Node] = e.kids[1].kids;
+    if name == "write_file" || name == "write_bytes" {
+        return self.write_file(e);
+    }
+    var k: K = self;
+    for a in args {
+        let n: Node = a.kids[0];
+        if n.kind != "none" {
+            k = k.err(diag(code: "E0304", start: n.start, end: n.end, message: "built-in `{name}` takes positional arguments").fix(
+                description: "remove the name",
+                start: n.start,
+                end: a.kids[1].start,
+                text: "",
+            ));
+        }
+    }
+    // Recorded first, so an error in an argument cannot also report the effect as unused.
+    var bit: i64 = -1;
+    var what: str = "`{name}`";
+    if name == "print" || name == "print_raw" || name == "eprint" || name == "eprint_raw" || name == "exit" || name == "env" || name == "args" || name == "read_line" || name == "read_stdin" {
+        bit = 0;
+    } else if name == "list_dir" || name == "read_file" || name == "read_bytes" {
+        bit = 1;
+    } else if name == "clock_ns" {
+        bit = 2;
+        what = "clock_ns";
+    } else if name == "random_below" || name == "random_f64" || name == "random_seed" {
+        bit = 3;
+    }
+    if bit >= 0 {
+        k = k.note_effect(bit: bit, start: callee.start, end: callee.end, what: what);
+    }
+    if name == "args" || name == "read_line" || name == "read_stdin" || name == "read_file" || name == "read_bytes" || name == "bytes_of" || name == "env" || name == "list_dir" {
+        k = k.note_alloc(start: callee.start, end: callee.end, what: "`{name}`");
+    }
+    // A built-in's parameter gives its argument a type as a declared one does: `bytes_of([])`.
+    var hint: i64 = -1;
+    if name == "bytes_of" {
+        let t: Kl = k.array_of(I64);
+        k = t.k;
+        hint = t.id;
+    }
+    var vals: [X] = [];
+    var bad: bool = false;
+    for a in args {
+        let got: Kx = k.expr_hint(e: a.kids[1], hint: hint);
+        k = got.k;
+        vals.push(got.x);
+        if got.x.ty == ERROR {
+            bad = true;
+        }
+    }
+    if bad {
+        return Kx { k: k, x: err_x() };
+    }
+    if name == "print" || name == "eprint" {
+        if vals.len() != 1 {
+            var d: Diag = diag(code: "E0303", start: e.start, end: e.end, message: "{name} takes one argument, found {vals.len()}").note("build the line with interpolation: print(\"x = {{x}}\")");
+            if args.len() > 0 {
+                let text: str = k.as_interpolation(args);
+                if text != "" {
+                    d = d.fix(
+                        description: "join the arguments into one interpolated string",
+                        start: args[0].kids[1].start,
+                        end: args[args.len() - 1].kids[1].end,
+                        text: text,
+                    );
+                }
+            }
+            return Kx { k: k.err(d), x: err_x() };
+        }
+        let t: i64 = vals[0].ty;
+        let tk: i64 = k.kind(t);
+        if tk != T_I64 && tk != T_F64 && tk != T_BOOL && tk != T_STR && tk != T_PARAM {
+            var how: str = "only values have text";
+            if tk == T_STRUCT {
+                how = "print the fields one by one";
+            } else if tk == T_ARRAY {
+                how = "print the elements in a loop";
+            } else if tk == T_ENUM {
+                how = "match on it and print each case";
+            } else if tk == T_MAP {
+                how = "print the entries in a loop over m.keys()";
+            } else if tk == T_BYTES {
+                how = "print b.hex(), or b.to_str() when they are text";
+            }
+            let v: Node = args[0].kids[1];
+            let d: Diag = diag(code: "E0407", start: v.start, end: v.end, message: "{name} takes i64, f64, bool or str, not {k.show(t)}").note(how);
+            return Kx { k: k.err(d), x: err_x() };
+        }
+        var b: str = "EPrint";
+        if name == "print" {
+            b = "Print";
+        }
+        return Kx { k: k, x: builtin_x(name: b, ty: VOID, texts: [], args: vals) };
+    }
+    if name == "clock_ns" || name == "random_f64" || name == "args" || name == "read_line" || name == "read_stdin" {
+        if vals.len() != 0 {
+            return Kx {
+                k: k.err(diag(code: "E0303", start: e.start, end: e.end, message: "`{name}` takes no arguments, found {vals.len()}")),
+                x: err_x(),
+            };
+        }
+        let site: str = k.site(e.start);
+        if name == "clock_ns" {
+            return Kx { k: k, x: builtin_x(name: "ClockNs", ty: I64, texts: [], args: []) };
+        }
+        if name == "args" {
+            let t: Kl = k.array_of(STR);
+            return Kx { k: t.k, x: builtin_x(name: "Args", ty: t.id, texts: [], args: []) };
+        }
+        if name == "read_stdin" {
+            return Kx { k: k, x: builtin_x(name: "ReadStdin", ty: BYTES, texts: [], args: []) };
+        }
+        if name == "read_line" {
+            let t: Kl = k.option_of(STR);
+            return Kx {
+                k: t.k,
+                x: builtin_x(name: "ReadLine", ty: t.id, texts: [read_line_message(site)], args: []),
+            };
+        }
+        return Kx { k: k, x: builtin_x(name: "RandomF64", ty: F64, texts: [], args: []) };
+    }
+    if vals.len() != 1 {
+        return Kx {
+            k: k.err(diag(code: "E0303", start: e.start, end: e.end, message: "`{name}` takes 1 argument, found {vals.len()}")),
+            x: err_x(),
+        };
+    }
+    let arg: Node = args[0].kids[1];
+    let site: str = k.site(e.start);
+    let x: X = vals[0];
+    let t: i64 = x.ty;
+    let tk: i64 = k.kind(t);
+    var want: str = "";
+    if name == "assert" {
+        if t != BOOL {
+            want = "bool";
+        } else {
+            // `assert(a && b)` is `assert(a); assert(b);`, so the part that fails is the one named,
+            // with its sides; `b` still runs only when `a` held.
+            let parts: [Part] = and_parts(a: arg, x: x, out: []);
+            let whole: str = k.text(start: arg.start, end: arg.end);
+            var asserts: [X] = [];
+            for p in parts {
+                let text: str = k.text(start: p.node.start, end: p.node.end);
+                var message: str = "assertion failed at {site}: {text}";
+                if parts.len() > 1 {
+                    message = "assertion failed at {site}: {text}, in {whole}";
+                }
+                asserts.push(assert_one(message: message, x: p.x));
+            }
+            if asserts.len() == 1 {
+                return Kx { k: k, x: asserts[0] };
+            }
+            return Kx { k: k, x: builtin_x(name: "AssertAll", ty: VOID, texts: [], args: asserts) };
+        }
+    } else if name == "sqrt" {
+        if tk != T_F64 {
+            want = "f64";
+        } else {
+            let dims: Map[str, i64] = k.c.types[t].dims;
+            var half: Map[str, i64] = [:];
+            var whole_unit: bool = true;
+            for u in dims.keys() {
+                let p: i64 = dims.get(u) else {
+                    continue;
+                };
+                if p % 2 != 0 {
+                    whole_unit = false;
+                }
+                half.set(key: u, value: p / 2);
+            }
+            if !whole_unit {
+                return Kx {
+                    k: k.err(diag(code: "E0360", start: arg.start, end: arg.end, message: "sqrt of {k.show(t)} has no unit")),
+                    x: err_x(),
+                };
+            }
+            var k2: K = k;
+            let r: Typed = k2.c.f64_of(half);
+            k2.c = r.c;
+            return Kx { k: k2, x: builtin_x(name: "Sqrt", ty: r.ty, texts: [], args: [x]) };
+        }
+    } else if name == "abs" {
+        if tk == T_I64 {
+            return Kx {
+                k: k,
+                x: builtin_x(name: "AbsI64", ty: I64, texts: [overflow_message(op: "abs", site: site)], args: [x]),
+            };
+        }
+        if tk == T_F64 {
+            return Kx { k: k, x: builtin_x(name: "AbsF64", ty: t, texts: [], args: [x]) };
+        }
+        want = "i64 or f64";
+    } else if name == "to_f64" {
+        if t != I64 {
+            want = "i64";
+        } else {
+            return Kx { k: k, x: builtin_x(name: "ToF64", ty: F64, texts: [], args: [x]) };
+        }
+    } else if name == "to_i64" {
+        if t == F64 {
+            return Kx {
+                k: k,
+                x: builtin_x(name: "ToI64", ty: I64, texts: ["to_i64 of a non-finite or out-of-range value at {site}"], args: [x]),
+            };
+        }
+        if tk == T_F64 {
+            let u: str = unit_text(k.c.types[t].dims);
+            let d: Diag = diag(code: "E0301", start: arg.start, end: arg.end, message: "to_i64 takes a dimensionless f64, found {k.show(t)}").fixed(
+                kind: "changes_meaning",
+                description: "divide by 1.0[{u}] to state the unit you are counting in",
+                edits: [Edit { start: arg.end, end: arg.end, text: " / 1.0[{u}]" }],
+            );
+            return Kx { k: k.err(d), x: err_x() };
+        }
+        want = "f64";
+    } else if name == "random_below" {
+        if t != I64 {
+            want = "i64";
+        } else {
+            return Kx {
+                k: k,
+                x: builtin_x(name: "RandomBelow", ty: I64, texts: [site], args: [x]),
+            };
+        }
+    } else if name == "random_seed" {
+        if t != I64 {
+            want = "i64";
+        } else {
+            return Kx { k: k, x: builtin_x(name: "RandomSeed", ty: VOID, texts: [], args: [x]) };
+        }
+    } else if name == "read_file" || name == "read_bytes" {
+        if t != STR {
+            want = "a str path";
+        } else {
+            var content: i64 = STR;
+            var b: str = "ReadFile";
+            if name == "read_bytes" {
+                content = BYTES;
+                b = "ReadBytes";
+            }
+            let r: Kl = k.file_result(content);
+            return Kx { k: r.k, x: builtin_x(name: b, ty: r.id, texts: [], args: [x]) };
+        }
+    } else if name == "exit" {
+        if t != I64 {
+            want = "an i64 exit code";
+        } else {
+            return Kx { k: k, x: builtin_x(name: "Exit", ty: VOID, texts: [site], args: [x]) };
+        }
+    } else if name == "panic" {
+        if t != STR {
+            want = "a str message";
+        } else {
+            return Kx { k: k, x: builtin_x(name: "Panic", ty: VOID, texts: [site], args: [x]) };
+        }
+    } else if name == "print_raw" || name == "eprint_raw" {
+        if t != STR && t != BYTES {
+            want = "a str or bytes";
+        } else {
+            var b: str = "EPrintRaw";
+            if name == "print_raw" {
+                b = "PrintRaw";
+            }
+            return Kx { k: k, x: builtin_x(name: b, ty: VOID, texts: [], args: [x]) };
+        }
+    } else if name == "env" {
+        if t != STR {
+            want = "a str name";
+        } else {
+            let r: Kl = k.option_of(STR);
+            return Kx { k: r.k, x: builtin_x(name: "Env", ty: r.id, texts: [], args: [x]) };
+        }
+    } else if name == "list_dir" {
+        if t != STR {
+            want = "a str path";
+        } else {
+            let a: Kl = k.array_of(STR);
+            let r: Kl = a.k.file_result(a.id);
+            return Kx { k: r.k, x: builtin_x(name: "ListDir", ty: r.id, texts: [], args: [x]) };
+        }
+    } else if name == "bytes_of" {
+        if tk != T_ARRAY || k.c.types[t].a != I64 {
+            want = "[i64]";
+        } else {
+            return Kx { k: k, x: builtin_x(name: "BytesOf", ty: BYTES, texts: [site], args: [x]) };
+        }
+    } else {
+        panic("builtin {name}");
+    }
+    let d: Diag = diag(
+        code: "E0300",
+        start: arg.start,
+        end: arg.end,
+        message: "`{name}` takes {want}, found {k.show(t)}",
+    );
+    return Kx { k: k.err(d), x: err_x() };
+}
+
+// `write_file(path: p, text: t)` and `write_bytes(path: p, data: d)`: two parameters, so named like
+// any call with two.
+fn K.write_file(self, e: Node) -> Kx {
+    let callee: Node = e.kids[0];
+    let name: str = callee.text;
+    let args: [Node] = e.kids[1].kids;
+    var k: K = self.note_effect(bit: 1, start: callee.start, end: callee.end, what: "`{name}`");
+    var params: [Field] = [Field { name: "path", ty: STR }, Field { name: "text", ty: STR }];
+    var b: str = "WriteFile";
+    if name == "write_bytes" {
+        params = [Field { name: "path", ty: STR }, Field { name: "data", ty: BYTES }];
+        b = "WriteBytes";
+    }
+    let checked: Kok = k.check_args(name: name, call: e, args: args, params: params, sig_at: -1);
+    k = checked.k;
+    if args.len() != params.len() {
+        return Kx { k: k.exprs(arg_values(args)), x: err_x() };
+    }
+    var vals: [X] = [];
+    var ok: bool = checked.ok;
+    for i in 0..args.len() {
+        let got: Kx = k.expect(e: args[i].kids[1], want: params[i].ty);
+        k = got.k;
+        vals.push(got.x);
+        if got.x.ty == ERROR {
+            ok = false;
+        }
+    }
+    if !ok {
+        return Kx { k: k, x: err_x() };
+    }
+    let r: Kl = k.file_result(I64);
+    return Kx { k: r.k, x: builtin_x(name: b, ty: r.id, texts: [], args: vals) };
+}
+
+// `Some(x)`, `None`, `Ok(x)`, `Err(e)` (`args` written only when `called`). Only `Some` can be typed
+// without an expected type.
+fn K.builtin_ctor(self, e: Node, callee: Node, args: [Node], called: bool, hint: i64) -> Kx {
+    let name: str = callee.text;
+    var kind: str = "Result";
+    if name == "Some" || name == "None" {
+        kind = "Option";
+    }
+    var k: K = self;
+    var hinted: i64 = -1;
+    if hint >= 0 && k.kind(hint) == T_ENUM && k.builtin_kind(k.c.types[hint].a) == kind {
+        hinted = k.c.types[hint].a;
+    }
+    var variant: i64 = 0;
+    if name == "None" || name == "Err" {
+        variant = 1;
+    }
+    var has_arg: bool = false;
+    var arg: Node = callee;
+    if name == "None" {
+        if called {
+            var d: Diag = diag(
+                code: "E0303",
+                start: e.start,
+                end: e.end,
+                message: "None takes no value",
+            );
+            if args.len() == 0 {
+                d = d.fix(
+                    description: "remove the parentheses",
+                    start: callee.end,
+                    end: e.end,
+                    text: "",
+                );
+            }
+            return Kx { k: k.err(d), x: err_x() };
+        }
+    } else {
+        if args.len() != 1 {
+            k = k.err(diag(
+                code: "E0303",
+                start: e.start,
+                end: e.end,
+                message: "`{name}` takes one value: {name}(x)",
+            ));
+            return Kx { k: k.exprs(arg_values(args)), x: err_x() };
+        }
+        let n: Node = args[0].kids[0];
+        if n.kind != "none" {
+            let d: Diag = diag(code: "E0304", start: n.start, end: n.end, message: "`{name}` takes its value without a name").fix(
+                description: "remove the name",
+                start: n.start,
+                end: args[0].kids[1].start,
+                text: "",
+            );
+            return Kx { k: k.err(d), x: err_x() };
+        }
+        has_arg = true;
+        arg = args[0].kids[1];
+    }
+    if hinted < 0 {
+        if name == "Some" {
+            let got: Kx = k.expr(arg);
+            k = got.k;
+            if got.x.ty == ERROR {
+                return Kx { k: k, x: err_x() };
+            }
+            let t: Kl = k.option_of(got.x.ty);
+            let id: i64 = t.k.c.types[t.id].a;
+            return Kx {
+                k: t.k,
+                x: xn(kind: "variant", ty: t.id, text: "{id} {variant}", kids: [got.x]),
+            };
+        }
+        if has_arg {
+            k = k.expr(arg).k;
+        }
+        if hint >= 0 && hint != ERROR {
+            k = k.err(diag(
+                code: "E0300",
+                start: e.start,
+                end: e.end,
+                message: "expected {k.show(hint)}, found {kind}",
+            ));
+        } else if hint < 0 {
+            var example: str = "let r: Result[i64, str] = Err(\"bad input\");";
+            if kind == "Option" {
+                example = "let x: Option[i64] = None;";
+            }
+            k = k.err(diag(code: "E0404", start: e.start, end: e.end, message: "the type of `{name}` cannot be inferred here").note("state the type: {example}"));
+        }
+        return Kx { k: k, x: err_x() };
+    }
+    var fields: [X] = [];
+    if has_arg {
+        let t: i64 = k.c.enums[hinted].variants[variant].fields[0].ty;
+        let got: Kx = k.expect(e: arg, want: t);
+        k = got.k;
+        fields.push(got.x);
+    }
+    return Kx { k: k, x: xn(kind: "variant", ty: hint, text: "{hinted} {variant}", kids: fields) };
+}
+
+// Syntactically a variable, a field of one or an element of one.
+fn is_place(e: Node) -> bool {
+    let k: str = e.kind;
+    if k == "name" {
+        return true;
+    }
+    if k == "field" || k == "index" || k == "paren" {
+        return is_place(e.kids[0]);
+    }
+    return false;
+}
+
+// How many arguments a built-in method takes (-1: it says itself).
+fn method_args(m: str) -> i64 {
+    if m == "pop" || m == "len" || m == "keys" || m == "values" || m == "trim" || m == "parse_i64" || m == "parse_f64" || m == "to_bytes" || m == "to_str" || m == "hex" || m == "to_array" || m == "to_upper" || m == "to_lower" || m == "chars" || m == "sorted" || m == "reversed" || m == "bit_len" || m == "leading_zeros" || m == "trailing_zeros" || m == "count_ones" || m == "to_byte" || m == "checked_neg" || m == "swap_bytes" {
+        return 0;
+    }
+    if m == "push" || m == "remove" || m == "has" || m == "get" || m == "contains" || m == "find" || m == "starts_with" || m == "ends_with" || m == "split" || m == "xor" || m == "unsigned_shr" || m == "unsigned_lt" || m == "wrapping_add" || m == "wrapping_sub" || m == "wrapping_mul" || m == "mul_hi" || m == "saturating_add" || m == "saturating_sub" || m == "saturating_mul" || m == "saturating_pow" || m == "join" || m == "fixed" || m == "parallel_map" || m == "word_at" || m == "word_bytes" || m == "checked_add" || m == "checked_sub" || m == "checked_mul" || m == "checked_div" || m == "truncate" {
+        return 1;
+    }
+    if m == "replace" || m == "find_from" {
+        return 2;
+    }
+    return -1;
+}
+
+// The built-in method `m` of an i64 that gives an i64 (its name in the compiler), or "".
+fn i64_method(m: str) -> str {
+    if m == "wrapping_add" {
+        return "WrappingAdd";
+    }
+    if m == "wrapping_sub" {
+        return "WrappingSub";
+    }
+    if m == "wrapping_mul" {
+        return "WrappingMul";
+    }
+    if m == "mul_hi" {
+        return "MulHi";
+    }
+    if m == "saturating_add" {
+        return "SaturatingAdd";
+    }
+    if m == "saturating_sub" {
+        return "SaturatingSub";
+    }
+    if m == "saturating_mul" {
+        return "SaturatingMul";
+    }
+    if m == "bit_len" {
+        return "BitLen";
+    }
+    if m == "swap_bytes" {
+        return "SwapBytes";
+    }
+    if m == "leading_zeros" {
+        return "LeadingZeros";
+    }
+    if m == "trailing_zeros" {
+        return "TrailingZeros";
+    }
+    if m == "count_ones" {
+        return "CountOnes";
+    }
+    return "";
+}
+
+// The built-in method `m` of an i64 that gives an Option[i64], or "".
+fn checked_method(m: str) -> str {
+    if m == "checked_add" {
+        return "CheckedAdd";
+    }
+    if m == "checked_sub" {
+        return "CheckedSub";
+    }
+    if m == "checked_mul" {
+        return "CheckedMul";
+    }
+    if m == "checked_div" {
+        return "CheckedDiv";
+    }
+    if m == "checked_neg" {
+        return "CheckedNeg";
+    }
+    return "";
+}
+
+// Whether built-in method `b` may allocate.
+fn allocates(b: str) -> bool {
+    return b == "StrSplit" || b == "StrTrim" || b == "MapKeys" || b == "MapValues" || b == "StrToBytes" || b == "BytesToStr" || b == "BytesHex" || b == "BytesToArray" || b == "StrUpper" || b == "StrLower" || b == "StrChars" || b == "ArrJoin" || b == "FloatFixed" || b == "ArrSorted" || b == "ArrReversed" || b == "ArrWordBytes" || b == "ToByte";
+}
+
+// What the built-in methods of a type of kind `tk` are, for E0406.
+fn methods_of(tk: i64) -> str {
+    if tk == T_ARRAY {
+        return "arrays have len, push, pop, reversed and parallel_map; sorted on arrays of numbers, text and bytes, and of tuples and arrays of them with no f64 inside; join on [str]; word_bytes on [i64]";
+    }
+    if tk == T_F64 {
+        return "f64 has fixed";
+    }
+    if tk == T_STR {
+        return "str has len, contains, find, starts_with, ends_with, split, trim, parse_i64, parse_f64, to_bytes, replace, to_upper, to_lower and chars";
+    }
+    if tk == T_I64 {
+        return "i64 has xor, unsigned_shr, unsigned_lt, swap_bytes, wrapping_add, wrapping_sub, wrapping_mul, mul_hi, saturating_add, saturating_sub, saturating_mul, saturating_pow, checked_add, checked_sub, checked_mul, checked_div, checked_neg, bit_len, leading_zeros, trailing_zeros, count_ones and to_byte";
+    }
+    if tk == T_BYTES {
+        return "bytes have len, to_str, hex, to_array and word_at";
+    }
+    if tk == T_MAP {
+        return "maps have len, has, get, set, get_or_set, remove, keys and values";
+    }
+    return "only arrays, str and maps have methods; write a function that takes the value";
+}
+
+// `receiver.m(args)`: a method of the program's (on a struct), or a built-in one.
+fn K.method(self, e: Node) -> Kx {
+    let receiver: Node = e.kids[0];
+    let method: Node = e.kids[1];
+    let args: [Node] = e.kids[2].kids;
+    let m: str = method.text;
+    var k: K = self;
+    // `Shape.Circle(r)` names an enum, unless a local has that name.
+    if receiver.kind == "name" && !k.b.sees(receiver.kids[0].text) {
+        k = k.touch(receiver.kids[0].text);
+    }
+    // The receiver's type says whose method this is. Built-in mutating methods need the receiver as
+    // a place, so its type is learned quietly first.
+    let mutating: bool = m == "push" || m == "pop" || m == "truncate" || m == "set" || m == "get_or_set" || m == "remove";
+    let errors: i64 = k.c.found.len();
+    let pre: Kx = k.expr(receiver);
+    k = pre.k;
+    if mutating {
+        k.c.found = k.c.found[0..errors];
+    }
+    let rt: i64 = pre.x.ty;
+    let rk: i64 = k.kind(rt);
+    if rk == T_STRUCT || rk == T_PARAM || (rk == T_ENUM && k.c.enums[k.c.types[rt].a].module >= 0) {
+        return k.user_method(e: e, rt: rt, pre: pre.x, has_pre: !mutating);
+    }
+    // `set`, `get_or_set`, `replace` and `find_from` name their two arguments, like any call with
+    // two parameters; the rest take one or none.
+    if m != "set" && m != "get_or_set" && m != "replace" && m != "find_from" {
+        for a in args {
+            let n: Node = a.kids[0];
+            if n.kind != "none" {
+                k = k.err(diag(code: "E0304", start: n.start, end: n.end, message: "`{m}` takes positional arguments").fix(
+                    description: "remove the name",
+                    start: n.start,
+                    end: a.kids[1].start,
+                    text: "",
+                ));
+            }
+        }
+    }
+    let want: i64 = method_args(m);
+    if want >= 0 && args.len() != want {
+        k = k.err(diag(
+            code: "E0303",
+            start: e.start,
+            end: e.end,
+            message: "`{m}` takes {want} argument(s), found {args.len()}",
+        ));
+        return Kx { k: k.exprs(arg_values(args)), x: err_x() };
+    }
+    if mutating {
+        return k.mutating_method(e);
+    }
+    let x: X = pre.x;
+    if x.ty == ERROR {
+        return Kx { k: k.exprs(arg_values(args)), x: err_x() };
+    }
+    let site: str = k.site(e.start);
+    if m == "replace" && x.ty == STR {
+        let params: [Field] = [Field { name: "old", ty: STR }, Field { name: "new", ty: STR }];
+        let checked: Kok = k.check_args(
+            name: "replace",
+            call: e,
+            args: args,
+            params: params,
+            sig_at: -1,
+        );
+        k = checked.k;
+        var vals: [X] = [x];
+        for a in args {
+            let got: Kx = k.expect(e: a.kids[1], want: STR);
+            k = got.k;
+            vals.push(got.x);
+        }
+        if !checked.ok {
+            return Kx { k: k, x: err_x() };
+        }
+        k = k.note_alloc(start: e.start, end: e.end, what: "`replace`");
+        return Kx {
+            k: k,
+            x: builtin_x(name: "StrReplace", ty: STR, texts: [replace_message(site)], args: vals),
+        };
+    }
+    if m == "find_from" && x.ty == STR {
+        let params: [Field] = [Field { name: "t", ty: STR }, Field { name: "at", ty: I64 }];
+        let checked: Kok = k.check_args(
+            name: "find_from",
+            call: e,
+            args: args,
+            params: params,
+            sig_at: -1,
+        );
+        k = checked.k;
+        var vals: [X] = [x];
+        for i in 0..args.len() {
+            let got: Kx = k.expect(e: args[i].kids[1], want: params[i].ty);
+            k = got.k;
+            vals.push(got.x);
+        }
+        if !checked.ok {
+            return Kx { k: k, x: err_x() };
+        }
+        let t: Kl = k.option_of(I64);
+        return Kx {
+            k: t.k,
+            x: builtin_x(name: "StrFindFrom", ty: t.id, texts: [site], args: vals),
+        };
+    }
+    let xt: Ty = k.c.types[x.ty];
+    let xk: i64 = xt.kind;
+    if m == "parallel_map" && xk == T_ARRAY {
+        let elem: i64 = xt.a;
+        let fv: Node = args[0].kids[1];
+        let f: Kx = k.expr(fv);
+        k = f.k;
+        let want_fn: str = "fn({k.show(elem)}) -> U";
+        if f.x.ty == ERROR {
+            return Kx { k: k, x: err_x() };
+        }
+        let ft: Ty = k.c.types[f.x.ty];
+        if ft.kind == T_FN && ft.params.len() == 1 && ft.params[0] == elem && ft.a != VOID {
+            if ft.effects != 0 {
+                let used: str = effects_text(ft.effects).join(", ");
+                let d: Diag = diag(code: "E0416", start: fv.start, end: fv.end, message: "parallel work must be pure, and this function uses {used}").note("the workers run at once, in no fixed order; do the effects before or after parallel_map");
+                return Kx { k: k.err(d), x: err_x() };
+            }
+            k = k.note_alloc(start: e.start, end: e.end, what: "`parallel_map`");
+            let t: Kl = k.array_of(ft.a);
+            return Kx {
+                k: t.k,
+                x: builtin_x(name: "ParallelMap", ty: t.id, texts: [], args: [x, f.x]),
+            };
+        }
+        let d: Diag = diag(
+            code: "E0300",
+            start: fv.start,
+            end: fv.end,
+            message: "parallel_map takes {want_fn} for each element, found {k.show(f.x.ty)}",
+        );
+        return Kx { k: k.err(d), x: err_x() };
+    }
+    var b: str = "";
+    var ty: i64 = -1;
+    var texts: [str] = [];
+    if m == "len" && (xk == T_STR || xk == T_BYTES || xk == T_ARRAY || xk == T_MAP) {
+        b = "Len";
+        ty = I64;
+    } else if xk == T_STR {
+        if m == "to_upper" {
+            b = "StrUpper";
+            ty = STR;
+        } else if m == "to_lower" {
+            b = "StrLower";
+            ty = STR;
+        } else if m == "chars" {
+            b = "StrChars";
+            let t: Kl = k.array_of(STR);
+            k = t.k;
+            ty = t.id;
+        } else if m == "to_bytes" {
+            b = "StrToBytes";
+            ty = BYTES;
+        } else if m == "contains" {
+            b = "StrContains";
+            ty = BOOL;
+        } else if m == "starts_with" {
+            b = "StrStartsWith";
+            ty = BOOL;
+        } else if m == "ends_with" {
+            b = "StrEndsWith";
+            ty = BOOL;
+        } else if m == "find" {
+            b = "StrFind";
+            let t: Kl = k.option_of(I64);
+            k = t.k;
+            ty = t.id;
+        } else if m == "split" {
+            b = "StrSplit";
+            texts = [split_message(site)];
+            let t: Kl = k.array_of(STR);
+            k = t.k;
+            ty = t.id;
+        } else if m == "trim" {
+            b = "StrTrim";
+            ty = STR;
+        } else if m == "parse_i64" {
+            b = "StrParseI64";
+            let t: Kl = k.option_of(I64);
+            k = t.k;
+            ty = t.id;
+        } else if m == "parse_f64" {
+            b = "StrParseF64";
+            let t: Kl = k.option_of(F64);
+            k = t.k;
+            ty = t.id;
+        }
+    } else if xk == T_ARRAY {
+        let el: i64 = xt.a;
+        if m == "join" && el == STR {
+            b = "ArrJoin";
+            ty = STR;
+        } else if m == "reversed" {
+            b = "ArrReversed";
+            ty = x.ty;
+        } else if m == "sorted" && (el == I64 || k.kind(el) == T_F64 || el == STR || el == BYTES || (k.c.satisfies(t: el, k: C_ORDERED) && !k.holds_float(el))) {
+            b = "ArrSorted";
+            texts = [sorted_message(site)];
+            ty = x.ty;
+        } else if m == "word_bytes" && el == I64 {
+            b = "ArrWordBytes";
+            texts = [site];
+            ty = BYTES;
+        }
+    } else if xk == T_F64 {
+        if m == "fixed" {
+            b = "FloatFixed";
+            texts = [fixed_message(site)];
+            ty = STR;
+        }
+    } else if xk == T_I64 {
+        if m == "xor" || m == "unsigned_shr" {
+            let other: Kx = k.expect(e: args[0].kids[1], want: I64);
+            var op: str = "UShr";
+            if m == "xor" {
+                op = "Xor";
+            }
+            return Kx {
+                k: other.k,
+                x: xn(kind: "bits", ty: I64, text: "{op} {site}", kids: [x, other.x]),
+            };
+        }
+        let plain: str = i64_method(m);
+        let checked: str = checked_method(m);
+        if plain != "" {
+            b = plain;
+            ty = I64;
+        } else if checked != "" {
+            b = checked;
+            let t: Kl = k.option_of(I64);
+            k = t.k;
+            ty = t.id;
+        } else if m == "saturating_pow" {
+            b = "SaturatingPow";
+            texts = [site];
+            ty = I64;
+        } else if m == "unsigned_lt" {
+            b = "UnsignedLt";
+            ty = BOOL;
+        } else if m == "to_byte" {
+            b = "ToByte";
+            texts = [site];
+            ty = BYTES;
+        }
+    } else if xk == T_BYTES {
+        if m == "to_str" {
+            b = "BytesToStr";
+            let t: Kl = k.option_of(STR);
+            k = t.k;
+            ty = t.id;
+        } else if m == "hex" {
+            b = "BytesHex";
+            ty = STR;
+        } else if m == "to_array" {
+            b = "BytesToArray";
+            let t: Kl = k.array_of(I64);
+            k = t.k;
+            ty = t.id;
+        } else if m == "word_at" {
+            b = "BytesWordAt";
+            texts = [site];
+            ty = I64;
+        }
+    } else if xk == T_MAP {
+        if m == "has" {
+            b = "MapHas";
+            ty = BOOL;
+        } else if m == "get" {
+            b = "MapGet";
+            let t: Kl = k.option_of(xt.b);
+            k = t.k;
+            ty = t.id;
+        } else if m == "keys" {
+            b = "MapKeys";
+            let t: Kl = k.array_of(xt.a);
+            k = t.k;
+            ty = t.id;
+        } else if m == "values" {
+            b = "MapValues";
+            let t: Kl = k.array_of(xt.b);
+            k = t.k;
+            ty = t.id;
+        }
+    }
+    if b == "" {
+        k = k.exprs(arg_values(args));
+        var d: Diag = diag(code: "E0406", start: method.start, end: method.end, message: "{k.show(x.ty)} has no method `{m}`").note(methods_of(xk));
+        let module: str = k.std_module_with(m);
+        if module != "" {
+            d = d.note("std.{module} has it as a function: import std.{module}.{{{m}}};");
+        }
+        return Kx { k: k.err(d), x: err_x() };
+    }
+    if allocates(b) {
+        k = k.note_alloc(start: e.start, end: e.end, what: "`{m}`");
+    }
+    var arg_ty: i64 = STR;
+    if xk == T_MAP {
+        arg_ty = xt.a;
+    } else if (xk == T_ARRAY && b == "ArrWordBytes") || xk == T_I64 || xk == T_F64 || xk == T_BYTES {
+        arg_ty = I64;
+    }
+    var vals: [X] = [x];
+    for a in args {
+        let got: Kx = k.expect(e: a.kids[1], want: arg_ty);
+        k = got.k;
+        vals.push(got.x);
+    }
+    return Kx { k: k, x: builtin_x(name: b, ty: ty, texts: texts, args: vals) };
+}
+
+// `receiver.m(args)` where the receiver is of type `rt`, a struct of the program's (`pre` the
+// receiver already checked, when `has_pre`).
+fn K.user_method(self, e: Node, rt: i64, pre: X, has_pre: bool) -> Kx {
+    let receiver: Node = e.kids[0];
+    let method: Node = e.kids[1];
+    let args: [Node] = e.kids[2].kids;
+    let m: str = method.text;
+    var k: K = self;
+    let shown: str = k.show(rt);
+    let owner: str = k.c.method_owner(rt);
+    let found: Method = k.c.methods.get(owner + "." + m) else {
+        // A map's keys come in order, and those of one type share its prefix, so the names are
+        // in order too.
+        var names: [str] = [];
+        for key in k.c.methods.keys() {
+            if key.starts_with(owner + ".") {
+                names.push(key[owner.len() + 1..key.len()]);
+            }
+        }
+        var list: str = "it has none";
+        if names.len() > 0 {
+            list = "its methods: " + names.join(", ");
+        }
+        var d: Diag = diag(code: "E0406", start: method.start, end: method.end, message: "{shown} has no method `{m}`").note(list);
+        if k.kind(rt) == T_STRUCT {
+            for f in k.c.structs[k.c.types[rt].a].fields {
+                if f.name == m {
+                    d = d.note("`{m}` is a field: read it without ( )");
+                    break;
+                }
+            }
+        }
+        let s: str = closest(name: m, candidates: names);
+        if s != "" {
+            d = d.fixed(
+                kind: "changes_meaning",
+                description: "did you mean `{s}`?",
+                edits: [Edit { start: method.start, end: method.end, text: s }],
+            );
+        }
+        return Kx { k: k.err(d).exprs(arg_values(args)), x: err_x() };
+    };
+    var base: str = shown;
+    match shown.find("[") {
+        Some(open) => { base = shown[0..open]; }
+        None => {}
+    }
+    let full: str = base + "." + m;
+    let fid: i64 = found.sig;
+    let home: i64 = k.c.sig_at[fid].module;
+    if !found.public && home != k.c.module {
+        let module: str = k.std.modules[home];
+        k = k.err(diag(code: "E0603", start: method.start, end: method.end, message: "`{full}` is private to module `{module}`").note("mark it pub in module `{module}` to call it here"));
+    }
+    let sig: Sig = k.c.sigs[fid];
+    for bit in 0..4 {
+        if ((sig.effects >> bit) & 1) == 1 {
+            k = k.note_effect(
+                bit: bit,
+                start: method.start,
+                end: method.end,
+                what: "calling `{full}`",
+            );
+        }
+    }
+    if !sig.no_alloc {
+        k = k.note_alloc_call(start: method.start, end: method.end, name: full, callee: fid);
+    }
+    var sig_at: i64 = -1;
+    if home == k.c.module {
+        sig_at = k.c.sig_at[fid].start;
+    }
+    var this: X = pre;
+    if !has_pre {
+        let got: Kx = k.expect(e: receiver, want: sig.params[0].ty);
+        k = got.k;
+        this = got.x;
+    }
+    var params: [Field] = [];
+    for i in 1..sig.params.len() {
+        params.push(sig.params[i]);
+    }
+    let checked: Kok = k.check_args(
+        name: full,
+        call: e,
+        args: args,
+        params: params,
+        sig_at: sig_at,
+    );
+    k = checked.k;
+    if args.len() != params.len() {
+        return Kx { k: k.exprs(arg_values(args)), x: err_x() };
+    }
+    var ok: bool = checked.ok && this.ty != ERROR;
+    var vals: [X] = [this];
+    for i in 0..args.len() {
+        let got: Kx = k.expect(e: args[i].kids[1], want: params[i].ty);
+        k = got.k;
+        vals.push(got.x);
+        if got.x.ty == ERROR {
+            ok = false;
+        }
+    }
+    if !ok {
+        return Kx { k: k, x: err_x() };
+    }
+    return Kx {
+        k: k,
+        x: num_x(kind: "call", ty: sig.ret, n: fid, text: k.site(e.start), kids: vals),
+    };
+}
+
+// `push`, `pop` and `truncate` on arrays, `set`, `get_or_set` and `remove` on maps: they change a
+// value in place, so the receiver must be a var (or a field or element of one).
+fn K.mutating_method(self, e: Node) -> Kx {
+    let receiver: Node = e.kids[0];
+    let method: Node = e.kids[1];
+    let args: [Node] = e.kids[2].kids;
+    let m: str = method.text;
+    var kind: str = "a map";
+    if m == "push" || m == "pop" || m == "truncate" {
+        kind = "an array";
+    }
+    if !is_place(receiver) {
+        let x: Kx = self.expr(receiver);
+        var k: K = x.k.exprs(arg_values(args));
+        if x.x.ty != ERROR {
+            var example: str = "bind the map first: var m: Map[str, i64] = make(); m.set(key: \"a\", value: 1);";
+            if kind == "an array" {
+                example = "bind the array first: var xs: [i64] = make(); xs.push(1);";
+            }
+            k = k.err(diag(code: "E0406", start: receiver.start, end: receiver.end, message: "`{m}` changes {kind} in place, so it needs a var").note(example));
+        }
+        return Kx { k: k, x: err_x() };
+    }
+    let p: Kp = self.place(receiver);
+    var k: K = p.k;
+    if !p.ok {
+        return Kx { k: k.exprs(arg_values(args)), x: err_x() };
+    }
+    let ty: Ty = k.c.types[p.ty];
+    let path: X = st(kind: "path", text: "", kids: p.path);
+    let site: str = k.site(e.start);
+    if ty.kind == T_ARRAY && m == "push" {
+        k = k.note_alloc(start: e.start, end: e.end, what: "`push`");
+        let v: Kx = k.expect(e: args[0].kids[1], want: ty.a);
+        return Kx {
+            k: v.k,
+            x: num_x(kind: "push", ty: VOID, n: p.local, text: site, kids: [path, v.x]),
+        };
+    }
+    if ty.kind == T_ARRAY && m == "pop" {
+        // pop reads the array; push and assignment only write it.
+        k.b.meta[p.local].used = true;
+        k = k.note_alloc(start: e.start, end: e.end, what: "`pop`");
+        return Kx {
+            k: k,
+            x: num_x(kind: "pop", ty: ty.a, n: p.local, text: site, kids: [path, text_x(pop_message(site))]),
+        };
+    }
+    if ty.kind == T_ARRAY && m == "truncate" {
+        // truncate reads the length it checks n against.
+        k.b.meta[p.local].used = true;
+        let n: Kx = k.expect(e: args[0].kids[1], want: I64);
+        return Kx {
+            k: n.k,
+            x: num_x(kind: "truncate", ty: VOID, n: p.local, text: site, kids: [path, n.x, text_x(truncate_message(site))]),
+        };
+    }
+    if ty.kind == T_MAP && (m == "set" || m == "get_or_set") {
+        let gets: bool = m == "get_or_set";
+        if gets {
+            // It reads the map, as `get` does.
+            k.b.meta[p.local].used = true;
+        }
+        k = k.note_alloc(start: e.start, end: e.end, what: "`{m}`");
+        let params: [Field] = [Field { name: "key", ty: ty.a }, Field { name: "value", ty: ty.b }];
+        let checked: Kok = k.check_args(name: m, call: e, args: args, params: params, sig_at: -1);
+        k = checked.k;
+        if !checked.ok || args.len() != 2 {
+            return Kx { k: k.exprs(arg_values(args)), x: err_x() };
+        }
+        let key: Kx = k.expect(e: args[0].kids[1], want: ty.a);
+        let value: Kx = key.k.expect(e: args[1].kids[1], want: ty.b);
+        var t: i64 = VOID;
+        if gets {
+            t = ty.b;
+        }
+        return Kx {
+            k: value.k,
+            x: num_x(kind: "mapset", ty: t, n: p.local, text: "{site} {gets}", kids: [path, key.x, value.x]),
+        };
+    }
+    if ty.kind == T_MAP && m == "remove" {
+        // remove reads the map: it fails when the key is not there.
+        k.b.meta[p.local].used = true;
+        k = k.note_alloc(start: e.start, end: e.end, what: "`remove`");
+        let key: Kx = k.expect(e: args[0].kids[1], want: ty.a);
+        return Kx {
+            k: key.k,
+            x: num_x(kind: "mapremove", ty: VOID, n: p.local, text: site, kids: [path, key.x, text_x(missing_key_message(site))]),
+        };
+    }
+    k = k.exprs(arg_values(args));
+    if p.ty == ERROR {
+        return Kx { k: k, x: err_x() };
+    }
+    let d: Diag = diag(
+        code: "E0406",
+        start: method.start,
+        end: method.end,
+        message: "`{m}` is {kind} method; {k.show(p.ty)} has no `{m}`",
+    );
+    return Kx { k: k.err(d), x: err_x() };
+}
+
 struct Kv {
     k: K,
     v: [X],
@@ -2433,6 +3712,11 @@ struct Kv {
 // unless it is empty or in a test.
 fn K.marked(self, start: i64, end: i64, kind: str, body: [X]) -> Kv {
     if body.len() == 0 {
+        return Kv { k: self, v: body };
+    }
+    // A branch that panics says it should not run: a test could not pass through it anyway.
+    let last: X = body[body.len() - 1];
+    if last.kind == "expr" && last.kids[0].kind == "builtin" && last.kids[0].text == "Panic" {
         return Kv { k: self, v: body };
     }
     let got: Kl = self.branch_id(start: start, end: end, kind: kind);
@@ -2821,6 +4105,7 @@ pub struct Std {
     fn_modules: Map[str, str],
     builtins: Map[str, bool],
     builtin_list: [str],
+    modules: [str],
 }
 
 // The `allow` lines of an item that count: a known lint, a reason, the first of each lint.
@@ -3257,33 +4542,34 @@ fn no_beyond() -> Beyond {
     return Beyond { what: "", at: -1 };
 }
 
-fn beyond_expr(e: Node, fns: Map[str, bool]) -> Beyond {
+fn beyond_expr(e: Node) -> Beyond {
     let k: str = e.kind;
     if k == "lambda" {
         return Beyond { what: "a function literal", at: e.start };
     }
     if k == "method" {
-        return Beyond { what: "a method call", at: e.start };
+        let receiver: Node = e.kids[0];
+        if receiver.kind == "name" && receiver.kids[0].text == "FileError" {
+            return Beyond { what: "a variant", at: e.start };
+        }
+        let b: Beyond = beyond_expr(receiver);
+        if b.at >= 0 {
+            return b;
+        }
+        for a in e.kids[2].kids {
+            let got: Beyond = beyond_expr(a.kids[1]);
+            if got.at >= 0 {
+                return got;
+            }
+        }
+        return no_beyond();
     }
     if k == "try" {
         return Beyond { what: "`?`", at: e.start };
     }
-    if k == "name" {
-        if e.kids[0].text == "None" {
-            return Beyond { what: "a constructor", at: e.start };
-        }
-        return no_beyond();
-    }
     if k == "call" {
-        let callee: str = e.kids[0].text;
-        if is_constructor(callee) {
-            return Beyond { what: "a constructor", at: e.start };
-        }
-        if fns.has(callee) {
-            return Beyond { what: "a built-in function", at: e.start };
-        }
         for a in e.kids[1].kids {
-            let b: Beyond = beyond_expr(e: a.kids[1], fns: fns);
+            let b: Beyond = beyond_expr(a.kids[1]);
             if b.at >= 0 {
                 return b;
             }
@@ -3295,17 +4581,17 @@ fn beyond_expr(e: Node, fns: Map[str, bool]) -> Beyond {
         if base.kind == "name" && base.kids[0].text == "FileError" {
             return Beyond { what: "a variant", at: e.start };
         }
-        return beyond_expr(e: base, fns: fns);
+        return beyond_expr(base);
     }
     if k == "unary" || k == "paren" {
-        return beyond_expr(e: e.kids[0], fns: fns);
+        return beyond_expr(e.kids[0]);
     }
     if k == "index" || k == "binary" || k == "slice" || k == "ifvalue" || k == "arraylit" || k == "tuplelit" {
-        return beyond_all(es: e.kids, fns: fns);
+        return beyond_all(e.kids);
     }
     if k == "map" {
         for en in e.kids {
-            let b: Beyond = beyond_all(es: en.kids, fns: fns);
+            let b: Beyond = beyond_all(en.kids);
             if b.at >= 0 {
                 return b;
             }
@@ -3315,7 +4601,7 @@ fn beyond_expr(e: Node, fns: Map[str, bool]) -> Beyond {
     if k == "interp" {
         for part in e.kids {
             if part.kind != "lit" {
-                let b: Beyond = beyond_expr(e: part, fns: fns);
+                let b: Beyond = beyond_expr(part);
                 if b.at >= 0 {
                     return b;
                 }
@@ -3325,7 +4611,7 @@ fn beyond_expr(e: Node, fns: Map[str, bool]) -> Beyond {
     }
     if k == "structlit" {
         for f in e.kids[1].kids {
-            let b: Beyond = beyond_expr(e: f.kids[1], fns: fns);
+            let b: Beyond = beyond_expr(f.kids[1]);
             if b.at >= 0 {
                 return b;
             }
@@ -3334,9 +4620,9 @@ fn beyond_expr(e: Node, fns: Map[str, bool]) -> Beyond {
     return no_beyond();
 }
 
-fn beyond_all(es: [Node], fns: Map[str, bool]) -> Beyond {
+fn beyond_all(es: [Node]) -> Beyond {
     for e in es {
-        let b: Beyond = beyond_expr(e: e, fns: fns);
+        let b: Beyond = beyond_expr(e);
         if b.at >= 0 {
             return b;
         }
@@ -3344,9 +4630,9 @@ fn beyond_all(es: [Node], fns: Map[str, bool]) -> Beyond {
     return no_beyond();
 }
 
-fn beyond_block(blk: Node, fns: Map[str, bool]) -> Beyond {
+fn beyond_block(blk: Node) -> Beyond {
     for s in blk.kids {
-        let b: Beyond = beyond_stmt(s: s, fns: fns);
+        let b: Beyond = beyond_stmt(s);
         if b.at >= 0 {
             return b;
         }
@@ -3354,7 +4640,7 @@ fn beyond_block(blk: Node, fns: Map[str, bool]) -> Beyond {
     return no_beyond();
 }
 
-fn beyond_stmt(s: Node, fns: Map[str, bool]) -> Beyond {
+fn beyond_stmt(s: Node) -> Beyond {
     let k: str = s.kind;
     if (k == "let" && s.kids[5].kind != "none") || (k == "assign" && s.kids[3].kind != "none") {
         return Beyond { what: "`let ... else`", at: s.start };
@@ -3366,60 +4652,60 @@ fn beyond_stmt(s: Node, fns: Map[str, bool]) -> Beyond {
         return Beyond { what: "match", at: s.start };
     }
     if k == "let" {
-        return beyond_expr(e: s.kids[4], fns: fns);
+        return beyond_expr(s.kids[4]);
     }
     if k == "assign" {
-        return beyond_all(es: [s.kids[1], s.kids[2]], fns: fns);
+        return beyond_all([s.kids[1], s.kids[2]]);
     }
     if k == "exprstmt" {
-        return beyond_expr(e: s.kids[1], fns: fns);
+        return beyond_expr(s.kids[1]);
     }
     if k == "if" {
-        let b: Beyond = beyond_expr(e: s.kids[1], fns: fns);
+        let b: Beyond = beyond_expr(s.kids[1]);
         if b.at >= 0 {
             return b;
         }
-        let t: Beyond = beyond_block(blk: s.kids[2], fns: fns);
+        let t: Beyond = beyond_block(s.kids[2]);
         if t.at >= 0 {
             return t;
         }
         let e: Node = s.kids[3];
         if e.kind == "elseblock" {
-            return beyond_block(blk: e.kids[0], fns: fns);
+            return beyond_block(e.kids[0]);
         }
         if e.kind != "none" {
-            return beyond_stmt(s: e, fns: fns);
+            return beyond_stmt(e);
         }
         return no_beyond();
     }
     if k == "while" {
-        let b: Beyond = beyond_expr(e: s.kids[1], fns: fns);
+        let b: Beyond = beyond_expr(s.kids[1]);
         if b.at >= 0 {
             return b;
         }
-        return beyond_block(blk: s.kids[2], fns: fns);
+        return beyond_block(s.kids[2]);
     }
     if k == "for" {
-        let b: Beyond = beyond_all(es: [s.kids[2], s.kids[3]], fns: fns);
+        let b: Beyond = beyond_all([s.kids[2], s.kids[3]]);
         if b.at >= 0 {
             return b;
         }
-        return beyond_block(blk: s.kids[4], fns: fns);
+        return beyond_block(s.kids[4]);
     }
     if k == "foreach" {
-        let b: Beyond = beyond_expr(e: s.kids[3], fns: fns);
+        let b: Beyond = beyond_expr(s.kids[3]);
         if b.at >= 0 {
             return b;
         }
-        return beyond_block(blk: s.kids[4], fns: fns);
+        return beyond_block(s.kids[4]);
     }
     if k == "return" && s.kids[1].kind != "none" {
-        return beyond_expr(e: s.kids[1], fns: fns);
+        return beyond_expr(s.kids[1]);
     }
     return no_beyond();
 }
 
-fn beyond_item(item: Node, fns: Map[str, bool]) -> Beyond {
+fn beyond_item(item: Node) -> Beyond {
     let k: str = item.kind;
     if k == "interface" {
         return Beyond { what: "an interface", at: item.start };
@@ -3453,22 +4739,22 @@ fn beyond_item(item: Node, fns: Map[str, bool]) -> Beyond {
                 contracts.push(item.kids[i]);
             }
         }
-        let b: Beyond = beyond_all(es: contracts, fns: fns);
+        let b: Beyond = beyond_all(contracts);
         if b.at >= 0 {
             return b;
         }
-        return beyond_block(blk: item.kids[13], fns: fns);
+        return beyond_block(item.kids[13]);
     }
     if k == "test" {
         for r in item.kids[2].kids {
             if r.kind != "none" {
-                let b: Beyond = beyond_all(es: r.kids, fns: fns);
+                let b: Beyond = beyond_all(r.kids);
                 if b.at >= 0 {
                     return b;
                 }
             }
         }
-        return beyond_block(blk: item.kids[6], fns: fns);
+        return beyond_block(item.kids[6]);
     }
     return no_beyond();
 }
@@ -3491,10 +4777,9 @@ fn first_example(src: Source, tree: Node) -> i64 {
 // The first construct of a program that this layer leaves to a later one: each file in the order
 // it is checked, each item in order (its contracts, then its body), then the root's doc examples.
 pub fn beyond(p: Program) -> str {
-    let fns: Map[str, bool] = builtin_set();
     for m in p.order {
         for item in p.trees[m].kids {
-            let b: Beyond = beyond_item(item: item, fns: fns);
+            let b: Beyond = beyond_item(item);
             if b.at >= 0 {
                 return "beyond this layer: {b.what} in {p.sources[m].name} at {b.at}\n";
             }
@@ -3657,6 +4942,7 @@ pub fn std_of(std: str) -> Std uses fs {
         fn_modules: std_fns(names: names, texts: texts),
         builtins: builtin_set(),
         builtin_list: builtin_fns(),
+        modules: [],
     };
 }
 
@@ -3673,13 +4959,16 @@ pub struct Bodies {
 // Checks the bodies of every module of a program that was read without errors and has nothing left
 // to a later layer, in the order they are checked.
 pub fn check_bodies(p: Program, std: Std) -> Bodies {
+    // The program's module names, for errors that name another module.
+    var s: Std = std;
+    s.modules = p.names;
     var c: Ck = checker(p.sources.len());
     var funcs: [X] = [];
     var tests: [X] = [];
     var main: i64 = -1;
     for m in p.order {
         c = c.begin(m);
-        let got: Checked = check_module(ck: c, p: p, m: m, std: std);
+        let got: Checked = check_module(ck: c, p: p, m: m, std: s);
         c = got.c;
         for f in got.funcs {
             funcs.push(f);
@@ -3695,8 +4984,9 @@ pub fn check_bodies(p: Program, std: Std) -> Bodies {
 // What checking says of the bodies of the program rooted at `root`: the errors that stop reading
 // it; or the first construct left to a later layer; or the errors up to the end of its bodies,
 // written as `anvil check` writes them, with each fix's edits, then each function's IR, the root's
-// tests, main, and the blocks counted for coverage.
-pub fn dump(root: str, text: str, std: str) -> str uses fs {
+// tests, main, and the blocks counted for coverage. `lib` is what the standard library (at `std`)
+// has, read once.
+pub fn dump(root: str, text: str, std: str, lib: Std) -> str uses fs {
     let p: Program = load(root: root, text: text, std: std);
     if p.found.len() > 0 {
         return rendered(sources: p.sources, found: p.found);
@@ -3705,7 +4995,7 @@ pub fn dump(root: str, text: str, std: str) -> str uses fs {
     if far != "" {
         return far;
     }
-    let got: Bodies = check_bodies(p: p, std: std_of(std));
+    let got: Bodies = check_bodies(p: p, std: lib);
     let c: Ck = got.c;
     let found: [Found] = got.found;
     let funcs: [X] = got.funcs;

@@ -1,0 +1,6 @@
+// expect: E0303
+// print() with nothing to print: an error, with no fix to join arguments (the checker crashed on
+// it until v0.106).
+fn main() uses io {
+    print();
+}

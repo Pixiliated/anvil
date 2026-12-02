@@ -431,6 +431,22 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M105: Methods and built-in functions (v0.106)
+- [x] selfhost/bodies.anv checks calls of the built-in functions, the constructors of Option and
+  Result, the built-in methods of numbers, text, bytes, arrays and maps (those that change a value
+  in place on places), and methods of the program's structs, as the compiler does, IR and errors
+- [x] The bodies comparison prints the built-ins' IR (each with the messages and sites it keeps),
+  the methods that change a value in place and the constructors; 251 files of the repository reach
+  their bodies (from 54), 762 of 800 generated programs, each of forty-four errors in at least
+  ten; 57 deliberate breaks of this layer kept, all caught
+- [x] Fixed on the way: `print()` crashed the checker; a chain of 300 `||` overflowed the stack of
+  `anvil` (30 in a debug build), which now works on a thread with a deep stack
+- [x] Quicker for it: the tables of names and signatures grow in place instead of being copied whole for each function declared (about 11x fewer bytes copied); the Anvil bodies take about 1.6x the compiler's time on programs with methods and built-ins
+- [ ] Left: the checker's state of about seventy words, copied in and out of each call where the
+  compiler passes one reference, is still most of what lies between them
+- [ ] Next: enums and `match`, then `?`, `let ... else`, taking parts, function literals and the
+  bodies of generics; then moves
+
 ## M104: Bodies, statements and expressions (v0.105)
 - [x] selfhost/bodies.anv checks the bodies of each module's functions and methods, and the root's
   tests, after its declarations, building the IR the compiler builds (each local numbered, each

@@ -5346,7 +5346,8 @@ impl<'a> Checker<'a> {
                 let mut d =
                     Diagnostic::new("E0303", e.span, format!("{name} takes one argument, found {}", vals.len()))
                         .note("build the line with interpolation: print(\"x = {x}\")", None);
-                if let Some(text) = self.as_interpolation(args) {
+                // `print()` has nothing to join (it crashed the checker until v0.106).
+                if let (Some(text), false) = (self.as_interpolation(args), args.is_empty()) {
                     let inner = Span::new(args[0].value.span.start, args.last().unwrap().value.span.end);
                     d = d.fix1(FixKind::Mechanical, "join the arguments into one interpolated string", inner, text);
                 }

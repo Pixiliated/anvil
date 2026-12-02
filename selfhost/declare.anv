@@ -185,6 +185,7 @@ pub struct Method {
     at: i64,
     sig: i64,
     generic: i64,
+    public: bool,
 }
 
 // A name brought in by an import: where it is written, and which import of the module it is.
@@ -742,7 +743,7 @@ pub fn Ck.tuple_of(self, parts: [i64]) -> Typed {
     return c.struct_ty(id);
 }
 
-fn Ck.builtin_enum(self, key: str, name: str, variants: [Variant], args: [i64]) -> Typed {
+pub fn Ck.builtin_enum(self, key: str, name: str, variants: [Variant], args: [i64]) -> Typed {
     match self.builtins.get(key) {
         Some(id) => { return self.enum_ty(id); }
         None => {}
@@ -761,7 +762,7 @@ fn Ck.builtin_enum(self, key: str, name: str, variants: [Variant], args: [i64]) 
     return c.enum_ty(id);
 }
 
-fn Ck.option_of(self, t: i64) -> Typed {
+pub fn Ck.option_of(self, t: i64) -> Typed {
     let name: str = "Option[" + self.show(t) + "]";
     let variants: [Variant] = [
         Variant { name: "Some", fields: [Field { name: "value", ty: t }] },
@@ -770,7 +771,7 @@ fn Ck.option_of(self, t: i64) -> Typed {
     return self.builtin_enum(key: "Option[{t}]", name: name, variants: variants, args: [t]);
 }
 
-fn Ck.result_of(self, t: i64, e: i64) -> Typed {
+pub fn Ck.result_of(self, t: i64, e: i64) -> Typed {
     let name: str = "Result[" + self.show(t) + ", " + self.show(e) + "]";
     let variants: [Variant] = [
         Variant { name: "Ok", fields: [Field { name: "value", ty: t }] },
@@ -931,8 +932,7 @@ fn Ck.new_name(self, name: Node, what: str, which: i64) -> Named {
             None => {}
         }
     }
-    var seen: Map[str, i64] = self.seen(which);
-    match seen.get(n) {
+    match self.seen(which).get(n) {
         Some(prev) => {
             let d: Diag = diag(code: "E0201", start: name.start, end: name.end, message: "{what} `{n}` is declared twice").note_on(
                 text: "first declared here",
@@ -942,8 +942,12 @@ fn Ck.new_name(self, name: Node, what: str, which: i64) -> Named {
         }
         None => {}
     }
+    // The table taken out of the checker while it grows, so it is not shared and grows in place.
+    var c: Ck = self;
+    var seen: Map[str, i64] = c.seen(which);
+    c = c.with_seen(which: which, seen: [:]);
     seen.set(key: n, value: name.start);
-    return Named { c: self.with_seen(which: which, seen: seen), ok: true };
+    return Named { c: c.with_seen(which: which, seen: seen), ok: true };
 }
 
 // ---- resolving units and types ----
@@ -1867,7 +1871,10 @@ fn Ck.register_method(self, d: Node, sig: i64, generic: i64) -> Ck {
         ));
     }
     var c: Ck = self;
-    c.methods.set(key: key, value: Method { at: name.start, sig: sig, generic: generic });
+    c.methods.set(
+        key: key,
+        value: Method { at: name.start, sig: sig, generic: generic, public: d.text == "pub" },
+    );
     return c;
 }
 
@@ -1890,8 +1897,9 @@ fn Ck.declare_fns(self, decls: [Node]) -> Ck {
         c.sig_at.push(sig_at(module: c.module, d: d));
         if d.kids[16].kind != "none" {
             let s: Signed = c.signature(d);
+            let sig: Sig = s.sig;
             c = s.c;
-            c.sigs.push(s.sig);
+            c.sigs.push(sig);
             c = c.register_method(d: d, sig: c.sigs.len() - 1, generic: -1);
             continue;
         }
@@ -1905,8 +1913,8 @@ fn Ck.declare_fns(self, decls: [Node]) -> Ck {
             ));
         }
         let fresh: Named = c.new_name(name: name, what: "function", which: ITEMS);
-        c = fresh.c;
         var kept: bool = fresh.ok;
+        c = fresh.c;
         if c.generic_fns.has(name.text) {
             c = c.err(diag(
                 code: "E0201",
@@ -1917,12 +1925,13 @@ fn Ck.declare_fns(self, decls: [Node]) -> Ck {
             kept = false;
         }
         let s: Signed = c.signature(d);
+        let sig: Sig = s.sig;
         c = s.c;
         if kept {
             c.funcs.set(key: name.text, value: c.sigs.len());
         }
         // Duplicates still get a signature, so each function has its own.
-        c.sigs.push(s.sig);
+        c.sigs.push(sig);
     }
     return c;
 }
@@ -3198,7 +3207,7 @@ fn Ck.check_deferred(self) -> Ck {
 
 // The key of the methods of type `t` in the checker's table: a struct's or enum's own, or (for an
 // instance) its generic's; `""` for a type that has none.
-fn Ck.method_owner(self, t: i64) -> str {
+pub fn Ck.method_owner(self, t: i64) -> str {
     let ty: Ty = self.types[t];
     if ty.kind == T_STRUCT {
         let g: i64 = self.structs[ty.a].generic;

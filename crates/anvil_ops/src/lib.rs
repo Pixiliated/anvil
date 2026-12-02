@@ -397,6 +397,18 @@ impl ProgramInput {
 /// docs/SPEC.md, copied into this crate so it ships with the package (a test keeps them equal).
 pub const SPEC: &str = include_str!("../SPEC.md");
 
+/// Runs a command's work on a thread with a deep stack (reserved, not committed), and gives what it
+/// gives; a panic in it goes on as the panic it was. Checking and lowering go one call deeper for
+/// each level of nesting, and a chain of 300 `||` (30 in a debug build) overflowed the main thread's
+/// stack until v0.106.
+pub fn on_deep_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let thread = std::thread::Builder::new().stack_size(1 << 30).spawn(work).expect("cannot spawn the main thread");
+    match thread.join() {
+        Ok(v) => v,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
 /// `<version> (x86_64-unknown-linux-gnu)`: the version and the target native builds produce.
 pub fn version() -> String {
     format!("{} ({})", env!("CARGO_PKG_VERSION"), anvil_codegen::link::TARGET)

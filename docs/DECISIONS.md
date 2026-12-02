@@ -877,6 +877,20 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M105
+
+- **Constructors go with the built-ins.** `Some`, `None`, `Ok` and `Err` are checked in this layer
+  rather than with enums: the built-ins give Option and Result values, and a layer that could make
+  them but not write them would leave most of those programs beyond it. Variants of enums, even
+  FileError's, wait for the enums layer.
+- **A table grows unshared.** declare.anv took a table out of the checker before growing it, and
+  read the rest of a result before keeping its checker, so the table is changed in place; shared,
+  it was copied whole for each name declared.
+- **A command works on a deep stack.** Checking and lowering recurse once for each level of
+  nesting, so a long chain of `||` overflowed the main thread; rather than a limit on how deep a
+  program may nest, `anvil` and `anvil-mcp` run on a thread whose stack is reserved large (1 GiB, as
+  the interpreter's), and a panic there goes on unchanged.
+
 ## M104
 
 - **The IR is what is compared.** The bodies are compared by the IR they build, printed the same

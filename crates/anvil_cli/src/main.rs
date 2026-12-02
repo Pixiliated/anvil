@@ -231,6 +231,10 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
 }
 
 fn main() -> ExitCode {
+    anvil_ops::on_deep_stack(cli)
+}
+
+fn cli() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
     if words == ["--version"] {
         println!("anvil {}", anvil_ops::version());

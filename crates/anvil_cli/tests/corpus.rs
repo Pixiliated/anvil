@@ -617,6 +617,27 @@ fn fix_applies_mechanical_fixes_until_clean() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A long chain of `||` is checked and run: each `||` is one level of nesting, and 300 of them
+/// overflowed the checker's stack until v0.106.
+#[test]
+fn long_chains_do_not_overflow_the_stack() {
+    let terms: Vec<String> = (0..3000).map(|i| format!("m == \"w{i}\"")).collect();
+    let text = format!(
+        "fn f(m: str) -> bool {{\n    return {};\n}}\n\nfn main() uses io {{\n    print(\"{{f(\"w2999\")}}\");\n}}\n",
+        terms.join(" || ")
+    );
+    let dir = std::env::temp_dir().join(format!("anvil-long-chain-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("chain.anv");
+    std::fs::write(&path, text).unwrap();
+    let p = path.to_str().unwrap();
+    let checked = anvil(&["check", p]);
+    assert!(checked.status.success(), "check: {}", String::from_utf8_lossy(&checked.stderr));
+    let ran = anvil(&["run", p]);
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "true\n", "run: {}", String::from_utf8_lossy(&ran.stderr));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn run_stops_at_the_step_limit() {
     let out = anvil(&["run", "tests/programs/panic_index.anv", "--max-steps", "5"]);

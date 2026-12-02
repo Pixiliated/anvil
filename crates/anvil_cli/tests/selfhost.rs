@@ -1636,18 +1636,15 @@ fn every_selfhost_file_checks_on_its_own() {
 /// files in the order they are checked, each item in order (its contracts, then its body,
 /// pre-order), then the root's doc examples: what it is, its file and where it starts.
 fn beyond(sources: &[SourceFile], order: &[(String, String)]) -> Option<(&'static str, String, usize)> {
-    use anvil_front::check::{BUILTINS, CONSTRUCTORS};
     fn in_expr(e: &Expr) -> Option<(&'static str, usize)> {
         let here = |what| Some((what, e.span.start));
+        let file_error = |base: &Expr| matches!(&base.kind, ExprKind::Name(n) if n.name == "FileError");
         match &e.kind {
             ExprKind::Lambda(_) => here("a function literal"),
-            ExprKind::Method { .. } => here("a method call"),
             ExprKind::Try(_) => here("`?`"),
-            ExprKind::Name(n) if n.name == "None" => here("a constructor"),
-            ExprKind::Call { callee, .. } if CONSTRUCTORS.contains(&callee.name.as_str()) => here("a constructor"),
-            ExprKind::Call { callee, .. } if BUILTINS.contains(&callee.name.as_str()) => here("a built-in function"),
-            ExprKind::Field(base, _) if matches!(&base.kind, ExprKind::Name(n) if n.name == "FileError") => {
-                here("a variant")
+            ExprKind::Field(base, _) | ExprKind::Method { receiver: base, .. } if file_error(base) => here("a variant"),
+            ExprKind::Method { receiver, args, .. } => {
+                in_expr(receiver).or_else(|| args.iter().find_map(|a| in_expr(&a.value)))
             }
             ExprKind::Call { args, .. } => args.iter().find_map(|a| in_expr(&a.value)),
             ExprKind::Field(x, _) | ExprKind::Unary(_, x) | ExprKind::Paren(x) => in_expr(x),
@@ -1840,8 +1837,73 @@ fn ir_expr(x: &anvil_front::ir::Expr, b: &anvil_front::check::Bodies) -> N {
         K::Bits { op, l, r, site } => ir_node("bits", format!("{ty} {op:?} {site}"), vec![e(l), e(r)]),
         K::BitNot(v) => ir_node("bitnot", ty, vec![e(v)]),
         K::Builtin(Builtin::ArrConcat { site }, args) => ir_node("arrconcat", format!("{ty} {site}"), all(args)),
+        K::Builtin(bi, args) => {
+            let (name, texts) = ir_builtin(bi);
+            let mut kids: Vec<N> = texts.into_iter().map(ir_text).collect();
+            kids.extend(all(args));
+            ir_node("builtin", format!("{ty} {name}"), kids)
+        }
+        K::Variant { enum_id, variant, fields } => ir_node("variant", format!("{ty} {enum_id} {variant}"), all(fields)),
+        K::Push { local, path, value, at } => {
+            ir_node("push", format!("{ty} {local} {at}"), vec![ir_path(path, b), e(value)])
+        }
+        K::Pop { local, path, message, at } => {
+            ir_node("pop", format!("{ty} {local} {at}"), vec![ir_path(path, b), ir_text(message)])
+        }
+        K::Truncate { local, path, len, message, at } => {
+            ir_node("truncate", format!("{ty} {local} {at}"), vec![ir_path(path, b), e(len), ir_text(message)])
+        }
+        K::MapSet { local, path, key, value, at, get } => {
+            ir_node("mapset", format!("{ty} {local} {at} {get}"), vec![ir_path(path, b), e(key), e(value)])
+        }
+        K::MapRemove { local, path, key, missing, at } => {
+            ir_node("mapremove", format!("{ty} {local} {at}"), vec![ir_path(path, b), e(key), ir_text(missing)])
+        }
         other => ir_node("other", format!("{ty} {other:?}"), Vec::new()),
     }
+}
+
+/// A built-in's name in the compiler and the texts it keeps (messages and sites), in order.
+fn ir_builtin(bi: &anvil_front::ir::Builtin) -> (String, Vec<String>) {
+    use anvil_front::ir::Builtin as B;
+    let debug = format!("{bi:?}");
+    let name = debug.split([' ', '{']).next().unwrap_or("").to_string();
+    let texts = match bi {
+        B::AssertCmp { message, op } => vec![message.clone(), format!("{op:?}")],
+        B::Assert { message }
+        | B::AbsI64 { message }
+        | B::ToI64 { message }
+        | B::StrSplit { message }
+        | B::ReadLine { message }
+        | B::StrReplace { message }
+        | B::FloatFixed { message }
+        | B::ArrSorted { message } => vec![message.clone()],
+        B::Panic { site }
+        | B::StrFindFrom { site }
+        | B::BytesWordAt { site }
+        | B::RandomBelow { site }
+        | B::SaturatingPow { site }
+        | B::BytesOf { site }
+        | B::ToByte { site }
+        | B::ArrWordBytes { site }
+        | B::ArrConcat { site }
+        | B::Exit { site } => vec![site.clone()],
+        _ => Vec::new(),
+    };
+    (name, texts)
+}
+
+/// The steps from a local to the place a statement or method changes.
+fn ir_path(path: &[anvil_front::ir::Step], b: &anvil_front::check::Bodies) -> N {
+    use anvil_front::ir::Step;
+    let steps = path
+        .iter()
+        .map(|p| match p {
+            Step::Field(i) => ir_node("step", format!("field {i}"), Vec::new()),
+            Step::Index { index, site } => ir_node("step", format!("index {site}"), vec![ir_expr(index, b)]),
+        })
+        .collect();
+    ir_node("path", "", steps)
 }
 
 fn ir_block(kind: &'static str, stmts: &[anvil_front::ir::Stmt], b: &anvil_front::check::Bodies) -> N {
@@ -1849,20 +1911,11 @@ fn ir_block(kind: &'static str, stmts: &[anvil_front::ir::Stmt], b: &anvil_front
 }
 
 fn ir_stmt(s: &anvil_front::ir::Stmt, b: &anvil_front::check::Bodies) -> N {
-    use anvil_front::ir::{Step, Stmt as S};
+    use anvil_front::ir::Stmt as S;
     let e = |x: &anvil_front::ir::Expr| ir_expr(x, b);
     match s {
         S::Let(l, x) => ir_node("let", l.to_string(), vec![e(x)]),
-        S::Assign(l, path, x, site) => {
-            let steps = path
-                .iter()
-                .map(|p| match p {
-                    Step::Field(i) => ir_node("step", format!("field {i}"), Vec::new()),
-                    Step::Index { index, site } => ir_node("step", format!("index {site}"), vec![e(index)]),
-                })
-                .collect();
-            ir_node("assign", format!("{l} {site}"), vec![ir_node("path", "", steps), e(x)])
-        }
+        S::Assign(l, path, x, site) => ir_node("assign", format!("{l} {site}"), vec![ir_path(path, b), e(x)]),
         S::Expr(x) => ir_node("expr", "", vec![e(x)]),
         S::If(c, t, f) => ir_node("if", "", vec![e(c), ir_block("then", t, b), ir_block("else", f, b)]),
         S::While(c, body) => ir_node("while", "", vec![e(c), ir_block("body", body, b)]),
@@ -2010,10 +2063,15 @@ const BODY_PRELUDE: &[&str] = &[
     "fn pick(c: bool, a: i64, b: i64) -> i64 {\n    if c {\n        return a;\n    }\n    return b;\n}\n",
     "fn take_fn(g: fn(i64) -> i64, x: i64) -> i64 {\n    return g(x);\n}\n",
     "fn opt(a: i64, o: Option[i64]) -> i64 {\n    return a;\n}\n",
+    "fn P.area(self) -> i64 {\n    return self.a * 2;\n}\n",
+    "pub fn P.with(self, n: i64, label: str) -> P {\n    return P { a: n, b: label };\n}\n",
+    "fn P.say(self) uses io {\n    print(self.b);\n}\n",
+    "fn P.tight(self) -> i64 noalloc {\n    return self.a;\n}\n",
+    "fn Q.first(self) -> i64 {\n    return self.p.a;\n}\n",
 ];
 
 /// What the module every other one imports declares besides: names to import and use.
-const BODY_LIB: &str = "pub fn lc(x: i64) -> i64 {\n    return x + LN;\n}\n\npub struct LP {\n    v: i64,\n}\n\npub const LN: i64 = 7;\n\nfn hidden_fn() -> i64 {\n    return 1;\n}\n";
+const BODY_LIB: &str = "pub fn lc(x: i64) -> i64 {\n    return x + LN;\n}\n\npub struct LP {\n    v: i64,\n}\n\npub const LN: i64 = 7;\n\nfn hidden_fn() -> i64 {\n    return 1;\n}\n\npub fn lp(v: i64) -> LP {\n    return LP { v: v };\n}\n\npub fn LP.get(self) -> i64 {\n    return self.v;\n}\n\nfn LP.secret(self) -> i64 {\n    return self.v + 1;\n}\n";
 
 /// Other items: unused and quiet constants, a function declared twice, loops that never end, allow
 /// lines, mains, and tests of every kind.
@@ -2060,6 +2118,7 @@ const BODY_BROKEN: &[&str] = &[
     "fn twice_fx() uses io, io {}\n",
     "fn quiet() uses io {\n    timed(1);\n}\n",
     "fn loud2() {\n    let _t: i64 = timed(2);\n}\n",
+    "fn lib_methods(x: i64) -> i64 {\n    return lp(x).get() + lp(1).secret();\n}\n",
 ];
 
 /// The headers of generated functions, each with its parameters, and the ends of their bodies.
@@ -2262,10 +2321,150 @@ const BODY_STMTS: &[&str] = &[
     "let rv: i64 = v * 2;",
     "var w: i64 = x;\n    let rw: i64 = w + 1;",
     "var held: [i64] = xs;\n    for e in held {\n        let _e2: i64 = e;\n    }",
+    "print(\"x = {x}\");",
+    "print(x, \" \", s);",
+    "print();",
+    "print(p);",
+    "eprint(xs);",
+    "print_raw(b);\n    eprint_raw(s);",
+    "eprint_raw(x);",
+    "assert(x > 0);",
+    "assert(x > 0 && s == \"a\" && xs.len() > 1);",
+    "assert((x > 0 && x < 9));",
+    "assert(x);",
+    "assert(xs == [1]);",
+    "let r1: f64[m] = sqrt(f * f);",
+    "let r2: f64 = sqrt(f);",
+    "let r3: f64 = sqrt(x);",
+    "let r4: f64 = sqrt(RATE);",
+    "let r5: f64[m] = sqrt(f * f * f);",
+    "let ab: i64 = abs(x) + abs(-3);",
+    "let af: f64[m] = abs(f);",
+    "let a2: i64 = abs(s);",
+    "let fl: f64 = to_f64(x) + to_f64(s);",
+    "let ti: i64 = to_i64(2.5) + to_i64(f);",
+    "let c1: i64 = clock_ns();",
+    "let c2: i64 = clock_ns(1);",
+    "let rb: i64 = random_below(6);\n    random_seed(x);",
+    "let rf: f64 = random_f64();",
+    "random_below(1, 2);",
+    "let av: [str] = args();",
+    "let line: Option[str] = read_line();",
+    "let all: bytes = read_stdin();",
+    "let rd: Result[str, FileError] = read_file(\"a.txt\");",
+    "let rd2: Result[bytes, FileError] = read_bytes(s);",
+    "let rd3: Result[str, FileError] = read_file(x);",
+    "let wf: Result[i64, FileError] = write_file(path: \"o.txt\", text: s);",
+    "write_file(\"o.txt\", s);",
+    "let wb: Result[i64, FileError] = write_bytes(path: s, data: b);",
+    "let wb2: Result[i64, FileError] = write_bytes(path: s, data: s);",
+    "exit(1);",
+    "panic(\"no\");",
+    "if x > 100 {\n        panic(\"big\");\n    }",
+    "panic(x);",
+    "let ev: Option[str] = env(\"HOME\");",
+    "let ld: Result[[str], FileError] = list_dir(\".\");",
+    "let bo: bytes = bytes_of([1, 2, x]);",
+    "let bo2: bytes = bytes_of([]);",
+    "let bo3: bytes = bytes_of(s);",
+    "let n2: i64 = abs(value: x);",
+    "exit(\"no\");",
+    "let o1: Option[i64] = Some(x);",
+    "let o2: Option[i64] = None;",
+    "let o3: Option[str] = Some(x);",
+    "let o4: i64 = None;",
+    "let o5: Result[i64, str] = Ok(x);",
+    "let o6: Result[i64, str] = Err(\"bad\");",
+    "let o7: Option[i64] = None();",
+    "let o8: Option[i64] = Some(value: x);",
+    "let o9: Option[i64] = Some(1, 2);",
+    "let o10: i64 = opt(a: 1, o: None);",
+    "let o11: Option[i64] = Some(Some(x));",
+    "let o12: [Option[i64]] = [None, Some(1)];",
+    "let o13: i64 = opt(a: 1, o: Err(\"e\"));",
+    "let o14: Option[i64] = if x > 0 { Some(x) } else { None };",
+    "let o15: bool = None == Some(1);",
+    "let o16: Option[i64] = Some(nope_name);",
+    "let o17: Result[str, i64] = Ok();",
+    "let o18: bool = Some(s) == None;",
+    "let o19: bool = Some(p) == Some(p);",
+    "let n4: i64 = xs.len() + s.len() + b.len() + m.len();",
+    "var ys: [i64] = xs;\n    ys.push(x);\n    let last: i64 = ys.pop();\n    ys.truncate(1);",
+    "var zs: [str] = [];\n    zs.push(s);\n    zs.pop();",
+    "xs.push(1);",
+    "[1, 2].push(3);",
+    "var mm2: Map[str, i64] = m;\n    mm2.set(key: s, value: x);\n    mm2.remove(s);\n    let got: i64 = mm2.get_or_set(key: \"k\", value: 0);",
+    "var mm3: Map[str, i64] = m;\n    mm3.set(s, x);",
+    "var mm4: Map[str, i64] = m;\n    mm4.set(key: x, value: s);",
+    "var mm5: Map[str, i64] = [:];\n    mm5.set(key: s);",
+    "let has: bool = m.has(s) && m.has(key: s);",
+    "let g1: Option[i64] = m.get(s);",
+    "let ks: [str] = m.keys();\n    let vs: [i64] = m.values();",
+    "let up: str = s.to_upper() + s.to_lower() + s.trim();",
+    "let cs: [str] = s.chars();",
+    "let j: str = s.split(\",\").join(\"-\");",
+    "let fd: Option[i64] = s.find(\"a\");\n    let ff: Option[i64] = s.find_from(t: \"a\", at: 1);",
+    "let ff2: Option[i64] = s.find_from(\"a\", 1);",
+    "let rp: str = s.replace(old: \"a\", new: \"b\");",
+    "let rp2: str = s.replace(\"a\");",
+    "let rp3: str = s.replace(old: 1, new: \"b\");",
+    "let pi: Option[i64] = s.parse_i64();\n    let pf: Option[f64] = s.parse_f64();",
+    "let sw: bool = s.starts_with(\"a\") || s.ends_with(\"b\") || s.contains(\"c\");",
+    "let tb: bytes = s.to_bytes();\n    let ts: Option[str] = b.to_str();",
+    "let hx: str = b.hex();\n    let ta: [i64] = b.to_array();\n    let wa: i64 = b.word_at(0);",
+    "let fx: str = f.fixed(2);",
+    "let sr: [i64] = xs.sorted().reversed();",
+    "let ss: [str] = [s].sorted();",
+    "let sf: [f64[m]] = [f].sorted();",
+    "let st: [(i64, str)] = [t].sorted();",
+    "let sp: [P] = [p].sorted();",
+    "let sb: [bool] = [true].sorted();",
+    "let xo: i64 = x.xor(3) + x.unsigned_shr(1) + x.wrapping_add(1) + x.mul_hi(2);",
+    "let ca: Option[i64] = x.checked_add(1);\n    let cn: Option[i64] = x.checked_neg();",
+    "let bl: i64 = x.bit_len() + x.leading_zeros() + x.count_ones() + x.saturating_pow(2);",
+    "let ul: bool = x.unsigned_lt(3);\n    let sat: i64 = x.saturating_add(1) + x.swap_bytes();",
+    "let tbt: bytes = x.to_byte();",
+    "let wb3: bytes = xs.word_bytes(8);",
+    "let pm: [i64] = xs.parallel_map(one);",
+    "let pm2: [i64] = xs.parallel_map(timed);",
+    "let pm3: [i64] = xs.parallel_map(two);",
+    "let pm4: [i64] = xs.parallel_map(g);",
+    "let bad1: i64 = x.len();",
+    "let bad2: i64 = s.lenn();",
+    "let bad3: i64 = xs.sum();",
+    "let bad4: str = f.fixed(\"2\");",
+    "let bad5: i64 = s.len(1);",
+    "let bad6: i64 = nope.len();",
+    "let bad7: i64 = s.len(value: 1);",
+    "let bad8: i64 = t.len();",
+    "let bad9: bool = q.xs.has(1);",
+    "let bad10: str = x.xor(\"a\");",
+    "let bad11: bool = p.b.push(1);",
+    "q.xs.push(1);",
+    "var qq: Q = q;\n    qq.xs.push(x);\n    qq.xs[0] = qq.xs.pop();",
+    "var gg: [[i64]] = [xs];\n    gg[0].push(1);",
+    "var mv: Map[str, i64] = m;\n    mv.push(1);",
+    "s.len();",
+    "let ar: i64 = p.area() + mk(x).area();",
+    "let pw: P = p.with(n: x, label: s);",
+    "let pw2: P = p.with(x, s);",
+    "let pw3: P = p.with(n: x);",
+    "p.say();",
+    "let pt: i64 = p.tight();",
+    "let pa: i64 = p.aera();",
+    "let pb: i64 = p.b();",
+    "let qf: i64 = q.first() + q.p.area();",
+    "p.area();",
+    "let ps: i64 = p.push(1);",
+    "var pv: P = p;\n    pv.push(1);",
+    "print(x, \" {{a}} \", s);",
+    "nope.push(1);",
+    "let sft: [(f64[m], i64)] = [(f, x)].sorted();",
+    "let on: Option[i64] = m.get(s);\n    let ol: i64 = on.len();",
 ];
 
 /// The names the generated files import from each other.
-const BODY_IMPORTS: &[&str] = &["lc", "LP", "LN", "lc", "LP", "LN", "P", "hidden_fn", "missing"];
+const BODY_IMPORTS: &[&str] = &["lc", "LP", "LN", "lc", "LP", "LN", "P", "hidden_fn", "missing", "lp", "lp"];
 
 /// Programs of three files (a root importing two modules, one of them importing the other), each
 /// file some items and functions whose bodies are generated statements.
@@ -2347,13 +2546,13 @@ fn the_bodies_written_in_anvil_say_what_the_compiler_does() {
     let in_repo = expected[..repo].iter().filter(reached).count();
     let generated = &expected[repo..];
     let reached_generated = generated.iter().filter(reached).count();
-    assert!(in_repo >= 50, "only {in_repo} files of the repository reach their bodies");
+    assert!(in_repo >= 240, "only {in_repo} files of the repository reach their bodies");
     assert!(reached_generated > 700, "only {reached_generated} of 800 generated programs reach their bodies");
     let codes = [
         "E0200", "E0201", "E0202", "E0300", "E0301", "E0302", "E0303", "E0304", "E0305", "E0306", "E0310", "E0311",
         "E0320", "E0321", "E0322", "E0323", "E0330", "E0331", "E0333", "E0334", "E0340", "E0341", "E0350", "E0370",
-        "E0380", "E0390", "E0392", "E0393", "E0404", "E0407", "E0408", "E0411", "E0412", "E0413", "E0414", "E0500",
-        "E0501", "E0502", "E0604", "E0606",
+        "E0360", "E0380", "E0390", "E0392", "E0393", "E0404", "E0406", "E0407", "E0408", "E0411", "E0412", "E0413",
+        "E0414", "E0416", "E0500", "E0501", "E0502", "E0603", "E0604", "E0606",
     ];
     for code in codes {
         let n = generated.iter().filter(|e| e.2.contains(&format!("error[{code}]"))).count();

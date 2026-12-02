@@ -3,7 +3,7 @@
 // the end of its bodies, as `anvil check` writes them, with each fix's edits, each function's IR, the
 // root's tests, main, and the blocks counted for coverage. The second argument is the standard
 // library's directory.
-import bodies.{dump};
+import bodies.{Std, dump, std_of};
 
 fn main() uses io, fs {
     let paths: [str] = args();
@@ -13,6 +13,7 @@ fn main() uses io, fs {
     let list: str = read_file(paths[0]) else {
         panic("cannot read the list of files");
     };
+    let lib: Std = std_of(paths[1]);
     for path in list.split("\n") {
         if path.len() == 0 {
             continue;
@@ -22,6 +23,6 @@ fn main() uses io, fs {
             continue;
         };
         print("== {path}");
-        print_raw(dump(root: path, text: text, std: paths[1]));
+        print_raw(dump(root: path, text: text, std: paths[1], lib: lib));
     }
 }
