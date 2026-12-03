@@ -167,6 +167,77 @@ fn release_builds_are_deterministic_and_do_what_native_builds_do() {
 }
 
 #[test]
+fn freestanding_builds_write_the_c_the_runtime_and_what_they_need() {
+    let p = hello_project("freestanding");
+    let read = |rel: &str| std::fs::read_to_string(p.0.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+    let runtime = root().join("crates/anvil_codegen/runtime");
+    let hooks = |v: &serde_json::Value| -> Vec<String> {
+        v["build"]["hooks"].as_array().unwrap().iter().map(|h| h.as_str().unwrap().to_string()).collect()
+    };
+    // A program that reads the clock needs the clock's hook, and keeps the function that calls it.
+    p.write("src/clock.anv", "fn main() uses io, clock {\n    let t: i64 = clock_ns();\n    print(t >= 0);\n}\n");
+    let v = p.json(&["build", "src/clock.anv", "--release", "--freestanding", "-o", "out/clock"]);
+    assert_eq!(v["ok"], true, "{v}");
+    let program = read("out/clock/program.c");
+    assert!(program.contains("--freestanding") && program.contains("void anvil_program(void)"), "{program}");
+    assert!(!program.contains("#include <stdlib.h>") && !program.contains("#include <math.h>"));
+    // The runtime is the compiler's own, byte for byte; the header begins with this build's settings.
+    for f in ["anvil_core.c", "anvil_free.c", "anvil_embed.h"] {
+        assert_eq!(read(&format!("out/clock/{f}")), std::fs::read_to_string(runtime.join(f)).unwrap(), "{f}");
+    }
+    let header = read("out/clock/anvil_platform.h");
+    assert!(header.starts_with("/* Written by anvil build --freestanding") && header.contains("#define ANVIL_FREESTANDING 1"));
+    assert!(!header.contains("#define ANVIL_NO_CLOCK"), "{header}");
+    let manifest: serde_json::Value = serde_json::from_str(&read("out/clock/build.json")).unwrap();
+    assert_eq!(manifest, v["build"]);
+    assert_eq!(manifest["entry"], "anvil_run_main");
+    assert_eq!(manifest["c_files"], serde_json::json!(["program.c", "anvil_core.c", "anvil_free.c"]));
+    assert!(manifest["required_flags"].as_array().unwrap().iter().any(|f| f == "-fwrapv"), "{manifest}");
+    assert!(hooks(&v).contains(&"anvil_embed_clock_ns".to_string()), "{v}");
+    // One that does not needs no clock hook, and its runtime leaves out what would call it.
+    let v = p.json(&["build", "src/hello.anv", "--release", "--freestanding", "-o", "out/hello"]);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(hooks(&v), ["anvil_embed_alloc", "anvil_embed_free", "anvil_embed_write", "anvil_embed_halt", "anvil_embed_context"]);
+    assert!(read("out/hello/anvil_platform.h").contains("#define ANVIL_NO_CLOCK 1"));
+    // What a freestanding build has not is an error naming it, and nothing is written.
+    p.write(
+        "src/float.anv",
+        "fn main() uses io, fs {\n    print(1.5);\n    match write_file(path: \"x\", text: \"y\") {\n        Ok(value: _) => { print(\"wrote\"); }\n        Err(error: _) => { print(\"did not\"); }\n    }\n}\n",
+    );
+    let out = p.anvil(&["build", "src/float.anv", "--release", "--freestanding", "-o", "out/float"]);
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("cannot be built freestanding: it uses floats as text and files"), "{said}");
+    assert!(!p.0.join("out/float").exists());
+    // Freestanding chooses the runtime; only the C backend has one.
+    let out = p.anvil(&["build", "src/hello.anv", "--freestanding"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--release --freestanding"));
+    assert_eq!(p.anvil(&["build", "src/hello.anv", "--release", "--freestanding", "--asm"]).status.code(), Some(2));
+}
+
+#[test]
+fn every_corpus_program_builds_freestanding_or_says_what_it_lacks() {
+    let dir = std::env::temp_dir().join(format!("anvil_freestanding_corpus_{}", std::process::id()));
+    let (mut built, mut refused) = (0, 0);
+    for program in files("tests/programs") {
+        let out_dir = dir.join(program.replace(['/', '.'], "_"));
+        let out = anvil(&["build", &program, "--release", "--freestanding", "-o", out_dir.to_str().unwrap()]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        if out.status.success() {
+            assert!(out_dir.join("program.c").is_file() && out_dir.join("build.json").is_file(), "{program}");
+            built += 1;
+        } else {
+            assert!(said.contains("cannot be built freestanding: it uses "), "{program}: {said}");
+            refused += 1;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // Most of the corpus is arithmetic, text and collections, which a freestanding build has.
+    assert!(built > 3 * refused, "{built} built, {refused} refused");
+}
+
+#[test]
 fn release_builds_clear_the_loops_they_can() {
     // Which loops get their checks tested ahead shows in the C, so this cannot quietly stop.
     let p = hello_project("cleared");

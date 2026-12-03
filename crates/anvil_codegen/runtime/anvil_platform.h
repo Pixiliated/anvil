@@ -181,7 +181,8 @@ typedef struct {
     Pool pool;
     int64_t parse_ok;
     uint64_t random_state;
-    int64_t live;   /* objects made and not yet freed */
+    int64_t live;        /* objects made and not yet freed */
+    int64_t clock_start; /* the clock hook's reading when the context began: clock_ns counts from it */
     size_t out_len; /* print's bytes waiting in out */
     char out[ANVIL_OUT_BUFFER];
 } AnvContext;

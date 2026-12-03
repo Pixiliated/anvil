@@ -83,6 +83,15 @@ PLAIN_LOOPS size_t strlen(const char *s) {
 
 /* ---- contexts ---- */
 
+/* A context starts empty, and its clock at the hook's present reading: clock_ns is time since the
+ * program started (docs/SPEC.md), wherever the embedder's clock counts from. */
+static void context_start(AnvContext *c) {
+    memset(c, 0, sizeof *c);
+#ifndef ANVIL_NO_CLOCK
+    c->clock_start = anvil_embed_clock_ns();
+#endif
+}
+
 #ifdef ANVIL_ONE_CONTEXT
 AnvContext anvil_rt_one_context;
 
@@ -90,12 +99,12 @@ size_t anvil_context_size(void) { return 0; }
 
 void anvil_context_init(void *context) {
     (void)context;
-    memset(&anvil_rt_one_context, 0, sizeof anvil_rt_one_context);
+    context_start(&anvil_rt_one_context);
 }
 #else
 size_t anvil_context_size(void) { return sizeof(AnvContext); }
 
-void anvil_context_init(void *context) { memset(context, 0, sizeof(AnvContext)); }
+void anvil_context_init(void *context) { context_start(context); }
 #endif
 
 void anvil_init(void) {}
@@ -281,7 +290,11 @@ void anvil_no_test(int64_t index) {
 
 /* ---- the clock and parallel_map ---- */
 
-int64_t anvil_clock_ns(void) { return anvil_embed_clock_ns(); }
+/* Left out (ANVIL_NO_CLOCK, which the build sets) when the program never reads the clock, so
+ * the embedder need not define the hook. */
+#ifndef ANVIL_NO_CLOCK
+int64_t anvil_clock_ns(void) { return anvil_embed_clock_ns() - ANVIL_HERE()->clock_start; }
+#endif
 
 typedef void (*AnvWorker)(void *f, AnvArr *in, AnvArr *out, int64_t base);
 

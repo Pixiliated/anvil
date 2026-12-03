@@ -23,11 +23,14 @@
 
 mod c;
 pub mod ffi;
+mod free;
 pub mod link;
 mod passthrough;
 mod range;
 mod tidy;
 mod unique;
+
+pub use free::{freestanding, Freestanding, HOST_ONLY, REQUIRED_FLAGS, REQUIRED_FLAGS_MSVC};
 
 use anvil_front::ir::*;
 use cranelift_codegen::inline::{Inline, InlineCommand};
@@ -66,7 +69,7 @@ pub fn build_exe_release(program: &Program, out: &Path, work_dir: &Path) -> Resu
 
 /// The object file of the program's C, and what the compiler could not prove.
 fn release_object(program: &Program, work_dir: &Path, lines: bool) -> Result<(Vec<u8>, Vec<Unproved>), String> {
-    let (source, _, notes) = compile(program, false, Entry::Main, true, lines)?;
+    let Compiled { code: source, notes, .. } = compile(program, false, Entry::Main, true, lines)?;
     std::fs::create_dir_all(work_dir).map_err(|e| format!("cannot create {}: {e}", work_dir.display()))?;
     let dir = work_dir.join("release");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -86,7 +89,7 @@ fn release_object(program: &Program, work_dir: &Path, lines: bool) -> Result<(Ve
 
 /// The C the release backend writes for `program`.
 pub fn c_source(program: &Program) -> Result<String, String> {
-    let (source, _, _) = compile(program, false, Entry::Main, true, false)?;
+    let source = compile(program, false, Entry::Main, true, false)?.code;
     String::from_utf8(source).map_err(|e| e.to_string())
 }
 
@@ -115,8 +118,8 @@ pub fn build_exe_with_symbols(program: &Program, out: &Path, work_dir: &Path, re
     let (object, mut notes) = if release {
         release_object(program, work_dir, lines)?
     } else {
-        let (object, _, notes) = compile(program, false, Entry::Main, false, lines)?;
-        (object, notes)
+        let c = compile(program, false, Entry::Main, false, lines)?;
+        (c.code, c.notes)
     };
     let objects = link::compile_c(&program.c_files, work_dir)?;
     let map = work_dir.join("program.map");
@@ -156,7 +159,7 @@ pub fn build_test_exe(program: &Program, out: &Path, work_dir: &Path) -> Result<
         });
         entries.push((i, p.funcs.len() - 1));
     }
-    let (object, _, _) = compile(&p, false, Entry::Tests(&entries), false, false)?;
+    let object = compile(&p, false, Entry::Tests(&entries), false, false)?.code;
     let objects = link::compile_c(&program.c_files, work_dir)?;
     link::link_exe(&object, &objects, out, work_dir, None)?;
     Ok(entries.iter().map(|(i, _)| *i).collect())
@@ -360,11 +363,19 @@ struct Backend {
 type Literals = Vec<(usize, FuncId)>;
 
 pub fn compile_object(program: &Program, asm: bool) -> Result<(Vec<u8>, String), String> {
-    let (object, listing, _) = compile(program, asm, Entry::Main, false, false)?;
-    Ok((object, listing))
+    let c = compile(program, asm, Entry::Main, false, false)?;
+    Ok((c.code, c.listing))
 }
 
-/// The object file, or with `release` the C program's text, with a listing and what went unproved.
+/// What `compile` makes: the object file, or with `release` the C program's text; with `asm`, the
+/// listing; what went unproved; and, for C, the imported functions the program calls.
+struct Compiled {
+    code: Vec<u8>,
+    listing: String,
+    notes: Vec<Unproved>,
+    imports: BTreeSet<String>,
+}
+
 /// With `lines`, each statement stores its line for sampling.
 fn compile(
     program: &Program,
@@ -372,7 +383,7 @@ fn compile(
     entry: Entry,
     release: bool,
     lines: bool,
-) -> Result<(Vec<u8>, String, Vec<Unproved>), String> {
+) -> Result<Compiled, String> {
     let mut listing = String::new();
     let mut flags = settings::builder();
     let set = |f: &mut settings::Builder, k: &str, v: &str| f.set(k, v).map_err(|e| format!("cranelift flag {k}: {e}"));
@@ -673,10 +684,12 @@ fn compile(
     }
     let notes = std::mem::take(&mut be.notes);
     if let Some(c) = be.c.take() {
-        return Ok((c::emit(be.module.declarations(), &c)?.into_bytes(), listing, notes));
+        let imports = c::called_imports(be.module.declarations(), &c);
+        let code = c::emit(be.module.declarations(), &c)?.into_bytes();
+        return Ok(Compiled { code, listing, notes, imports });
     }
     let product = be.module.finish();
-    Ok((product.emit().map_err(|e| e.to_string())?, listing, notes))
+    Ok(Compiled { code: product.emit().map_err(|e| e.to_string())?, listing, notes, imports: BTreeSet::new() })
 }
 
 /// A call is replaced by the callee's code when that code has at most this many instructions.

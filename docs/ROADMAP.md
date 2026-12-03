@@ -443,7 +443,7 @@ embedders: the runtime takes what it needs from a few hooks, and the corpus agre
   anvil_host.c (output, threads, files, the clock, floats as text, main); programs behave as before
 - [x] anvil_free.c (no libc) beside them, and panics that write their message in pieces, allocating
   nothing outside parallel workers
-- [ ] `anvil build --release --freestanding -o DIR`: the program's C, the runtime, anvil_embed.h (the
+- [x] `anvil build --release --freestanding -o DIR`: the program's C, the runtime, anvil_embed.h (the
   hooks and the entry points) and build.json (needed hooks, exports, required C flags)
 - [ ] `export fn` in the root file, called from C and assembly by its own name (E0804-E0806)
 - [ ] E0807 for what a freestanding build lacks: files, args, env, stdin, floats as text

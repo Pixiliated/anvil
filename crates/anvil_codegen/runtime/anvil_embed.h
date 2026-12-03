@@ -3,10 +3,13 @@
  * and anvil_free.c need no C library and no operating system: everything they ask of the outside
  * world is one of the hooks below.
  *
- * Compile all three with the same compiler and these flags, which the generated C's meaning
- * depends on (wrapping integers, no type-based alias assumptions, no fused multiply-adds):
- *     -ffreestanding -fwrapv -fno-strict-aliasing -ffp-contract=off -O2
- * With MSVC (for tests on Windows): /O2 /GS- /DANVIL_FREESTANDING.
+ * Compile them with the same compiler and these flags (build.json lists them, with the program's
+ * own C files), which the generated C's meaning depends on: wrapping integers, no type-based alias
+ * assumptions, no fused multiply-adds, and a square root that is one instruction:
+ *     -ffreestanding -fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -O2
+ * With MSVC (for tests on Windows): /O2 /GS- /fp:precise. The build's anvil_platform.h already
+ * defines what it needs (ANVIL_FREESTANDING, and ANVIL_NO_CLOCK for a program that never reads the
+ * clock); add -DANVIL_ONE_CONTEXT or -DANVIL_CONTEXT()=... here if you want them.
  *
  * The runtime's state is per core: each core that runs Anvil code has a context of its own, and
  * Anvil values never pass from one core to another. */
@@ -48,8 +51,9 @@ ANVIL_NORETURN void anvil_embed_halt(int code, int normal);
  * freed) with, say, a load through a per-core register; or with -DANVIL_ONE_CONTEXT when one core
  * runs Anvil code, which needs no context from the embedder at all. */
 void *anvil_embed_context(void);
-/* Needed only by programs that read the clock (`uses clock`): monotonic nanoseconds. The program
- * sees them as they are, so they can count from any point. */
+/* Needed only by programs that read the clock (`uses clock`; build.json says): monotonic
+ * nanoseconds, counting from any point. The program sees the time since its core's context began
+ * (anvil_context_init reads the clock once). */
 int64_t anvil_embed_clock_ns(void);
 
 /* ---- the entry points: the embedder calls these ---- */

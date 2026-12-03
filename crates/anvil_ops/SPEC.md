@@ -1356,7 +1356,9 @@ anvil build   file.anv [-o out] [--asm] [--release]  (-o names the executable; i
                                        made if missing; --asm prints the code to stdout)
                                        native executable via Cranelift, for the host:
                                        Windows x64 (MSVC), Linux or macOS (x86-64, ARM64);
-                                       --release goes through C (see below)
+                                       --release goes through C (see below); with
+                                       --freestanding, -o names a directory for the C of
+                                       a program that needs no C library (see below)
 anvil test    file.anv [--native] [--cases N] [--seed N] [--max-steps N]
                                        run test blocks; `for all` tests on generated inputs
 anvil fmt     [file.anv] [--check]     put the file (or every project file) in canonical
@@ -1836,6 +1838,18 @@ C, which begins by saying which loops were cleared (by where each indexes its ar
 were proved to fit, and each `+`, `-` or `*` in a loop that is still checked for overflow, by place: where
 to look when a loop is slower than it should be.
 `golden check --release`, `fuzz --release` and `compare --release` run release builds too.
+
+`anvil build --release --freestanding -o DIR` is for programs with no operating system or C library
+beneath them: a kernel, firmware, anything that embeds the program and gives it what it needs. It
+compiles nothing. It writes the release build's C (`program.c`, its prelude including no C library
+header), the runtime as source (`anvil_core.c`, `anvil_free.c`, `anvil_platform.h`), `anvil_embed.h`,
+which declares the hooks the embedder defines (memory, output, the end of the program, the calling
+core's runtime state, and the clock for a program that reads it) and the functions it calls
+(`anvil_run_main` among them), the program's own C files under `c/`, and `build.json`: the C files
+to compile, the hooks needed, and the C flags the generated code's meaning depends on (wrapping
+integers, no type-based alias assumptions, no fused multiply-adds). A freestanding build has no
+files, `args`, `env`, stdin or floats as text: a program that uses one is an error naming it.
+`parallel_map` runs its elements in order on the calling core, with the same result.
 
 The interpreter and the native compiler must agree exactly: same stdout, same panic message,
 same exit code, and the release backend with them. `anvil fuzz` checks it on random well-typed programs (seed N always makes the

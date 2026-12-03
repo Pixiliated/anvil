@@ -90,6 +90,7 @@ pub const COMMANDS: &[Command] = &[
             ("out", "PATH", "executable to write (default: the file without .anv; .exe on Windows)"),
             ("asm", "", "print each function's machine code (with --release, the C) on stdout; --out still names the executable"),
             ("release", "", "through C and the platform's optimizing C compiler: slower to build, faster to run"),
+            ("freestanding", "", "with --release, for no C library and no operating system: --out names a directory for the program's C, the runtime and build.json (see anvil_embed.h there)"),
         ],
         summary: "compile main to a native executable",
     },
@@ -701,7 +702,10 @@ fn run_program(
     }
 }
 
-pub fn build(root: &Path, file: &str, out: Option<&str>, asm: bool, release: bool) -> Report {
+pub fn build(root: &Path, file: &str, out: Option<&str>, asm: bool, release: bool, freestanding: bool) -> Report {
+    if freestanding {
+        return build_freestanding(root, file, out, asm, release);
+    }
     let (_, program) = try_report!(with_main(root, file));
     // `-o` always names the executable: a name for code is a mistake that would overwrite it with one.
     if let Some(o) = out.filter(|_| asm) {
@@ -749,6 +753,56 @@ pub fn build(root: &Path, file: &str, out: Option<&str>, asm: bool, release: boo
         }
         Err(e) => Report::failed(json!({ "ok": false, "error": e }), format!("error: {e}\n"), EXIT_FAILED),
     }
+}
+
+/// `build --release --freestanding`: the program's C, the runtime and build.json in a directory, for
+/// an embedder to compile and link with its hooks (runtime/anvil_embed.h). Nothing is compiled here.
+fn build_freestanding(root: &Path, file: &str, out: Option<&str>, asm: bool, release: bool) -> Report {
+    // Freestanding chooses the runtime; --release, the backend: only the C one can be freestanding.
+    if !release {
+        return Report::usage(format!("--freestanding builds through C: write `anvil build {file} --release --freestanding`"));
+    }
+    if asm {
+        return Report::usage("--freestanding writes the program's C to its directory (program.c); leave out --asm");
+    }
+    let (_, program) = try_report!(with_main(root, file));
+    let dir: PathBuf = match out {
+        Some(o) => root.join(o),
+        None => {
+            let stem = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("program");
+            root.join(file).with_file_name(format!("{stem}_freestanding"))
+        }
+    };
+    let failed = |e: String| Report::failed(json!({ "ok": false, "error": e }), format!("error: {e}\n"), EXIT_FAILED);
+    if dir.is_file() {
+        return failed(format!("--out names a directory for a freestanding build, and {} is a file", dir.display()));
+    }
+    let built = match anvil_codegen::freestanding(&program) {
+        Ok(b) => b,
+        Err(e) => return failed(e),
+    };
+    let manifest = json!({
+        "entry": "anvil_run_main",
+        "c_files": built.c_files,
+        "hooks": built.hooks,
+        "exports": [],
+        "required_flags": anvil_codegen::REQUIRED_FLAGS,
+        "required_flags_msvc": anvil_codegen::REQUIRED_FLAGS_MSVC,
+    });
+    let mut files = built.files;
+    files.push(("build.json".into(), format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap())));
+    for (name, text) in &files {
+        let path = dir.join(name);
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, text));
+        if let Err(e) = written {
+            return failed(format!("cannot write {}: {e}", path.display()));
+        }
+    }
+    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    Report::ok(json!({ "ok": true, "output": dir.display().to_string(), "files": names, "build": manifest }), String::new())
 }
 
 /// The C functions of a program's extern declarations, built and loaded for the interpreter.

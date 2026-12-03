@@ -167,7 +167,7 @@ target/release/anvil build examples/orders.anv -o orders.exe
 |---|---|
 | `anvil check f.anv` | type-check |
 | `anvil run f.anv [--max-steps N]` | interpret `main` |
-| `anvil build f.anv [-o out.exe] [--asm] [--release]` | compile to a native executable; `--release` for the fastest one |
+| `anvil build f.anv [-o out.exe] [--asm] [--release] [--freestanding]` | compile to a native executable; `--release` for the fastest one; `--freestanding` writes C for no OS or C library to a directory |
 | `anvil test f.anv [--native] [--cases N]` | run `test` blocks, property tests on generated inputs |
 | `anvil fuzz [--seed N] [--count N]` | random programs on both backends |
 | `anvil fmt [f.anv] [--check]` | put a file, or every project file, in the canonical layout |

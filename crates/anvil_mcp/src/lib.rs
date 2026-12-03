@@ -89,6 +89,9 @@ pub struct BuildArgs {
     pub asm: Option<bool>,
     /// Build through C and the platform's optimizing C compiler: slower to build, faster to run.
     pub release: Option<bool>,
+    /// With release, build for no C library and no operating system: out names a directory for
+    /// the program's C, the runtime and build.json (see anvil_embed.h there).
+    pub freestanding: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -477,7 +480,8 @@ impl AnvilServer {
         and with asm the machine code of every function.")]
     async fn build(&self, Parameters(a): Parameters<BuildArgs>) -> Result<CallToolResult, ErrorData> {
         self.op(move |root| {
-            anvil_ops::build(root, &a.file, a.out.as_deref(), a.asm.unwrap_or(false), a.release.unwrap_or(false))
+            let flag = |f: Option<bool>| f.unwrap_or(false);
+            anvil_ops::build(root, &a.file, a.out.as_deref(), flag(a.asm), flag(a.release), flag(a.freestanding))
         })
         .await
     }

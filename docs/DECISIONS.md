@@ -917,10 +917,11 @@ Short records of choices that are not obvious from the code. Newest last.
   embedder gives each core; hosted builds keep globals and thread-locals, unchanged (no hosted
   build would gain from contexts). The pool is inside the context, so a core's first object needs
   no allocation for it. `-DANVIL_ONE_CONTEXT` makes the lookup a static.
-- **The clock hook's value is the program's clock, with no start kept.** The design kept a start
-  per context and subtracted it; but an embedder's clock can count from wherever it likes, and the
-  host embedding's virtual clock (the n-th read gives n milliseconds) must reach the program as it
-  is. So `clock_ns` returns the hook's value.
+- **The clock counts from the context's start.** `clock_ns()` is time since the program started
+  (docs/SPEC.md), and an embedder's clock counts from wherever it likes (a kernel's, from boot), so
+  anvil_context_init reads the hook once and clock_ns subtracts that reading. A program that never
+  reads the clock gets ANVIL_NO_CLOCK in its build's header, and neither read happens: its embedder
+  need not define the hook.
 - **No `anvil_test_count`.** The runtime does not know how many tests a program has (the generated
   entry does, and says "no test with index N" past the last); `anvil test --list` and build.json
   give the count. The design's entry point is dropped.
@@ -929,6 +930,34 @@ Short records of choices that are not obvious from the code. Newest last.
   the names to the embedder; only the four memory functions a compiler may emit calls to take C's
   names. On x86-64 memcpy and memset are `rep movsb` and `rep stosb` (fast on every processor with
   ERMSB, and never turned back into a call to themselves).
+- **A freestanding build is the release build's C with another prelude, and compiles nothing.**
+  The two preludes share everything after their includes; the freestanding one includes no C
+  library header and spells memcpy, sqrt, fabs and abort as builtins (gcc, clang) or intrinsics
+  (MSVC), so the generated code is the same text and hosted builds' C does not change at all.
+  `-o DIR` gets program.c, the runtime as the compiler holds it, anvil_embed.h, the program's own C
+  files under `c/` (by their names alone, so none lands outside DIR), and build.json. The embedder
+  compiles; choosing its compiler and its target is A4's business, not this step's.
+- **The build's header carries its settings, so the embedder passes no -D.** anvil_platform.h is
+  written with ANVIL_FREESTANDING first, and ANVIL_NO_CLOCK when the program never calls clock_ns:
+  then anvil_free.c leaves out the one function that calls the clock hook, which build.json leaves
+  out of `hooks`. Which runtime functions a program calls comes from its code, not from its
+  effects, so `uses clock` with no call needs no clock.
+- **Until E0807, the build refuses what a freestanding build lacks.** A program calling a runtime
+  function only anvil_host.c defines (`HOST_ONLY`: floats as text, args, env, stdin, files) is an
+  error naming those features, and nothing is written; a link would otherwise fail later, far from
+  the cause. A test checks that every function the generated code may call is defined by the
+  freestanding runtime or listed as host-only. Of the 234 corpus programs 198 build; 36 are refused,
+  31 of them for floats as text alone, which A1b gives back.
+- **Checked against hosted release builds, all 198.** Each was compiled with MSVC and linked with
+  a host embedding (hooks on the C library, the virtual clock, the hosted leak check's text): the
+  same stdout, stderr and exit code as the hosted release build, the two stack-overflow programs
+  included once the embedding caught the fault and called anvil_stack_overflow, as anvil_embed.h
+  asks. The embedding becomes the repository's in the milestone's host-embedding step.
+- **No libgcc either.** With gcc's freestanding flags on Linux all 198 compile, and linked with the
+  runtime each leaves only the hooks undefined, but for count_ones, whose popcount gcc turned into
+  a call to libgcc's __popcountdi2 on a target not known to have the instruction. The freestanding
+  prelude counts bits by shifts and masks there instead (with -mpopcnt, or MSVC, it is the
+  instruction still); count_ones then gave the hosted build's output on Linux too.
 - **Checked on Linux by hand until the repository's test does it.** With gcc 13 (Ubuntu 24.04) both
   pairs build at -Wall -Wextra -Werror; the nine panic and memory cases agree between hosted and
   freestanding; and the freestanding pair linked with `-nostdlib -static` against a `_start` whose
