@@ -877,6 +877,17 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M106
+
+- **Text against a literal is compared in place.** A literal's length and bytes are known when the
+  program is built, so `kind == "let"` reads the length and, when it is the literal's, the bytes in
+  loads of 8, 4, 2 and 1, with no call; the text is read where it is held, with no count of its own,
+  unless what is compared with it could change or hand over what holds it. Up to 32 bytes: a longer
+  literal, and an order, still go to the runtime.
+- **A checker's own files are left out of its breaks' comparison.** bodies.anv now reaches its
+  bodies, so breaking it changes its own dump: the deliberate breaks are judged on every other
+  program, which only the checker's behaviour can change.
+
 ## M105
 
 - **Constructors go with the built-ins.** `Some`, `None`, `Ok` and `Err` are checked in this layer

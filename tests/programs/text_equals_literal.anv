@@ -1,0 +1,115 @@
+// Text compared with a literal, natively the length and then the bytes word by word with no call:
+// every length up to the longest compared so and past it, texts that differ in each part of a word
+// or only in length, the literal on either side, `!=`, a text from a field or an element, and text
+// compared with text, none of which may change what `==` means.
+
+struct Node {
+    kind: str,
+    n: i64,
+}
+
+// A text of `n` letters, `a` to `z` over and over, the one at `at` made `#` (none when -1).
+fn letters(n: i64, at: i64) -> str {
+    var out: str = "";
+    for i in 0..n {
+        if i == at {
+            out = out + "#";
+        } else {
+            out = out + "abcdefghijklmnopqrstuvwxyz"[i % 26..i % 26 + 1];
+        }
+    }
+    return out;
+}
+
+// Which literal `s` is: one of each length from 0 to 34, by the literal on the right.
+fn length_of(s: str) -> i64 {
+    if s == "" {
+        return 0;
+    }
+    if s == "a" {
+        return 1;
+    }
+    if s == "ab" {
+        return 2;
+    }
+    if s == "abc" {
+        return 3;
+    }
+    if s == "abcd" {
+        return 4;
+    }
+    if s == "abcde" {
+        return 5;
+    }
+    if s == "abcdefg" {
+        return 7;
+    }
+    if s == "abcdefgh" {
+        return 8;
+    }
+    if s == "abcdefghi" {
+        return 9;
+    }
+    if s == "abcdefghijklmno" {
+        return 15;
+    }
+    if s == "abcdefghijklmnop" {
+        return 16;
+    }
+    if s == "abcdefghijklmnopq" {
+        return 17;
+    }
+    if s == "abcdefghijklmnopqrstuvwxyzabcde" {
+        return 31;
+    }
+    if s == "abcdefghijklmnopqrstuvwxyzabcdef" {
+        return 32;
+    }
+    if s == "abcdefghijklmnopqrstuvwxyzabcdefg" {
+        return 33;
+    }
+    return -1;
+}
+
+// The same, with the literal on the left and `!=`.
+fn length_of_left(s: str) -> i64 {
+    if "abcdefgh" != s {
+        if "abcdefghijklmnopqrstuvwxyzabcdef" != s {
+            if "a" != s {
+                return -1;
+            }
+            return 1;
+        }
+        return 32;
+    }
+    return 8;
+}
+
+fn main() uses io {
+    var found: [str] = [];
+    for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 32, 33, 34] {
+        let whole: str = letters(n: n, at: -1);
+        var wrong: i64 = 0;
+        // Each byte changed in turn must make it another text.
+        for at in 0..n {
+            if length_of(letters(n: n, at: at)) != -1 {
+                wrong = wrong + 1;
+            }
+        }
+        found.push("{n}: {length_of(whole)} {length_of_left(whole)} wrong {wrong}");
+    }
+    for line in found {
+        print(line);
+    }
+    let nodes: [Node] = [
+        Node { kind: "let", n: 1 },
+        Node { kind: "letparts", n: 2 },
+        Node { kind: "le", n: 3 },
+    ];
+    for e in nodes {
+        let k: str = e.kind;
+        print("{e.n} {e.kind == "let"} {k == "letparts"} {nodes[0].kind == e.kind} {e.kind != "le"}");
+    }
+    let built: str = "le" + "t";
+    print("{built == "let"} {built == nodes[0].kind} {"let" == built} {built < "lez"} {built >= "let"}");
+}

@@ -3,6 +3,25 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.107.0
+- Enums and what leaves in the Anvil bodies (selfhost/bodies.anv): variants built (`Shape.Circle(r:
+  1.0)`, `Color.Red`, FileError's), `match` with arms of several variants, patterns that bind fields
+  (the only field under any name, `field: _`, fixes for fields left out, out of order, unknown or
+  listed twice), every variant handled (E0400, the missing arms as the fix), a name bound alike in
+  each variant of an arm, `let ... else` and `x = ... else` (whose `else` must leave, a Result's
+  error named), `?` as the value of a let, an assignment or a return, and taking parts (`let (a, b)`,
+  `(a, b) = ...`, `for (a, b) in ...`), building the IR the compiler builds, every error with its
+  notes and fixes. Function literals, generics, interfaces, externs and sample functions are left to
+  the next layers. Compared with the compiler on every program of the repository (339 reach their
+  bodies, from 251, selfhost/bodies.anv among them) and 800 generated programs of three files
+  (722 reach them, with each of fifty errors), natively and interpreted; the 77 deliberate
+  breaks of this layer are all caught.
+- Quicker: text compared with a literal, in native and release builds, is read where it is held
+  with no count of its own and compared by its length and then its bytes a word at a time, with no
+  call (a literal up to 32 bytes); `==` of two texts asks the runtime whether they are equal, not
+  which comes first. A dispatch on a node's kind runs 3.85x as fast; the Anvil bodies 1.19x as fast,
+  from 1.36x to 1.16x the compiler's time.
+
 ## 0.106.0
 - Methods and built-in functions in the Anvil bodies (selfhost/bodies.anv): calls of every built-in
   (`print` and its kin, `assert` split at its `&&`s with each comparison's sides kept, `sqrt` with

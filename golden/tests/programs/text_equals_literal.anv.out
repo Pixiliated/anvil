@@ -1,0 +1,23 @@
+exit: 0
+---
+0: 0 -1 wrong 0
+1: 1 1 wrong 0
+2: 2 -1 wrong 0
+3: 3 -1 wrong 0
+4: 4 -1 wrong 0
+5: 5 -1 wrong 0
+6: -1 -1 wrong 0
+7: 7 -1 wrong 0
+8: 8 8 wrong 0
+9: 9 -1 wrong 0
+15: 15 -1 wrong 0
+16: 16 -1 wrong 0
+17: 17 -1 wrong 0
+31: 31 -1 wrong 0
+32: 32 32 wrong 0
+33: 33 -1 wrong 0
+34: -1 -1 wrong 0
+1 true false true true
+2 false true false true
+3 false false false false
+true true true true true

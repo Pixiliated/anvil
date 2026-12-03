@@ -3,12 +3,12 @@
 // the root, each test, as the compiler does (crates/anvil_front/src/check.rs, `module` and
 // `func_at`), building the same IR: each statement and expression typed, each local numbered, the
 // blocks counted for coverage, and every error with its notes and fixes: statements, expressions,
-// calls of functions, methods and built-ins, and the constructors of Option and Result (with
-// check_methods.rs). Enums and their variants, `match`, `?`, `let ... else`, taking parts, function
-// literals, generics, interfaces, externs, sample functions and doc examples are left to a later
-// layer: a program with any of them says which and where, and goes no further.
+// calls of functions, methods and built-ins, the constructors of Option and Result (with
+// check_methods.rs), enums and their variants, `match`, `?`, `let ... else` and taking parts.
+// Function literals, generics, interfaces, externs, sample functions and doc examples are left to a
+// later layer: a program with any of them says which and where, and goes no further.
 import check.{Found, Program, Source, lines_above, load, rendered, space_end};
-import declare.{BOOL, BYTES, Branch, C_ORDERED, Ck, ERROR, EnumDef, F64, Field, Fx, I64, Method, Named, STR, Sig, SigAt, StructDef, T_ARRAY, T_BOOL, T_BYTES, T_ENUM, T_ERROR, T_F64, T_FN, T_I64, T_MAP, T_PARAM, T_STR, T_STRUCT, Ty, Typed, Unitd, VOID, V_BOOL, V_FLOAT, V_INT, Val, builtin_names, checker, closest, effects_text, holds, sorted_found, unit_div, unit_mul, unit_text};
+import declare.{BOOL, BYTES, Branch, C_ORDERED, Ck, ERROR, EnumDef, F64, Field, Fx, I64, Method, Named, STR, Sig, SigAt, StructDef, T_ARRAY, T_BOOL, T_BYTES, T_ENUM, T_ERROR, T_F64, T_FN, T_I64, T_MAP, T_PARAM, T_STR, T_STRUCT, Ty, Typed, Unitd, VOID, V_BOOL, V_FLOAT, V_INT, Val, Variant, builtin_names, checker, closest, effects_text, holds, sorted_found, unit_div, unit_mul, unit_text};
 import lexer.{Diag, Edit, diag};
 import parser.{Node, escaped};
 
@@ -185,6 +185,7 @@ pub struct Meta {
     is_loop_var: bool,
     used: bool,
     assigned: bool,
+    rename: [Edit],
 }
 
 // The body of a function or test being checked: its locals (names, types and what is known of
@@ -316,6 +317,7 @@ fn meta(start: i64, end: i64, is_param: bool, is_loop_var: bool) -> Meta {
         is_loop_var: is_loop_var,
         used: false,
         assigned: false,
+        rename: [],
     };
 }
 
@@ -513,6 +515,12 @@ fn K.finish_locals(self) -> K {
             );
             if m.is_param {
                 d = d.note("rename the parameter to start with _ if it is unused on purpose (callers name it too)");
+            } else if m.rename.len() > 0 {
+                d = d.fixed(
+                    kind: "changes_meaning",
+                    description: "ignore the field with `_`",
+                    edits: m.rename,
+                );
             } else {
                 var kind: str = "changes_meaning";
                 if m.is_loop_var {
@@ -846,6 +854,10 @@ fn K.expect(self, e: Node, want: i64) -> Kx {
 
 // The value of a `let`, an assignment or a `return`.
 fn K.value(self, e: Node, want: i64) -> Kx {
+    if e.kind == "try" {
+        let x: Kx = self.try_expr(e);
+        return Kx { k: x.k.require(e: e, x: x.x, want: want), x: x.x };
+    }
     return self.expect(e: e, want: want);
 }
 
@@ -1195,6 +1207,11 @@ fn K.expr_hint(self, e: Node, hint: i64) -> Kx {
     if kind == "result" {
         return self.result(e);
     }
+    if kind == "try" {
+        let k: K = self.expr(e.kids[0]).k;
+        let d: Diag = diag(code: "E0405", start: e.start, end: e.end, message: "`?` can only apply to the whole value of let, var, an assignment or return").note("bind the result first: let v: T = f(x)?;");
+        return Kx { k: k.err(d), x: err_x() };
+    }
     panic("{kind} is beyond this layer");
 }
 
@@ -1275,14 +1292,14 @@ fn K.result(self, e: Node) -> Kx {
     return Kx { k: self, x: local_x(id: l, ty: self.b.tys[l]) };
 }
 
-// `base.field`: a field of a struct (a variant of an enum named is left to a later layer).
+// `base.field`: a field of a struct, or a variant without fields of the enum `base` names.
 fn K.field(self, e: Node) -> Kx {
     let base: Node = e.kids[0];
     let field: Node = e.kids[1];
-    var k: K = self;
-    if base.kind == "name" && !k.b.sees(base.kids[0].text) {
-        // Whether it names an enum (or a generic one) is asked of the name, as an import's use.
-        k = k.touch(base.kids[0].text).touch(base.kids[0].text);
+    let en: Kl = self.enum_named(base);
+    var k: K = en.k;
+    if en.id >= 0 {
+        return k.variant_ctor(e: e, eid: en.id, vname: field, args: [], called: false);
     }
     let got: Kx = k.expr(base);
     k = got.k;
@@ -3173,10 +3190,11 @@ fn K.method(self, e: Node) -> Kx {
     let method: Node = e.kids[1];
     let args: [Node] = e.kids[2].kids;
     let m: str = method.text;
-    var k: K = self;
     // `Shape.Circle(r)` names an enum, unless a local has that name.
-    if receiver.kind == "name" && !k.b.sees(receiver.kids[0].text) {
-        k = k.touch(receiver.kids[0].text);
+    let en: Kl = self.enum_named(receiver);
+    var k: K = en.k;
+    if en.id >= 0 {
+        return k.variant_ctor(e: e, eid: en.id, vname: method, args: args, called: true);
     }
     // The receiver's type says whose method this is. Built-in mutating methods need the receiver as
     // a place, so its type is learned quietly first.
@@ -3703,6 +3721,999 @@ fn K.mutating_method(self, e: Node) -> Kx {
     return Kx { k: k.err(d), x: err_x() };
 }
 
+// ---- enums, match and what leaves ----
+
+// An arm of the IR's match: its variant, the others it handles (each with the field it binds to
+// each of the arm's locals), the fields it binds to locals (`field:local`), and its body.
+fn arm_x(variant: i64, also: [X], bindings: str, body: [X]) -> X {
+    return num_x(
+        kind: "arm",
+        ty: -1,
+        n: variant,
+        text: "",
+        kids: [st(kind: "also", text: "", kids: also), st(kind: "bindings", text: bindings, kids: []), st(kind: "body", text: "", kids: body)],
+    );
+}
+
+// A match of the IR: the value held in local `held`, then one arm per variant.
+fn match_x(held: i64, scrutinee: X, arms: [X]) -> X {
+    var kids: [X] = [scrutinee];
+    for a in arms {
+        kids.push(a);
+    }
+    return num_x(kind: "match", ty: -1, n: held, text: "", kids: kids);
+}
+
+// Part `part` of the tuple local `local` holds.
+fn take_x(local: i64, part: i64, ty: i64) -> X {
+    let step: X = st(kind: "step", text: "field {part}", kids: []);
+    return num_x(
+        kind: "take",
+        ty: ty,
+        n: local,
+        text: "",
+        kids: [st(kind: "path", text: "", kids: [step])],
+    );
+}
+
+fn index_of(names: [str], name: str) -> i64 {
+    for i in 0..names.len() {
+        if names[i] == name {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// The enum `base` names in `Shape.Circle(r: 1.0)` or `Shape.Empty` (-1 when none does): a name no
+// local has, asked of as an import's use.
+fn K.enum_named(self, base: Node) -> Kl {
+    if base.kind != "name" {
+        return Kl { k: self, id: -1 };
+    }
+    let n: str = base.kids[0].text;
+    if self.b.sees(n) {
+        return Kl { k: self, id: -1 };
+    }
+    let k: K = self.touch(n);
+    if n == "FileError" {
+        return Kl { k: k, id: 0 };
+    }
+    match k.c.enum_index.get(n) {
+        Some(id) => { return Kl { k: k, id: id }; }
+        None => {}
+    }
+    return Kl { k: k, id: -1 };
+}
+
+// The enum of `t` when it is an Option or a Result, as `let ... else` takes; -1 when it is not.
+fn K.held_enum(self, t: i64) -> i64 {
+    if self.kind(t) != T_ENUM {
+        return -1;
+    }
+    let id: i64 = self.c.types[t].a;
+    let n: str = self.c.enums[id].name;
+    if n.starts_with("Option[") || n.starts_with("Result[") {
+        return id;
+    }
+    return -1;
+}
+
+// `Shape.Circle(r: 1.0)`, or `Shape.Empty` (`called` false): E0200 for a variant the enum does not
+// have (a close name as the fix), E0303 for fields given to a variant with none or none given to one
+// with fields, and the arguments as a call's.
+fn K.variant_ctor(self, e: Node, eid: i64, vname: Node, args: [Node], called: bool) -> Kx {
+    let def: EnumDef = self.c.enums[eid];
+    let ename: str = def.name;
+    var names: [str] = [];
+    for v in def.variants {
+        names.push(v.name);
+    }
+    let vi: i64 = index_of(names: names, name: vname.text);
+    if vi < 0 {
+        var d: Diag = diag(code: "E0200", start: vname.start, end: vname.end, message: "`{ename}` has no variant `{vname.text}`").note("variants: {names.join(", ")}");
+        let s: str = closest(name: vname.text, candidates: names);
+        if s != "" {
+            d = d.fixed(
+                kind: "changes_meaning",
+                description: "did you mean `{s}`?",
+                edits: [Edit { start: vname.start, end: vname.end, text: s }],
+            );
+        }
+        return Kx { k: self.err(d).exprs(arg_values(args)), x: err_x() };
+    }
+    let fields: [Field] = def.variants[vi].fields;
+    let full: str = "{ename}.{vname.text}";
+    let t: Typed = self.c.enum_ty(eid);
+    var k: K = self;
+    k.c = t.c;
+    if !called {
+        if fields.len() == 0 {
+            return Kx { k: k, x: xn(kind: "variant", ty: t.ty, text: "{eid} {vi}", kids: []) };
+        }
+        var list: [str] = [];
+        for f in fields {
+            list.push("{f.name}: {k.show(f.ty)}");
+        }
+        return Kx {
+            k: k.err(diag(code: "E0303", start: e.start, end: e.end, message: "`{full}` has fields; construct it as {full}({list.join(", ")})")),
+            x: err_x(),
+        };
+    }
+    if fields.len() == 0 {
+        var d: Diag = diag(
+            code: "E0303",
+            start: e.start,
+            end: e.end,
+            message: "`{full}` has no fields",
+        );
+        if args.len() == 0 {
+            d = d.fix(
+                description: "remove the parentheses",
+                start: vname.end,
+                end: e.end,
+                text: "",
+            );
+        }
+        return Kx { k: k.err(d).exprs(arg_values(args)), x: err_x() };
+    }
+    let checked: Kok = k.check_args(name: full, call: e, args: args, params: fields, sig_at: -1);
+    k = checked.k;
+    // A wrong count leaves the arguments without fields to be checked against.
+    if args.len() != fields.len() {
+        return Kx { k: k.exprs(arg_values(args)), x: err_x() };
+    }
+    var vals: [X] = [];
+    for i in 0..args.len() {
+        let got: Kx = k.expect(e: args[i].kids[1], want: fields[i].ty);
+        k = got.k;
+        vals.push(got.x);
+    }
+    if !checked.ok {
+        return Kx { k: k, x: err_x() };
+    }
+    return Kx { k: k, x: xn(kind: "variant", ty: t.ty, text: "{eid} {vi}", kids: vals) };
+}
+
+// A field a pattern binds to a name: the field's place in its variant, the name, and the edit that
+// ignores it, offered when the name is never used.
+struct Bind {
+    field: i64,
+    name: Node,
+    fix: Edit,
+}
+
+struct Kb {
+    k: K,
+    binds: [Bind],
+}
+
+// The name a field of a pattern binds: the one after `:`, or the field's own.
+fn bound_name(pf: Node) -> Node {
+    if pf.kids[1].kind != "none" {
+        return pf.kids[1];
+    }
+    return pf.kids[0];
+}
+
+// A local of the error type for a name whose pattern could not be typed, so its uses are not
+// reported again; never reported unused.
+fn K.error_binding(self, name: Node) -> K {
+    var m: Meta = meta(start: name.start, end: name.end, is_param: false, is_loop_var: false);
+    m.used = true;
+    return self.declare_local(name: name, ty: ERROR, m: m).k;
+}
+
+// The body of an arm whose pattern cannot be typed, checked for its own errors; the names its
+// variant binds are errors.
+fn K.unchecked_arm(self, arm: Node) -> K {
+    var k: K = self.open_scope();
+    if arm.kids[2].kind != "none" {
+        for pf in arm.kids[2].kids {
+            let name: Node = bound_name(pf);
+            if name.text != "_" {
+                k = k.error_binding(name);
+            }
+        }
+    }
+    return k.block(arm.kids[4]).k.close_scope();
+}
+
+// One variant's list of fields in an arm (`list`, none when not given, written at `span`) against
+// the variant `v`: what it binds. A wrong list is reported (E0402) and binds nothing; then
+// `stand_ins` declares its names as errors, so their uses are not reported again.
+fn K.pattern_binds(self, variant: Node, list: Node, span: Node, v: Variant, stand_ins: bool) -> Kb {
+    let vname: str = variant.text;
+    var k: K = self;
+    // Named alone, a variant binds nothing, as in an arm with several variants.
+    if list.kind == "none" {
+        return Kb { k: k, binds: [] };
+    }
+    if v.fields.len() == 0 {
+        var d: Diag = diag(
+            code: "E0402",
+            start: span.start,
+            end: span.end,
+            message: "`{vname}` has no fields",
+        );
+        if list.kids.len() == 0 {
+            d = d.fix(
+                description: "remove the parentheses",
+                start: span.start,
+                end: span.end,
+                text: "",
+            );
+        }
+        return Kb { k: k.err(d), binds: [] };
+    }
+    var decl: [str] = [];
+    for f in v.fields {
+        decl.push(f.name);
+    }
+    var fields: [Node] = list.kids;
+    // The only field takes any name, as its constructor takes the value unnamed.
+    if fields.len() == 1 && decl.len() == 1 && fields[0].kids[1].kind == "none" && fields[0].kids[0].text != decl[0] {
+        let pf: Node = fields[0];
+        let f: Node = pf.kids[0];
+        let named: Node = Node {
+            kind: f.kind,
+            start: f.start,
+            end: f.end,
+            text: decl[0],
+            kids: f.kids,
+        };
+        fields = [Node { kind: pf.kind, start: pf.start, end: pf.end, text: pf.text, kids: [named, f] }];
+    }
+    var ok: bool = true;
+    var given: Map[str, i64] = [:];
+    for i in 0..fields.len() {
+        let f: Node = fields[i].kids[0];
+        if !holds(names: decl, name: f.text) {
+            ok = false;
+            var d: Diag = diag(code: "E0402", start: f.start, end: f.end, message: "`{vname}` has no field `{f.text}`").note("fields: {decl.join(", ")}");
+            let s: str = closest(name: f.text, candidates: decl);
+            if s != "" {
+                d = d.fixed(
+                    kind: "changes_meaning",
+                    description: "did you mean `{s}`?",
+                    edits: [Edit { start: f.start, end: f.end, text: s }],
+                );
+            }
+            k = k.err(d);
+        } else {
+            if given.has(f.text) {
+                ok = false;
+                k = k.err(diag(
+                    code: "E0402",
+                    start: f.start,
+                    end: f.end,
+                    message: "field `{f.text}` is listed twice",
+                ));
+            }
+            given.set(key: f.text, value: i);
+        }
+    }
+    if !ok {
+        if stand_ins {
+            for pf in fields {
+                let name: Node = bound_name(pf);
+                if name.text != "_" {
+                    k = k.error_binding(name);
+                }
+            }
+        }
+        return Kb { k: k, binds: [] };
+    }
+    var missing: [str] = [];
+    for d in decl {
+        if !given.has(d) {
+            missing.push(d);
+        }
+    }
+    if missing.len() > 0 {
+        // The whole list rewritten in declaration order, the missing fields ignored.
+        var text: [str] = [];
+        for d in decl {
+            match given.get(d) {
+                Some(i) => { text.push(k.text(start: fields[i].start, end: fields[i].end)); }
+                None => { text.push("{d}: _"); }
+            }
+        }
+        let d: Diag = diag(code: "E0402", start: span.start, end: span.end, message: "pattern for `{vname}` leaves out {missing.join(", ")}").note("list every field; write `field: _` to ignore one").fixed(
+            kind: "changes_meaning",
+            description: "ignore the missing fields",
+            edits: [Edit { start: span.start + 1, end: span.end - 1, text: text.join(", ") }],
+        );
+        k = k.err(d);
+        ok = false;
+    }
+    var in_order: bool = true;
+    for i in 0..fields.len() {
+        if i < decl.len() && fields[i].kids[0].text != decl[i] {
+            in_order = false;
+        }
+    }
+    if ok && !in_order {
+        var text: [str] = [];
+        for d in decl {
+            let i: i64 = given.get(d) else {
+                panic("every field is listed");
+            };
+            text.push(k.text(start: fields[i].start, end: fields[i].end));
+        }
+        let d: Diag = diag(code: "E0402", start: span.start, end: span.end, message: "fields of `{vname}` must be in declaration order").note("declared order: {decl.join(", ")}").fix(
+            description: "reorder the fields",
+            start: fields[0].start,
+            end: fields[fields.len() - 1].end,
+            text: text.join(", "),
+        );
+        k = k.err(d);
+        ok = false;
+    }
+    var binds: [Bind] = [];
+    for pf in fields {
+        let name: Node = bound_name(pf);
+        if name.text == "_" {
+            continue;
+        }
+        if !ok {
+            if stand_ins {
+                k = k.error_binding(name);
+            }
+            continue;
+        }
+        let i: i64 = given.get(pf.kids[0].text) else {
+            panic("a listed field");
+        };
+        let f: Node = pf.kids[0];
+        var fix: Edit = Edit { start: f.end, end: f.end, text: ": _" };
+        if pf.kids[1].kind != "none" {
+            fix = Edit { start: name.start, end: name.end, text: "_" };
+        }
+        binds.push(Bind { field: i, name: name, fix: fix });
+    }
+    return Kb { k: k, binds: binds };
+}
+
+// Where variant `v` was last named in a match's arms, or -1.
+fn seen_at(seen: Map[i64, i64], v: i64) -> i64 {
+    match seen.get(v) {
+        Some(at) => { return at; }
+        None => {}
+    }
+    return -1;
+}
+
+// The arms of a variant that is matched again: E0401, which says where it was matched before.
+fn twice(name: Node, prev: i64) -> Diag {
+    return diag(code: "E0401", start: name.start, end: name.end, message: "`{name.text}` is matched twice").note_on(
+        text: "first matched here",
+        at: prev,
+    );
+}
+
+// `match e {{ ... }}` on an enum: each arm's variants known (E0200) and matched once (E0401), their
+// fields bound as the variants have them (E0402), and every variant handled (E0400, with empty arms
+// as the fix). The value is held in a hidden local made after the arms.
+fn K.match_stmt(self, s: Node) -> Ks {
+    let scrutinee: Node = s.kids[1];
+    let arms: [Node] = s.kids[2].kids;
+    let close: Node = s.kids[3];
+    let x: Kx = self.expr(scrutinee);
+    var k: K = x.k;
+    let t: i64 = x.x.ty;
+    if t == ERROR {
+        return none_s(k);
+    }
+    if k.kind(t) != T_ENUM {
+        k = k.err(diag(code: "E0403", start: scrutinee.start, end: scrutinee.end, message: "match needs an enum value, found {k.show(t)}").note("use if and else for i64, f64, bool and str"));
+        for arm in arms {
+            k = k.unchecked_arm(arm);
+        }
+        return none_s(k);
+    }
+    let id: i64 = k.c.types[t].a;
+    let def: EnumDef = k.c.enums[id];
+    let ename: str = def.name;
+    var names: [str] = [];
+    for v in def.variants {
+        names.push(v.name);
+    }
+    // Each variant matched so far, with where it was named last.
+    var seen: Map[i64, i64] = [:];
+    var unknown_arm: bool = false;
+    var out: [X] = [];
+    for arm in arms {
+        let variant: Node = arm.kids[0];
+        let vi: i64 = index_of(names: names, name: variant.text);
+        if vi < 0 {
+            unknown_arm = true;
+            var d: Diag = diag(code: "E0200", start: variant.start, end: variant.end, message: "`{ename}` has no variant `{variant.text}`").note("variants: {names.join(", ")}");
+            let c: str = closest(name: variant.text, candidates: names);
+            if c != "" {
+                d = d.fixed(
+                    kind: "changes_meaning",
+                    description: "did you mean `{c}`?",
+                    edits: [Edit { start: variant.start, end: variant.end, text: c }],
+                );
+            }
+            k = k.err(d).unchecked_arm(arm);
+            continue;
+        }
+        let before: i64 = seen_at(seen: seen, v: vi);
+        seen.set(key: vi, value: variant.start);
+        if before >= 0 {
+            k = k.err(twice(name: variant, prev: before)).unchecked_arm(arm);
+            continue;
+        }
+        var alts: [Node] = [];
+        var alt_ids: [i64] = [];
+        for alt in arm.kids[1].kids {
+            let other: Node = alt.kids[0];
+            let oi: i64 = index_of(names: names, name: other.text);
+            if oi < 0 {
+                unknown_arm = true;
+                k = k.err(diag(code: "E0200", start: other.start, end: other.end, message: "`{ename}` has no variant `{other.text}`").note("variants: {names.join(", ")}"));
+                continue;
+            }
+            let prev: i64 = seen_at(seen: seen, v: oi);
+            seen.set(key: oi, value: other.start);
+            if prev >= 0 {
+                k = k.err(twice(name: other, prev: prev));
+                continue;
+            }
+            alts.push(alt);
+            alt_ids.push(oi);
+        }
+        k = k.open_scope();
+        let first: Kb = k.pattern_binds(
+            variant: variant,
+            list: arm.kids[2],
+            span: arm.kids[3],
+            v: def.variants[vi],
+            stand_ins: true,
+        );
+        k = first.k;
+        // Ignoring an unused name means ignoring it in every variant that binds it.
+        var ignore: [[Edit]] = [];
+        for b in first.binds {
+            ignore.push([b.fix]);
+        }
+        var theirs: [[Bind]] = [];
+        for j in 0..alts.len() {
+            let alt: Node = alts[j];
+            let got: Kb = k.pattern_binds(
+                variant: alt.kids[0],
+                list: alt.kids[1],
+                span: alt.kids[2],
+                v: def.variants[alt_ids[j]],
+                stand_ins: false,
+            );
+            k = got.k;
+            theirs.push(got.binds);
+        }
+        for th in theirs {
+            for i in 0..first.binds.len() {
+                for b in th {
+                    if b.name.text == first.binds[i].name.text {
+                        ignore[i].push(b.fix);
+                        break;
+                    }
+                }
+            }
+        }
+        var bindings: [str] = [];
+        for i in 0..first.binds.len() {
+            let b: Bind = first.binds[i];
+            var m: Meta = meta(
+                start: b.name.start,
+                end: b.name.end,
+                is_param: false,
+                is_loop_var: false,
+            );
+            m.rename = ignore[i];
+            let l: Kl = k.declare_local(
+                name: b.name,
+                ty: def.variants[vi].fields[b.field].ty,
+                m: m,
+            );
+            k = l.k;
+            bindings.push("{b.field}:{l.id}");
+        }
+        let here: str = variant.text;
+        var also: [X] = [];
+        for j in 0..alts.len() {
+            let alt: Node = alts[j];
+            let oi: i64 = alt_ids[j];
+            let there: str = alt.kids[0].text;
+            var fields: [str] = [];
+            for f in first.binds {
+                var found: bool = false;
+                for n in theirs[j] {
+                    if !found && n.name.text == f.name.text {
+                        found = true;
+                        let a: i64 = def.variants[vi].fields[f.field].ty;
+                        let c: i64 = def.variants[oi].fields[n.field].ty;
+                        if a != c {
+                            k = k.err(diag(code: "E0402", start: n.name.start, end: n.name.end, message: "`{f.name.text}` is {k.show(a)} in `{here}` but {k.show(c)} in `{there}`").note("a name bound in an arm with several variants has one type"));
+                        }
+                        fields.push("{n.field}");
+                    }
+                }
+                if !found {
+                    var at: Node = alt.kids[0];
+                    if alt.kids[1].kind != "none" {
+                        at = alt.kids[2];
+                    }
+                    k = k.err(diag(code: "E0402", start: at.start, end: at.end, message: "`{there}` does not bind `{f.name.text}`, which `{here}` binds").note("every variant of an arm binds the same names: list the fields, as `A(x) | B(x, y: _)`"));
+                    fields.push("0");
+                }
+            }
+            for n in theirs[j] {
+                var mine: bool = false;
+                for f in first.binds {
+                    if f.name.text == n.name.text {
+                        mine = true;
+                    }
+                }
+                if !mine {
+                    k = k.err(diag(code: "E0402", start: n.name.start, end: n.name.end, message: "`{there}` binds `{n.name.text}`, which `{here}` does not").note("every variant of an arm binds the same names; write `field: _` to ignore one")).error_binding(n.name);
+                }
+            }
+            also.push(text_x("{oi} " + fields.join(" ")));
+        }
+        let body: Node = arm.kids[4];
+        let got: Kv = k.block(body);
+        var shown: str = here;
+        for alt in arm.kids[1].kids {
+            shown = shown + " | " + alt.kids[0].text;
+        }
+        let m: Kv = got.k.marked(
+            start: body.start,
+            end: body.end,
+            kind: "Arm(\"{shown}\")",
+            body: got.v,
+        );
+        k = m.k.close_scope();
+        out.push(arm_x(variant: vi, also: also, bindings: bindings.join(" "), body: m.v));
+    }
+    var missing: [str] = [];
+    var texts: [str] = [];
+    for i in 0..def.variants.len() {
+        if !seen.has(i) {
+            let v: Variant = def.variants[i];
+            missing.push(v.name);
+            if v.fields.len() == 0 {
+                texts.push("{v.name} => {{}}");
+            } else {
+                var fs: [str] = [];
+                for f in v.fields {
+                    fs.push("{f.name}: _");
+                }
+                texts.push("{v.name}(" + fs.join(", ") + ") => {{}}");
+            }
+        }
+    }
+    if missing.len() > 0 && !unknown_arm {
+        // Before the closing brace, one arm a line when the brace starts its line.
+        var line_start: i64 = close.start;
+        while line_start > 0 && k.src.b[line_start - 1] != 10 {
+            line_start = line_start - 1;
+        }
+        let before: str = k.src.text[line_start..close.start];
+        var text: str = "";
+        for a in texts {
+            if blank_text(before) {
+                text = text + "    " + a + "\n" + before;
+            } else {
+                text = text + a + " ";
+            }
+        }
+        let d: Diag = diag(code: "E0400", start: scrutinee.start, end: scrutinee.end, message: "match on `{ename}` does not handle {missing.join(", ")}").note("every variant needs an arm; there is no catch-all, but one arm can name several: A | B => {{ ... }}").fixed(
+            kind: "changes_meaning",
+            description: "add empty arms for the missing variants",
+            edits: [Edit { start: close.start, end: close.start, text: text }],
+        );
+        k = k.err(d);
+    }
+    let held: Kl = k.hidden(t);
+    return some(k: held.k, s: match_x(held: held.id, scrutinee: x.x, arms: out));
+}
+
+// What the `else` of a `let ... else` or an assignment's gives: the locals it binds and its body.
+struct Ke {
+    k: K,
+    bindings: str,
+    body: [X],
+}
+
+// The `else` of a `let ... else` or an assignment's (`other`: its name or none, then its block):
+// the error of a Result bound when named, and a body that must leave.
+fn K.else_arm(self, other: Node, eid: i64, what: str) -> Ke {
+    let def: EnumDef = self.c.enums[eid];
+    let is_result: bool = def.name.starts_with("Result[");
+    var k: K = self.open_scope();
+    var bindings: str = "";
+    let why: Node = other.kids[0];
+    if why.kind != "none" {
+        if is_result {
+            let l: Kl = k.declare_local(
+                name: why,
+                ty: def.variants[1].fields[0].ty,
+                m: meta(start: why.start, end: why.end, is_param: false, is_loop_var: false),
+            );
+            k = l.k;
+            bindings = "0:{l.id}";
+        } else {
+            k = k.err(diag(
+                code: "E0352",
+                start: why.start,
+                end: why.end,
+                message: "an Option's None holds nothing to name",
+            ));
+        }
+    }
+    let blk: Node = other.kids[1];
+    let got: Kv = k.block(blk);
+    k = got.k;
+    var leaves: bool = always_returns(blk.kids);
+    for x in blk.kids {
+        if x.kind == "break" || x.kind == "continue" {
+            leaves = true;
+        }
+    }
+    if !leaves {
+        var a: str = "";
+        if what == "assignment" {
+            a = "n";
+        }
+        k = k.err(diag(
+            code: "E0352",
+            start: blk.start,
+            end: blk.end,
+            message: "the `else` of a{a} {what} must leave: return, break, continue, exit or panic",
+        ));
+    }
+    var variant: str = "None";
+    if is_result {
+        variant = "Err";
+    }
+    let m: Kv = k.marked(
+        start: blk.start,
+        end: blk.end,
+        kind: "LetElse(\"{variant}\")",
+        body: got.v,
+    );
+    return Ke { k: m.k.close_scope(), bindings: bindings, body: m.v };
+}
+
+// `let x: T = e else why {{ ... }};`: the arm of the value binds `x`, the other leaves.
+fn K.let_else(self, s: Node) -> Ks {
+    let name: Node = s.kids[2];
+    let init: Node = s.kids[4];
+    let t: Typed = self.c.resolve(s.kids[3]);
+    var k: K = self;
+    k.c = t.c;
+    let e: Kx = k.expr(init);
+    k = e.k;
+    let eid: i64 = k.held_enum(e.x.ty);
+    if eid < 0 {
+        if e.x.ty != ERROR {
+            k = k.err(diag(
+                code: "E0352",
+                start: init.start,
+                end: init.end,
+                message: "`let ... else` takes an Option or a Result, not {k.show(e.x.ty)}",
+            ));
+        }
+        // Its error is enough: uses of the name say nothing more.
+        k.c.failed.set(key: name.text, value: true);
+        return none_s(k);
+    }
+    let value_ty: i64 = k.c.enums[eid].variants[0].fields[0].ty;
+    if value_ty != t.ty && t.ty != ERROR {
+        k = k.err(diag(
+            code: "E0300",
+            start: init.start,
+            end: init.end,
+            message: "this holds {k.show(value_ty)}, but `{name.text}` is declared {k.show(t.ty)}",
+        ));
+    }
+    let other: Ke = k.else_arm(other: s.kids[5], eid: eid, what: "let");
+    let held: Kl = other.k.hidden(e.x.ty);
+    var m: Meta = meta(start: name.start, end: name.end, is_param: false, is_loop_var: false);
+    m.kw_start = s.kids[1].start;
+    m.kw_end = s.kids[1].end;
+    m.mutable = s.text == "var";
+    let l: Kl = held.k.declare_local(name: name, ty: t.ty, m: m);
+    let arms: [X] = [
+        arm_x(variant: 0, also: [], bindings: "0:{l.id}", body: []),
+        arm_x(variant: 1, also: [], bindings: other.bindings, body: other.body),
+    ];
+    return some(k: l.k, s: match_x(held: held.id, scrutinee: e.x, arms: arms));
+}
+
+// `target = value else {{ ... }};`: the value an Option or a Result holds assigned to the place, or
+// the `else`, which must leave as a `let ... else`'s does.
+fn K.assign_else(self, s: Node) -> Ks {
+    let target: Node = s.kids[1];
+    let value: Node = s.kids[2];
+    let p: Kp = self.place(target);
+    if !p.ok {
+        return none_s(p.k);
+    }
+    let e: Kx = p.k.expr(value);
+    var k: K = e.k;
+    let eid: i64 = k.held_enum(e.x.ty);
+    if eid < 0 {
+        if e.x.ty != ERROR {
+            k = k.err(diag(
+                code: "E0352",
+                start: value.start,
+                end: value.end,
+                message: "`... = ... else` takes an Option or a Result, not {k.show(e.x.ty)}",
+            ));
+        }
+        return none_s(k);
+    }
+    let value_ty: i64 = k.c.enums[eid].variants[0].fields[0].ty;
+    if value_ty != p.ty && p.ty != ERROR {
+        k = k.err(diag(
+            code: "E0300",
+            start: value.start,
+            end: value.end,
+            message: "this holds {k.show(value_ty)}, but `{k.text(start: target.start, end: target.end)}` is {k.show(p.ty)}",
+        ));
+    }
+    for step in p.path {
+        if step.text.starts_with("index") {
+            k = k.note_alloc(
+                start: target.start,
+                end: target.end,
+                what: "assigning to an array element",
+            );
+            break;
+        }
+    }
+    let other: Ke = k.else_arm(other: s.kids[3], eid: eid, what: "assignment");
+    let held: Kl = other.k.hidden(e.x.ty);
+    let got: Kl = held.k.hidden(value_ty);
+    k = got.k;
+    let assign: X = num_x(
+        kind: "assign",
+        ty: -1,
+        n: p.local,
+        text: k.site(s.start),
+        kids: [st(kind: "path", text: "", kids: p.path), local_x(id: got.id, ty: value_ty)],
+    );
+    let arms: [X] = [
+        arm_x(variant: 0, also: [], bindings: "0:{got.id}", body: [assign]),
+        arm_x(variant: 1, also: [], bindings: other.bindings, body: other.body),
+    ];
+    return some(k: k, s: match_x(held: held.id, scrutinee: e.x, arms: arms));
+}
+
+// The statements before the last of `out` go before the statement being checked; the last is it.
+fn K.last_of(self, out: [X]) -> Ks {
+    var k: K = self;
+    for i in 0..out.len() - 1 {
+        k.b.before.push(out[i]);
+    }
+    return some(k: k, s: out[out.len() - 1]);
+}
+
+// `let (a, b): (A, B) = e;`: `e` held in a hidden local, then each name takes its part, in order;
+// with `else`, the match that leaves when there is no value goes first, and the parts are taken
+// from the value it binds.
+fn K.let_parts(self, s: Node) -> Ks {
+    let names: [Node] = s.kids[2].kids;
+    let ty: Node = s.kids[3];
+    let init: Node = s.kids[4];
+    let other: Node = s.kids[5];
+    let t: Typed = self.c.resolve(ty);
+    var k: K = self;
+    k.c = t.c;
+    var e: X = err_x();
+    var ok: bool = true;
+    if other.kind == "none" {
+        let v: Kx = k.value(e: init, want: t.ty);
+        k = v.k;
+        e = v.x;
+    } else {
+        let got: Kx = k.expr(init);
+        k = got.k;
+        let eid: i64 = k.held_enum(got.x.ty);
+        if eid < 0 {
+            if got.x.ty != ERROR {
+                k = k.err(diag(
+                    code: "E0352",
+                    start: init.start,
+                    end: init.end,
+                    message: "`let ... else` takes an Option or a Result, not {k.show(got.x.ty)}",
+                ));
+            }
+            ok = false;
+        } else {
+            let value_ty: i64 = k.c.enums[eid].variants[0].fields[0].ty;
+            if value_ty != t.ty && t.ty != ERROR {
+                k = k.err(diag(
+                    code: "E0300",
+                    start: init.start,
+                    end: init.end,
+                    message: "this holds {k.show(value_ty)}, but the tuple is declared {k.show(t.ty)}",
+                ));
+                ok = false;
+            } else {
+                let o: Ke = k.else_arm(other: other, eid: eid, what: "let");
+                let held: Kl = o.k.hidden(got.x.ty);
+                let gl: Kl = held.k.hidden(value_ty);
+                k = gl.k;
+                let arms: [X] = [
+                    arm_x(variant: 0, also: [], bindings: "0:{gl.id}", body: []),
+                    arm_x(variant: 1, also: [], bindings: o.bindings, body: o.body),
+                ];
+                k.b.before.push(match_x(held: held.id, scrutinee: got.x, arms: arms));
+                e = local_x(id: gl.id, ty: value_ty);
+            }
+        }
+    }
+    let parts: [i64] = k.tuple_parts(t.ty);
+    if ok && !(k.is_tuple(t.ty) && parts.len() == names.len()) && t.ty != ERROR {
+        var pattern: [str] = [];
+        for n in names {
+            pattern.push(n.text);
+        }
+        let shown: str = k.show(t.ty);
+        var has: str = "{shown} is not a tuple";
+        if k.is_tuple(t.ty) {
+            has = "{shown} has {parts.len()}";
+        }
+        k = k.err(diag(code: "E0300", start: ty.start, end: ty.end, message: "`(" + pattern.join(", ") + ")` takes {names.len()} parts, but {has}").note("each name in `let (a, b): (A, B) = ...` takes one part, in order"));
+        ok = false;
+    }
+    if !ok || t.ty == ERROR {
+        for n in names {
+            k.c.failed.set(key: n.text, value: true);
+        }
+        return none_s(k);
+    }
+    let held: Kl = k.hidden(t.ty);
+    k = held.k;
+    var out: [X] = [num_x(kind: "let", ty: -1, n: held.id, text: "", kids: [e])];
+    for i in 0..names.len() {
+        let n: Node = names[i];
+        // `_` takes no part: what it would hold goes with the hidden local.
+        if n.text == "_" {
+            continue;
+        }
+        var m: Meta = meta(start: n.start, end: n.end, is_param: false, is_loop_var: false);
+        // `var` covers every name, so it is not offered to change for one of them.
+        if names.len() == 1 {
+            m.kw_start = s.kids[1].start;
+            m.kw_end = s.kids[1].end;
+        }
+        m.mutable = s.text == "var";
+        let l: Kl = k.declare_local(name: n, ty: parts[i], m: m);
+        k = l.k;
+        out.push(num_x(
+            kind: "let",
+            ty: -1,
+            n: l.id,
+            text: "",
+            kids: [take_x(local: held.id, part: i, ty: parts[i])],
+        ));
+    }
+    return k.last_of(out);
+}
+
+// `(a, b) = e;`: `e` held in a hidden local, then each place, left to right, takes its part.
+fn K.assign_parts(self, s: Node) -> Ks {
+    let places: [Node] = s.kids[1].kids;
+    let value: Node = s.kids[2];
+    var k: K = self;
+    var ok: bool = true;
+    var locals: [i64] = [];
+    var paths: [[X]] = [];
+    var tys: [i64] = [];
+    for p in places {
+        let got: Kp = k.place(p);
+        k = got.k;
+        if got.ok {
+            locals.push(got.local);
+            paths.push(got.path);
+            tys.push(got.ty);
+        } else {
+            ok = false;
+        }
+    }
+    if !ok {
+        return none_s(k.expr(value).k);
+    }
+    let t: Typed = k.c.tuple_of(tys);
+    k.c = t.c;
+    let v: Kx = k.value(e: value, want: t.ty);
+    k = v.k;
+    if v.x.ty == ERROR {
+        return none_s(k);
+    }
+    let held: Kl = k.hidden(t.ty);
+    k = held.k;
+    let site: str = k.site(s.start);
+    var out: [X] = [num_x(kind: "let", ty: -1, n: held.id, text: "", kids: [v.x])];
+    for i in 0..places.len() {
+        for step in paths[i] {
+            if step.text.starts_with("index") {
+                k = k.note_alloc(
+                    start: places[i].start,
+                    end: places[i].end,
+                    what: "assigning to an array element",
+                );
+                break;
+            }
+        }
+        out.push(num_x(
+            kind: "assign",
+            ty: -1,
+            n: locals[i],
+            text: site,
+            kids: [st(kind: "path", text: "", kids: paths[i]), take_x(local: held.id, part: i, ty: tys[i])],
+        ));
+    }
+    return k.last_of(out);
+}
+
+// `e?` as the whole value of a `let`, an assignment or a `return`: the value an Option or a Result
+// holds, the function returning None or the Err early (E0405 when it cannot).
+fn K.try_expr(self, e: Node) -> Kx {
+    let got: Kx = self.expr(e.kids[0]);
+    let k: K = got.k;
+    let t: i64 = got.x.ty;
+    if t == ERROR {
+        return Kx { k: k, x: err_x() };
+    }
+    var id: i64 = -1;
+    if k.kind(t) == T_ENUM && k.builtin_kind(k.c.types[t].a) != "" {
+        id = k.c.types[t].a;
+    }
+    if id < 0 {
+        return Kx {
+            k: k.err(diag(code: "E0405", start: e.start, end: e.end, message: "`?` needs an Option or a Result, found {k.show(t)}")),
+            x: err_x(),
+        };
+    }
+    let kind: str = k.builtin_kind(id);
+    let ret: i64 = k.b.ret;
+    if ret == ERROR {
+        return Kx { k: k, x: err_x() };
+    }
+    var fits: bool = false;
+    var rid: i64 = -1;
+    if k.kind(ret) == T_ENUM {
+        rid = k.c.types[ret].a;
+        if k.builtin_kind(rid) == kind {
+            fits = kind == "Option" || k.c.enums[rid].variants[1].fields[0].ty == k.c.enums[id].variants[1].fields[0].ty;
+        }
+    }
+    if !fits {
+        let rs: str = k.show(ret);
+        var msg: str = "`?` on an Option returns None early, so the function must return an Option, not {rs}";
+        if kind != "Option" {
+            let es: str = k.show(k.c.enums[id].variants[1].fields[0].ty);
+            msg = "`?` on a Result returns its Err early, so the function must return Result[_, {es}], not {rs}";
+        }
+        return Kx {
+            k: k.err(diag(code: "E0405", start: e.start, end: e.end, message: msg)),
+            x: err_x(),
+        };
+    }
+    let payload: i64 = k.c.enums[id].variants[0].fields[0].ty;
+    let held: Kl = k.hidden(t);
+    return Kx {
+        k: held.k,
+        x: num_x(kind: "try", ty: payload, n: held.id, text: "{rid}", kids: [got.x]),
+    };
+}
+
 struct Kv {
     k: K,
     v: [X],
@@ -3775,6 +4786,21 @@ fn none_s(k: K) -> Ks {
 
 fn K.stmt(self, s: Node) -> Ks {
     let kind: str = s.kind;
+    if kind == "let" && s.kids[5].kind != "none" {
+        return self.let_else(s);
+    }
+    if kind == "letparts" {
+        return self.let_parts(s);
+    }
+    if kind == "assign" && s.kids[3].kind != "none" {
+        return self.assign_else(s);
+    }
+    if kind == "assign" && s.kids[1].kind == "tuplelit" {
+        return self.assign_parts(s);
+    }
+    if kind == "match" {
+        return self.match_stmt(s);
+    }
     if kind == "let" {
         let t: Typed = self.c.resolve(s.kids[3]);
         var k: K = self;
@@ -4025,22 +5051,76 @@ fn K.for_each(self, s: Node) -> Ks {
     let held: Kl = k.hidden(t);
     k = held.k.open_scope();
     let var_name: Node = s.kids[1];
-    let l: Kl = k.declare_local(
-        name: var_name,
-        ty: elem,
-        m: meta(start: var_name.start, end: var_name.end, is_param: false, is_loop_var: true),
-    );
-    k = l.k;
+    let parts: [Node] = s.kids[2].kids;
+    var takes: [X] = [];
+    var id: i64 = -1;
+    if parts.len() == 0 {
+        let l: Kl = k.declare_local(
+            name: var_name,
+            ty: elem,
+            m: meta(start: var_name.start, end: var_name.end, is_param: false, is_loop_var: true),
+        );
+        k = l.k;
+        id = l.id;
+    } else {
+        // Each element goes to a hidden local, and its parts to the names, in order.
+        var shapes: [i64] = k.tuple_parts(elem);
+        var failed: bool = false;
+        if !k.is_tuple(elem) || shapes.len() != parts.len() {
+            if elem != ERROR {
+                var pattern: [str] = [];
+                for n in parts {
+                    pattern.push(n.text);
+                }
+                let shown: str = k.show(elem);
+                var has: str = "the elements, {shown}, are not tuples";
+                if k.is_tuple(elem) {
+                    has = "the elements, {shown}, have {shapes.len()}";
+                }
+                let last: Node = parts[parts.len() - 1];
+                k = k.err(diag(code: "E0300", start: var_name.start, end: last.end, message: "`(" + pattern.join(", ") + ")` takes {parts.len()} parts, but {has}").note("each name in `for (a, b) in xs` takes one part of the element, in order"));
+            }
+            // Not reported unused as well: the names have no parts to hold.
+            shapes = [];
+            for _n in parts {
+                shapes.push(ERROR);
+            }
+            failed = true;
+        }
+        let whole: Kl = k.hidden(elem);
+        k = whole.k;
+        for i in 0..parts.len() {
+            let n: Node = parts[i];
+            if n.text == "_" {
+                continue;
+            }
+            var m: Meta = meta(start: n.start, end: n.end, is_param: false, is_loop_var: true);
+            m.used = failed;
+            let pl: Kl = k.declare_local(name: n, ty: shapes[i], m: m);
+            k = pl.k;
+            takes.push(num_x(
+                kind: "let",
+                ty: -1,
+                n: pl.id,
+                text: "",
+                kids: [take_x(local: whole.id, part: i, ty: shapes[i])],
+            ));
+        }
+        id = whole.id;
+    }
     k.b.loop_depth = k.b.loop_depth + 1;
     let blk: Node = s.kids[4];
     let body: Kv = k.block(blk);
-    let m: Kv = body.k.marked(start: blk.start, end: blk.end, kind: "Loop", body: body.v);
+    for x in body.v {
+        takes.push(x);
+    }
+    let m: Kv = body.k.marked(start: blk.start, end: blk.end, kind: "Loop", body: takes);
     k = m.k;
     k.b.loop_depth = k.b.loop_depth - 1;
     k = k.close_scope();
     return some(
         k: k,
-        s: st(kind: "foreach", text: "{l.id} {held.id}", kids: [it.x, st(kind: "body", text: "", kids: m.v)]),
+        s: st(kind: "foreach", text: "{id} {held.id}", kids: [it.x, st(kind: "body", text: "", kids: m.v)]),
     );
 }
 
@@ -4062,6 +5142,17 @@ fn always_returns(stmts: [Node]) -> bool {
                 return true;
             }
         }
+        if k == "match" && s.kids[2].kids.len() > 0 {
+            var all: bool = true;
+            for arm in s.kids[2].kids {
+                if !always_returns(arm.kids[4].kids) {
+                    all = false;
+                }
+            }
+            if all {
+                return true;
+            }
+        }
         if k == "if" && s.kids[3].kind != "none" && always_returns(s.kids[2].kids) {
             let e: Node = s.kids[3];
             if e.kind == "elseblock" {
@@ -4080,6 +5171,22 @@ fn always_returns(stmts: [Node]) -> bool {
 fn breaks_out(stmts: [Node]) -> bool {
     for s in stmts {
         if s.kind == "break" {
+            return true;
+        }
+        if s.kind == "match" {
+            for arm in s.kids[2].kids {
+                if breaks_out(arm.kids[4].kids) {
+                    return true;
+                }
+            }
+        }
+        var other: Node = s;
+        if s.kind == "let" || s.kind == "letparts" {
+            other = s.kids[5];
+        } else if s.kind == "assign" {
+            other = s.kids[3];
+        }
+        if other.kind == "else" && breaks_out(other.kids[1].kids) {
             return true;
         }
         if s.kind == "if" {
@@ -4548,11 +5655,7 @@ fn beyond_expr(e: Node) -> Beyond {
         return Beyond { what: "a function literal", at: e.start };
     }
     if k == "method" {
-        let receiver: Node = e.kids[0];
-        if receiver.kind == "name" && receiver.kids[0].text == "FileError" {
-            return Beyond { what: "a variant", at: e.start };
-        }
-        let b: Beyond = beyond_expr(receiver);
+        let b: Beyond = beyond_expr(e.kids[0]);
         if b.at >= 0 {
             return b;
         }
@@ -4565,7 +5668,7 @@ fn beyond_expr(e: Node) -> Beyond {
         return no_beyond();
     }
     if k == "try" {
-        return Beyond { what: "`?`", at: e.start };
+        return beyond_expr(e.kids[0]);
     }
     if k == "call" {
         for a in e.kids[1].kids {
@@ -4577,11 +5680,7 @@ fn beyond_expr(e: Node) -> Beyond {
         return no_beyond();
     }
     if k == "field" {
-        let base: Node = e.kids[0];
-        if base.kind == "name" && base.kids[0].text == "FileError" {
-            return Beyond { what: "a variant", at: e.start };
-        }
-        return beyond_expr(base);
+        return beyond_expr(e.kids[0]);
     }
     if k == "unary" || k == "paren" {
         return beyond_expr(e.kids[0]);
@@ -4642,20 +5741,33 @@ fn beyond_block(blk: Node) -> Beyond {
 
 fn beyond_stmt(s: Node) -> Beyond {
     let k: str = s.kind;
-    if (k == "let" && s.kids[5].kind != "none") || (k == "assign" && s.kids[3].kind != "none") {
-        return Beyond { what: "`let ... else`", at: s.start };
-    }
-    if k == "letparts" || (k == "assign" && s.kids[1].kind == "tuplelit") || (k == "foreach" && s.kids[2].kids.len() > 0) {
-        return Beyond { what: "taking parts", at: s.start };
-    }
     if k == "match" {
-        return Beyond { what: "match", at: s.start };
+        let b: Beyond = beyond_expr(s.kids[1]);
+        if b.at >= 0 {
+            return b;
+        }
+        for arm in s.kids[2].kids {
+            let a: Beyond = beyond_block(arm.kids[4]);
+            if a.at >= 0 {
+                return a;
+            }
+        }
+        return no_beyond();
     }
-    if k == "let" {
-        return beyond_expr(s.kids[4]);
-    }
-    if k == "assign" {
-        return beyond_all([s.kids[1], s.kids[2]]);
+    if k == "let" || k == "letparts" || k == "assign" {
+        var b: Beyond = no_beyond();
+        var other: Node = s;
+        if k == "assign" {
+            b = beyond_all([s.kids[1], s.kids[2]]);
+            other = s.kids[3];
+        } else {
+            b = beyond_expr(s.kids[4]);
+            other = s.kids[5];
+        }
+        if b.at >= 0 || other.kind == "none" {
+            return b;
+        }
+        return beyond_block(other.kids[1]);
     }
     if k == "exprstmt" {
         return beyond_expr(s.kids[1]);
@@ -4710,8 +5822,8 @@ fn beyond_item(item: Node) -> Beyond {
     if k == "interface" {
         return Beyond { what: "an interface", at: item.start };
     }
-    if k == "enum" {
-        return Beyond { what: "an enum", at: item.start };
+    if k == "enum" && item.kids[1].kids.len() > 0 {
+        return Beyond { what: "a generic", at: item.start };
     }
     if k == "struct" && item.kids[1].kids.len() > 0 {
         return Beyond { what: "a generic", at: item.start };

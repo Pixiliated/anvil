@@ -1638,11 +1638,9 @@ fn every_selfhost_file_checks_on_its_own() {
 fn beyond(sources: &[SourceFile], order: &[(String, String)]) -> Option<(&'static str, String, usize)> {
     fn in_expr(e: &Expr) -> Option<(&'static str, usize)> {
         let here = |what| Some((what, e.span.start));
-        let file_error = |base: &Expr| matches!(&base.kind, ExprKind::Name(n) if n.name == "FileError");
         match &e.kind {
             ExprKind::Lambda(_) => here("a function literal"),
-            ExprKind::Try(_) => here("`?`"),
-            ExprKind::Field(base, _) | ExprKind::Method { receiver: base, .. } if file_error(base) => here("a variant"),
+            ExprKind::Try(x) => in_expr(x),
             ExprKind::Method { receiver, args, .. } => {
                 in_expr(receiver).or_else(|| args.iter().find_map(|a| in_expr(&a.value)))
             }
@@ -1666,17 +1664,17 @@ fn beyond(sources: &[SourceFile], order: &[(String, String)]) -> Option<(&'stati
         b.stmts.iter().find_map(in_stmt)
     }
     fn in_stmt(s: &Stmt) -> Option<(&'static str, usize)> {
-        let here = |what| Some((what, s.span.start));
+        let otherwise = |o: &Option<LetElse>| o.as_ref().and_then(|o| in_block(&o.body));
         match &s.kind {
-            StmtKind::Let { otherwise: Some(_), .. } | StmtKind::Assign { otherwise: Some(_), .. } => {
-                here("`let ... else`")
+            StmtKind::Match { scrutinee, arms, .. } => {
+                in_expr(scrutinee).or_else(|| arms.iter().find_map(|a| in_block(&a.body)))
             }
-            StmtKind::LetParts { .. } => here("taking parts"),
-            StmtKind::Assign { target: Expr { kind: ExprKind::Tuple(_), .. }, .. } => here("taking parts"),
-            StmtKind::ForEach { parts, .. } if !parts.is_empty() => here("taking parts"),
-            StmtKind::Match { .. } => here("match"),
-            StmtKind::Let { init, .. } => in_expr(init),
-            StmtKind::Assign { target, value, .. } => in_expr(target).or_else(|| in_expr(value)),
+            StmtKind::Let { init, otherwise: o, .. } | StmtKind::LetParts { init, otherwise: o, .. } => {
+                in_expr(init).or_else(|| otherwise(o))
+            }
+            StmtKind::Assign { target, value, otherwise: o } => {
+                in_expr(target).or_else(|| in_expr(value)).or_else(|| otherwise(o))
+            }
             StmtKind::Expr(e) => in_expr(e),
             StmtKind::If { cond, then, else_ } => {
                 in_expr(cond).or_else(|| in_block(then)).or_else(|| match else_.as_deref() {
@@ -1697,7 +1695,7 @@ fn beyond(sources: &[SourceFile], order: &[(String, String)]) -> Option<(&'stati
     fn in_item(item: &Item) -> Option<(&'static str, usize)> {
         match item {
             Item::Interface(d) => Some(("an interface", d.span.start)),
-            Item::Enum(d) => Some(("an enum", d.span.start)),
+            Item::Enum(d) if !d.type_params.is_empty() => Some(("a generic", d.span.start)),
             Item::Struct(d) if !d.type_params.is_empty() => Some(("a generic", d.span.start)),
             Item::Fn(d) => {
                 if !d.type_params.is_empty() || d.receiver.as_ref().is_some_and(|r| !r.type_params.is_empty()) {
@@ -1844,6 +1842,8 @@ fn ir_expr(x: &anvil_front::ir::Expr, b: &anvil_front::check::Bodies) -> N {
             ir_node("builtin", format!("{ty} {name}"), kids)
         }
         K::Variant { enum_id, variant, fields } => ir_node("variant", format!("{ty} {enum_id} {variant}"), all(fields)),
+        K::Take { local, path } => ir_node("take", format!("{ty} {local}"), vec![ir_path(path, b)]),
+        K::Try { held, inner, ret_enum } => ir_node("try", format!("{ty} {held} {ret_enum}"), vec![e(inner)]),
         K::Push { local, path, value, at } => {
             ir_node("push", format!("{ty} {local} {at}"), vec![ir_path(path, b), e(value)])
         }
@@ -1922,6 +1922,26 @@ fn ir_stmt(s: &anvil_front::ir::Stmt, b: &anvil_front::check::Bodies) -> N {
         S::For(l, from, to, body) => ir_node("for", l.to_string(), vec![e(from), e(to), ir_block("body", body, b)]),
         S::ForEach { var, held, iter, body } => {
             ir_node("foreach", format!("{var} {held}"), vec![e(iter), ir_block("body", body, b)])
+        }
+        S::Match { held, scrutinee, arms } => {
+            let mut kids = vec![e(scrutinee)];
+            for arm in arms {
+                let also = arm.also.iter().map(|(v, fields)| {
+                    let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
+                    ir_text(format!("{v} {}", fields.join(" ")))
+                });
+                let bindings: Vec<String> = arm.bindings.iter().map(|(f, l)| format!("{f}:{l}")).collect();
+                kids.push(ir_node(
+                    "arm",
+                    arm.variant.to_string(),
+                    vec![
+                        ir_node("also", "", also.collect()),
+                        ir_node("bindings", bindings.join(" "), Vec::new()),
+                        ir_block("body", &arm.body, b),
+                    ],
+                ));
+            }
+            ir_node("match", held.to_string(), kids)
         }
         S::Return(v) => ir_node("return", "", v.iter().map(e).collect()),
         S::Break => ir_node("break", "", Vec::new()),
@@ -2068,13 +2088,21 @@ const BODY_PRELUDE: &[&str] = &[
     "fn P.say(self) uses io {\n    print(self.b);\n}\n",
     "fn P.tight(self) -> i64 noalloc {\n    return self.a;\n}\n",
     "fn Q.first(self) -> i64 {\n    return self.p.a;\n}\n",
+    "pub enum Shape {\n    Circle(r: f64),\n    Rect(w: f64, h: f64),\n    Empty,\n}\n",
+    "enum Color {\n    Red,\n    Green,\n    Blue,\n}\n",
+    "enum Tok {\n    Num(v: i64),\n    Word(v: str),\n    End,\n}\n",
+    "fn half(x: i64) -> Option[i64] {\n    if x % 2 == 0 {\n        return Some(x / 2);\n    }\n    return None;\n}\n",
+    "fn parse(s: str) -> Result[i64, str] {\n    if s == \"\" {\n        return Err(\"empty\");\n    }\n    return Ok(s.len());\n}\n",
+    "fn pair(x: i64) -> (i64, str) {\n    return (x, \"p\");\n}\n",
+    "fn maybe_pair(x: i64) -> Option[(i64, str)] {\n    return Some((x, \"m\"));\n}\n",
 ];
 
 /// What the module every other one imports declares besides: names to import and use.
-const BODY_LIB: &str = "pub fn lc(x: i64) -> i64 {\n    return x + LN;\n}\n\npub struct LP {\n    v: i64,\n}\n\npub const LN: i64 = 7;\n\nfn hidden_fn() -> i64 {\n    return 1;\n}\n\npub fn lp(v: i64) -> LP {\n    return LP { v: v };\n}\n\npub fn LP.get(self) -> i64 {\n    return self.v;\n}\n\nfn LP.secret(self) -> i64 {\n    return self.v + 1;\n}\n";
+const BODY_LIB: &str = "pub fn lc(x: i64) -> i64 {\n    return x + LN;\n}\n\npub struct LP {\n    v: i64,\n}\n\npub const LN: i64 = 7;\n\nfn hidden_fn() -> i64 {\n    return 1;\n}\n\npub fn lp(v: i64) -> LP {\n    return LP { v: v };\n}\n\npub fn LP.get(self) -> i64 {\n    return self.v;\n}\n\nfn LP.secret(self) -> i64 {\n    return self.v + 1;\n}\n\npub enum LE {\n    One(v: i64),\n    Two,\n}\n\nenum Hid {\n    H,\n}\n";
 
 /// Other items: unused and quiet constants, a function declared twice, loops that never end, allow
-/// lines, mains, and tests of every kind.
+/// lines, mains, tests of every kind, and functions that match, take values with `?` and
+/// `let ... else`, and build variants.
 const BODY_ITEMS: &[&str] = &[
     "const _QUIET: i64 = 1;\n",
     "const BASE: i64 = 2;\nconst TWICE: i64 = BASE * 2;\n",
@@ -2101,11 +2129,33 @@ const BODY_ITEMS: &[&str] = &[
     "test \"quiet\" uses io, fs {\n    let _x: i64 = 1;\n}\n",
     "test \"pure\" {\n    loud();\n}\n",
     "test \"loops\" {\n    for i in 0..3 {\n        let _j: i64 = i;\n    }\n}\n",
+    "fn area(s: Shape) -> f64 {\n    match s {\n        Circle(r) => {\n            return r * r;\n        }\n        Rect(w, h) => {\n            return w * h;\n        }\n        Empty => {\n            return 0.0;\n        }\n    }\n}\n",
+    "fn lift(s: str) -> Result[str, str] {
+    let n: i64 = parse(s)?;
+    return Ok(\"{n}\");
+}
+",
+    "fn quarter(x: i64) -> Option[i64] {\n    let h: i64 = half(x)?;\n    return half(h);\n}\n",
+    "fn total(a: str, b: str) -> Result[i64, str] {\n    let x: i64 = parse(a)?;\n    var y: i64 = 0;\n    y = parse(b)?;\n    return Ok(x + y);\n}\n",
+    "fn read_it(path: str) -> Result[str, FileError] uses fs {\n    return Ok(read_file(path)?);\n}\n",
+    "fn kinds(e: FileError) -> str {\n    match e {\n        NotFound | NotDirectory => {\n            return \"missing\";\n        }\n        IsDirectory | Denied | NotText | Failed => {\n            return \"other\";\n        }\n    }\n}\n",
+    "fn paint(c: Color) -> i64 {\n    match c {\n        Red | Green => {\n            return 1;\n        }\n        Blue => {\n            return 2;\n        }\n    }\n}\n",
+    "fn widest(s: Shape) -> f64 {\n    match s {\n        Circle(r: w) | Rect(w, h: _) => {\n            return w;\n        }\n        Empty => {\n            return 0.0;\n        }\n    }\n}\n",
+    "fn words(ts: [Tok]) -> i64 {\n    var n: i64 = 0;\n    for t in ts {\n        match t {\n            Word(v) => {\n                n = n + v.len();\n            }\n            Num(v: _) | End => {\n                continue;\n            }\n        }\n    }\n    return n;\n}\n",
+    "fn first_half(xs: [i64]) -> i64 {\n    for x in xs {\n        let h: i64 = half(x) else {\n            continue;\n        };\n        return h;\n    }\n    return 0;\n}\n",
+    "fn sum_parsed(a: str) -> i64 {\n    let n: i64 = parse(a) else why {\n        panic(why);\n    };\n    return n;\n}\n",
+    "test \"shapes\" {\n    let s: Shape = Shape.Circle(r: 1.0);\n    match s {\n        Circle(r) => {\n            assert(r > 0.0);\n        }\n        Rect(w: _, h: _) | Empty => {}\n    }\n}\n",
+    "fn tok_eq(a: Color, b: Color) -> bool {\n    return a == b || a != Color.Blue;\n}\n",
+    "fn lib_enum(x: i64) -> i64 {\n    let e: LE = LE.One(v: x);\n    match e {\n        One(v) => {\n            return v;\n        }\n        Two => {\n            return 0;\n        }\n    }\n}\n",
+    "fn read_or(p: str) -> str uses fs {\n    let t: str = read_file(p) else why {\n        let _w: FileError = why;\n        return \"\";\n    };\n    return t;\n}\n",
+    "fn spin_match(c: Color) -> i64 {\n    while true {\n        match c {\n            Red => {\n                break;\n            }\n            Green | Blue => {\n                return 1;\n            }\n        }\n    }\n}\n",
+    "fn spin_else(xs: [i64]) -> i64 {\n    while true {\n        let h: i64 = half(xs.len()) else {\n            break;\n        };\n        return h;\n    }\n}\n",
 ];
 
 /// Broken items: a function with no return on a path, one that returns in its contracts or reads
 /// `result` without a value, main with parameters, a noalloc function that allocates or calls one
-/// that may, contracts with effects.
+/// that may, contracts with effects, `?` where the function cannot return early, a match short of
+/// arms.
 const BODY_BROKEN: &[&str] = &[
     "fn noret(x: i64) -> i64 {\n    if x > 0 {\n        return 1;\n    }\n}\n",
     "fn r2(x: i64) requires result > 0 {\n    let _y: i64 = x;\n}\n",
@@ -2119,6 +2169,14 @@ const BODY_BROKEN: &[&str] = &[
     "fn quiet() uses io {\n    timed(1);\n}\n",
     "fn loud2() {\n    let _t: i64 = timed(2);\n}\n",
     "fn lib_methods(x: i64) -> i64 {\n    return lp(x).get() + lp(1).secret();\n}\n",
+    "fn wrong_try(x: i64) -> i64 {\n    let h: i64 = half(x)?;\n    return h;\n}\n",
+    "fn wrong_try2(x: i64) -> Option[i64] {\n    let h: i64 = x?;\n    return Some(h);\n}\n",
+    "fn wrong_try3(p: str) -> Result[i64, str] uses fs {\n    let t: str = read_file(p)?;\n    return Ok(t.len());\n}\n",
+    "fn wrong_try4(p: str) -> Result[i64, str] {\n    let h: i64 = half(p.len())?;\n    return Ok(h);\n}\n",
+    "fn wrong_try5(x: i64) -> Option[str] {\n    let h: str = half(x)?;\n    return Some(h);\n}\n",
+    "fn no_arms(c: Color) -> i64 {\n    match c {\n        Red => {\n            return 1;\n        }\n    }\n    return 0;\n}\n",
+    "fn one_line(c: Color) -> i64 {\n    match c { Red => {} }\n    return 0;\n}\n",
+    "fn hid() -> i64 {\n    let h: Hid = Hid.H;\n    return 0;\n}\n",
 ];
 
 /// The headers of generated functions, each with its parameters, and the ends of their bodies.
@@ -2461,10 +2519,80 @@ const BODY_STMTS: &[&str] = &[
     "nope.push(1);",
     "let sft: [(f64[m], i64)] = [(f, x)].sorted();",
     "let on: Option[i64] = m.get(s);\n    let ol: i64 = on.len();",
+    "let sh: Shape = Shape.Circle(r: 2.0);\n    match sh {\n        Circle(r) => {\n            let _a: f64 = r;\n        }\n        Rect(w, h) => {\n            let _a: f64 = w * h;\n        }\n        Empty => {}\n    }",
+    "match Shape.Empty {\n        Circle(r) => {}\n    }",
+    "match Color.Red {\n        Red => {}\n        Green => {}\n        Bleu => {\n            let _u: i64 = 1;\n        }\n    }",
+    "match Color.Red {\n        Red | Red => {}\n        Green | Blue | Gren => {}\n        Blue => {\n            let _b: i64 = s;\n        }\n    }",
+    "match x {\n        Red => {\n            let _z: i64 = 1;\n        }\n        Green(g) => {\n            let _g: i64 = g;\n        }\n    }",
+    "match Shape.Empty {\n        Circle(radius) => {}\n        Rect(h: a, w: b) => {}\n        Empty(z) => {}\n    }",
+    "match Shape.Empty {\n        Rect(w) => {}\n        Circle(q: z) => {}\n        Empty() => {}\n    }",
+    "match Shape.Empty {\n        Rect(w, w) => {}\n        Circle(r: _) | Empty => {}\n    }",
+    "match Shape.Empty {\n        Circle(r) | Rect(w: r, h) => {\n            let _h: f64 = h;\n        }\n        Empty => {}\n    }",
+    "match Shape.Empty {\n        Rect(w: r, h: _) | Circle(r) => {\n            let _r: f64 = r;\n        }\n        Empty => {}\n    }",
+    "match Tok.End {\n        Num(v) | Word(v) => {}\n        End => {}\n    }",
+    "match Tok.End {\n        Word(v) | Num => {}\n        End => {}\n    }",
+    "match Tok.Num(v: x) {\n        Num(v) => {\n            let _n: i64 = v + x;\n        }\n        Word(v) => {\n            let _w: str = v;\n        }\n    }",
+    "match nope {\n        A => {}\n    }",
+    "match half(x) {\n        Some(h) => {\n            let _h: i64 = h;\n        }\n        None => {}\n    }",
+    "match parse(s) {\n        Ok(n) => {\n            let _n: i64 = n;\n        }\n        Err(e) => {}\n    }",
+    "let c: Color = Color.Red;",
+    "let c2: Color = Color.Rde;",
+    "let sh2: Shape = Shape.Circle;",
+    "let sh3: Shape = Shape.Empty();",
+    "let sh4: Shape = Shape.Rect(w: 1.0);",
+    "let sh5: Shape = Shape.Rect(1.0, 2.0);",
+    "let sh6: Shape = Shape.Circle(r: x);",
+    "let sh7: Shape = Shape.Empty(1);",
+    "let le: LE = LE.One(v: x);",
+    "let fe: FileError = FileError.NotFound;",
+    "let fe2: FileError = FileError.Lost;",
+    "let bad12: i64 = Color.Red.x;",
+    "let same: bool = Color.Red == Color.Blue;",
+    "let h: i64 = half(x) else {\n        panic(\"odd\");\n    };",
+    "let pv: i64 = parse(s) else why {\n        panic(why);\n    };",
+    "let ne: i64 = half(x) else why {\n        panic(\"n\");\n    };",
+    "let nl: i64 = x else {\n        panic(\"n\");\n    };\n    let _n2: i64 = nl;",
+    "let nt: str = half(x) else {\n        panic(\"n\");\n    };",
+    "let nleave: i64 = half(x) else {\n        let _z: i64 = 1;\n    };",
+    "for e in xs {\n        let he: i64 = half(e) else {\n            continue;\n        };\n        let _u: i64 = he;\n    }",
+    "var av: i64 = 0;\n    av = half(x) else {\n        panic(\"odd\");\n    };\n    let _w: i64 = av;",
+    "var axs: [i64] = xs;\n    axs[0] = half(x) else {\n        panic(\"odd\");\n    };",
+    "var as2: str = s;\n    as2 = half(x) else {\n        panic(\"odd\");\n    };",
+    "var as3: i64 = 0;\n    as3 = x else {\n        panic(\"odd\");\n    };",
+    "var as4: i64 = 0;\n    as4 = half(x) else {\n        let _q: i64 = 1;\n    };",
+    "let (pa, pb): (i64, str) = t;",
+    "let (pa2, _): (i64, str) = pair(x);\n    let _u: i64 = pa2;",
+    "let (one1): (i64, str) = t;",
+    "let (na, nb): i64 = x;\n    let _nn: i64 = na;",
+    "var (ma, mb): (i64, str) = t;\n    ma = 1;\n    let _m: str = mb;",
+    "var (mc): (i64) = x;",
+    "let (oa, ob): (i64, str) = maybe_pair(x) else {\n        panic(\"none\");\n    };\n    let _o: str = ob + \"{oa}\";",
+    "let (oc, od): (i64, str) = half(x) else {\n        panic(\"none\");\n    };",
+    "let (oe, og): (i64, str) = t else {\n        panic(\"none\");\n    };",
+    "var ap: i64 = 0;\n    var bp: str = \"\";\n    (ap, bp) = t;\n    let _c: str = bp + \"{ap}\";",
+    "var aq: i64 = 0;\n    (aq, nope2) = (s, nope3);",
+    "var ar2: [i64] = xs;\n    (ar2[0], ar2[1]) = (1, 2);",
+    "var at2: i64 = 0;\n    (at2, at2) = (s, 1);",
+    "for (fa, fb) in [t, t] {\n        let _u: str = fb + \"{fa}\";\n    }",
+    "for (fa, fb, fc) in [t] {}",
+    "for (fa, fb) in xs {}",
+    "for (_, fb) in [t] {\n        let _u: str = fb;\n    }",
+    "let tq: i64 = half(x)?;",
+    "let tr: i64 = parse(s)?;",
+    "let ts: i64 = (half(x)?) + 1;",
+    "match Color.Red {\n        Red | Bleu => {}\n    }",
+    "match Color.Red {\n        Red => {\n            let lit: fn(i64) -> i64 = fn(y: i64) -> i64 {\n                return y;\n            };\n        }\n        Green | Blue => {}\n    }",
+    "let lf: i64 = half(x) else {\n        let lit2: fn(i64) -> i64 = fn(y: i64) -> i64 {\n            return y;\n        };\n        panic(\"n\");\n    };",
+    "let Color: P = p;\n    let cx: i64 = Color.a;",
+    "match Shape.Empty {\n        Circle(r) | Rect(w, h: _) => {}\n        Empty => {}\n    }",
+    "match Color.Red {\n        Red => {}\n        Red => {}\n        Red => {}\n        Green | Blue => {}\n    }",
+    "var hv: i64 = half(x) else {\n        panic(\"odd\");\n    };\n    let _hv: i64 = hv;",
+    "for (fa, fb) in [t] {\n        let _u: str = fb;\n    }",
 ];
 
 /// The names the generated files import from each other.
-const BODY_IMPORTS: &[&str] = &["lc", "LP", "LN", "lc", "LP", "LN", "P", "hidden_fn", "missing", "lp", "lp"];
+const BODY_IMPORTS: &[&str] =
+    &["lc", "LP", "LN", "lc", "LP", "LN", "P", "hidden_fn", "missing", "lp", "lp", "LE", "Hid", "LE"];
 
 /// Programs of three files (a root importing two modules, one of them importing the other), each
 /// file some items and functions whose bodies are generated statements.
@@ -2546,13 +2674,14 @@ fn the_bodies_written_in_anvil_say_what_the_compiler_does() {
     let in_repo = expected[..repo].iter().filter(reached).count();
     let generated = &expected[repo..];
     let reached_generated = generated.iter().filter(reached).count();
-    assert!(in_repo >= 240, "only {in_repo} files of the repository reach their bodies");
+    assert!(in_repo >= 330, "only {in_repo} files of the repository reach their bodies");
     assert!(reached_generated > 700, "only {reached_generated} of 800 generated programs reach their bodies");
     let codes = [
         "E0200", "E0201", "E0202", "E0300", "E0301", "E0302", "E0303", "E0304", "E0305", "E0306", "E0310", "E0311",
         "E0320", "E0321", "E0322", "E0323", "E0330", "E0331", "E0333", "E0334", "E0340", "E0341", "E0350", "E0370",
-        "E0360", "E0380", "E0390", "E0392", "E0393", "E0404", "E0406", "E0407", "E0408", "E0411", "E0412", "E0413",
-        "E0414", "E0416", "E0500", "E0501", "E0502", "E0603", "E0604", "E0606",
+        "E0360", "E0380", "E0390", "E0392", "E0393", "E0352", "E0400", "E0401", "E0402", "E0403", "E0404", "E0405",
+        "E0406", "E0407", "E0408", "E0411", "E0412", "E0413", "E0414", "E0416", "E0500", "E0501", "E0502", "E0603",
+        "E0604", "E0606",
     ];
     for code in codes {
         let n = generated.iter().filter(|e| e.2.contains(&format!("error[{code}]"))).count();

@@ -291,6 +291,8 @@ const OBJ_LEN: i32 = 16;
 /// The kind of growable text (the runtime's KIND_TEXT): only it is appended to in place.
 const KIND_TEXT: i64 = 3;
 const STR_BYTES: i32 = 24;
+/// The longest literal text `==` compares inline, word by word, rather than in the runtime.
+const TEXT_INLINE_EQ: usize = 32;
 const ARR_CAP: i32 = 24;
 const ARR_DATA: i32 = 40;
 const SLOT: i64 = 8;
@@ -4613,6 +4615,60 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
     }
 
+    /// Text or bytes as `borrow` reads them; a literal is static, so it is never owned.
+    fn borrow_text(&mut self, e: &Expr) -> (Value, bool) {
+        if let ExprKind::Str(s) = &e.kind {
+            return (self.str_obj(s), false);
+        }
+        let (vals, owned) = self.borrow(e);
+        (vals[0], owned)
+    }
+
+    /// Whether text `x` (which may be null, as an unused field of a variant is) is the literal `s`:
+    /// its length, then its bytes in loads of 8, 4, 2 and 1 compared with the literal's (I8 1 or 0).
+    fn text_is(&mut self, x: Value, s: &[u8]) -> Value {
+        let (check, bytes, merge) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        let out = self.b.append_block_param(merge, types::I8);
+        let no = self.b.ins().iconst(types::I8, 0);
+        self.b.ins().brif(x, check, &[], merge, &args(&[no]));
+        self.b.switch_to_block(check);
+        self.b.seal_block(check);
+        let len = self.b.ins().load(I, self.header, x, OBJ_LEN);
+        let same_len = self.b.ins().icmp_imm_s(IntCC::Equal, len, s.len() as i64);
+        if s.is_empty() {
+            self.b.ins().jump(merge, &args(&[same_len]));
+        } else {
+            self.b.ins().brif(same_len, bytes, &[], merge, &args(&[no]));
+            self.b.switch_to_block(bytes);
+            self.b.seal_block(bytes);
+            let mut acc: Option<Value> = None;
+            let mut at = 0;
+            while at < s.len() {
+                let n = [8, 4, 2, 1].into_iter().find(|n| at + n <= s.len()).unwrap();
+                let mut word = [0u8; 8];
+                word[..n].copy_from_slice(&s[at..at + n]);
+                let want = i64::from_le_bytes(word);
+                let offset = STR_BYTES + at as i32;
+                let got = match n {
+                    8 => self.b.ins().load(I, self.trusted, x, offset),
+                    4 => self.b.ins().uload32(self.trusted, x, offset),
+                    2 => self.b.ins().uload16(I, self.trusted, x, offset),
+                    _ => self.b.ins().uload8(I, self.trusted, x, offset),
+                };
+                let eq = self.b.ins().icmp_imm_s(IntCC::Equal, got, want);
+                acc = Some(match acc {
+                    Some(a) => self.b.ins().band(a, eq),
+                    None => eq,
+                });
+                at += n;
+            }
+            self.b.ins().jump(merge, &args(&[acc.unwrap()]));
+        }
+        self.b.switch_to_block(merge);
+        self.b.seal_block(merge);
+        out
+    }
+
     /// An element `borrow` reads in place, of an array a local holds (`check(t.kids[0])`): with no
     /// argument changing anything, the array keeps it alive through the call, which only reads it.
     fn borrowed_element(&self, e: &Expr) -> bool {
@@ -5316,6 +5372,47 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.release(&lay, &a);
                 self.release(&lay, &c);
                 vec![if *op == CmpOp::Ne { self.b.ins().bxor_imm_u(same, 1) } else { same }]
+            }
+            // Text compared: read where it is held, without a count of its own when nothing on the
+            // right can change or hand over what the left reads, and against a short literal the
+            // length and then the bytes word by word, with no call (a checker's `kind == "let"`).
+            ExprKind::Cmp(op, l, r) if matches!(l.ty, Ty::Str | Ty::Bytes) => {
+                let static_left = matches!(l.kind, ExprKind::Str(_));
+                let (a, a_owned) = if !static_left && (mutates(r) || hands_over(self.program, r)) {
+                    (self.expr(l)[0], true)
+                } else {
+                    let (v, owned) = self.borrow_text(l);
+                    (v, owned)
+                };
+                let (c, c_owned) = self.borrow_text(r);
+                let literal = match (&l.kind, &r.kind) {
+                    (_, ExprKind::Str(s)) => Some((a, s.as_bytes())),
+                    (ExprKind::Str(s), _) => Some((c, s.as_bytes())),
+                    _ => None,
+                };
+                let v = match (op, literal) {
+                    (CmpOp::Eq | CmpOp::Ne, Some((x, s))) if s.len() <= TEXT_INLINE_EQ => {
+                        let same = self.text_is(x, s);
+                        if *op == CmpOp::Ne {
+                            self.b.ins().bxor_imm_u(same, 1)
+                        } else {
+                            same
+                        }
+                    }
+                    (CmpOp::Eq | CmpOp::Ne, _) => {
+                        let same = self.call_rt("anvil_str_eq", &[a, c]).unwrap();
+                        let cc = if *op == CmpOp::Eq { IntCC::NotEqual } else { IntCC::Equal };
+                        self.b.ins().icmp_imm_s(cc, same, 0)
+                    }
+                    _ => self.scalar_cmp(*op, &l.ty, a, c),
+                };
+                if a_owned {
+                    self.release_one(a);
+                }
+                if c_owned {
+                    self.release_one(c);
+                }
+                vec![v]
             }
             ExprKind::Cmp(op @ (CmpOp::Eq | CmpOp::Ne), l, r) if divides(l, r).is_some() => {
                 let (x, d) = divides(l, r).unwrap();
@@ -7254,5 +7351,38 @@ mod tests {
         for z in &zeros {
             assert!(!c.contains(&format!("if ({z}) ")), "a release tests {z}, which is zero:\n{c}");
         }
+    }
+
+    #[test]
+    fn text_is_compared_with_a_short_literal_in_place() {
+        // A checker's `if kind == "let"`: the text read from the field with no count of its own,
+        // and compared by its length and words, with no call; a literal past the inline limit is
+        // compared in the runtime, and an order still asks it. Before, each `==` counted the text,
+        // called the runtime's three-way compare and let the count go again.
+        let src = "struct Node {\n    kind: str,\n}\n\n\
+                   fn which(e: Node) -> i64 {\n    if e.kind == \"let\" {\n        return 1;\n    }\n    if \"letparts\" != e.kind {\n        return 2;\n    }\n    return 3;\n}\n\n\
+                   fn long(e: Node) -> bool {\n    return e.kind == \"a text longer than thirty-two bytes\";\n}\n\n\
+                   fn before(e: Node) -> bool {\n    return e.kind < \"m\";\n}\n\n\
+                   fn main() uses io {\n    let n: Node = Node { kind: \"let\" };\n    print(\"{which(n)} {long(n)} {before(n)}\");\n}\n";
+        let p = anvil_front::compile(&SourceFile::new("t.anv", src.to_string())).unwrap_or_else(|d| panic!("{d:?}"));
+        let c = super::c_source(&p).unwrap();
+        let body_of = |name: &str| -> String {
+            let body: Vec<&str> = c
+                .lines()
+                .skip_while(|l| !(l.contains(&format!("_{name}(uint64_t a0")) && l.ends_with('{')))
+                .take_while(|l| *l != "}")
+                .collect();
+            body.join("\n")
+        };
+        let which = body_of("which");
+        assert!(!which.is_empty(), "no `which` in:\n{c}");
+        // The last read of `e.kind` takes the text out of `e`, so one release is left: of the text.
+        for call in ["anvil_str_cmp", "anvil_str_eq", "anvil_retain"] {
+            assert!(!which.contains(call), "`which` calls {call}:\n{which}");
+        }
+        let releases = which.matches("anvil_release(").count();
+        assert!(releases <= 1, "`which` lets go of more than the text:\n{which}");
+        assert!(body_of("long").contains("anvil_str_eq("), "a long literal is compared in the runtime");
+        assert!(body_of("before").contains("anvil_str_cmp("), "an order is asked of the runtime");
     }
 }

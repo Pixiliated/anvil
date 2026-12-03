@@ -431,6 +431,21 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M106: Enums, match and what leaves (v0.107)
+- [x] selfhost/bodies.anv checks variants, `match` (arms of several variants, the fields each binds,
+  every variant handled), `let ... else` and assignments with `else`, `?`, and taking parts, as the
+  compiler does, IR and errors
+- [x] The bodies comparison prints the IR's matches (each arm's variants, bindings and body), `?`
+  and the parts taken; 339 files of the repository reach their bodies (from 251), the Anvil
+  checker's own among them, 722 of 800 generated programs, each of fifty errors in at least
+  ten; 77 deliberate breaks of this layer kept, all caught (the files that are the checker left out of
+  their comparison, as a break changes their own dump)
+- [x] Quicker for it: text compared with a literal in place, its length and then its words, with
+  no count and no call; the Anvil bodies 1.19x as fast, 1.16x the compiler's time (from 1.36x)
+- [ ] Left: a call still passes each word of the checker it reads (`K.name` takes 56): passing
+  those in place is what lies between the Anvil bodies and the compiler's
+- [ ] Next: function literals, then the bodies of generics and interfaces; then moves
+
 ## M105: Methods and built-in functions (v0.106)
 - [x] selfhost/bodies.anv checks calls of the built-in functions, the constructors of Option and
   Result, the built-in methods of numbers, text, bytes, arrays and maps (those that change a value
