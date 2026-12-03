@@ -877,6 +877,66 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M107
+
+- **The runtime is two halves, not two copies.** anvil_core.c holds the objects and everything that
+  only touches memory; anvil_host.c holds what needs an operating system. A freestanding build (the
+  rest of this milestone) adds a third file beside them rather than a second runtime, so the objects
+  have one source and the backends cannot drift.
+- **What crosses between the halves keeps its name in the source and gets anvil_rt_ in the object.**
+  anvil_platform.h renames each such symbol with a `#define`, so the code reads as before, and the
+  library exports nothing a program's own C (`extern "x.c"`) could also define: names starting
+  `anvil_` are the runtime's (E0803). Nineteen symbols cross this way, besides seven of the
+  runtime's own `anvil_` functions the host calls; the core asks the host for three (`panic_bytes`,
+  `runtime_error`, `xmalloc`).
+- **The core's messages are written without snprintf.** A message builder over a fixed buffer, using
+  the runtime's own integer formatting, gives what snprintf gave, cut at the same byte: 7,680 cases
+  (the edge integers, sites up to 1,500 bytes, the three buffer sizes) compared equal before it
+  replaced the twelve calls. Floats as text keep snprintf and strtod for now, in the host half;
+  M108 replaces them.
+- **What the core still asks of the C library is only memory:** memcpy, memcmp, memmove, memset,
+  memchr and strlen, and calloc, realloc and free for the pools and large objects. The freestanding
+  half provides those; nothing of stdio, threads or the system is left in the core.
+- **The core asks its platform for nine things, and anvil_free.c is a platform like anvil_host.c.**
+  Memory (`xmalloc`, `xzalloc`, `xrealloc`, and `xfree`, which takes the size), a panic in three
+  calls (`panic_start`, `panic_write` for each piece, `panic_finish`), and `runtime_error`.
+  Freeing with the size costs the hosted build nothing (every caller knew it already) and lets an
+  embedder's allocator keep no headers. There is no resize hook: anvil_free.c grows a large block
+  by allocating, copying and freeing, so an embedder writes the least it can.
+- **A panic is written in pieces, so saying one allocates nothing.** `panic(message)` and a failed
+  `assert(a == b)` built their text in a heap buffer; now pieces gather in a 256-byte buffer on the
+  stack and go out a buffer at a time, so an escaped quote costs no write of its own. The platform
+  writes the `panic: ` and the line end. The one exception is a panic inside a `parallel_map`
+  worker of a hosted build, whose message is kept (grown with realloc) until the workers stop, as
+  the panic of the first failing element. Checked against the runtime before the change on nine
+  cases (long messages, long and short text with every escape, numbers, bounds, exit codes, a
+  runtime error): the same stdout, stderr and exit code, and in the freestanding build no
+  allocation after the panic begins.
+- **What changes as the program runs is per core in a freestanding build.** The pool, the parse
+  flag, the random sequence, the count of live objects and print's buffer live in a context the
+  embedder gives each core; hosted builds keep globals and thread-locals, unchanged (no hosted
+  build would gain from contexts). The pool is inside the context, so a core's first object needs
+  no allocation for it. `-DANVIL_ONE_CONTEXT` makes the lookup a static.
+- **The clock hook's value is the program's clock, with no start kept.** The design kept a start
+  per context and subtracted it; but an embedder's clock can count from wherever it likes, and the
+  host embedding's virtual clock (the n-th read gives n milliseconds) must reach the program as it
+  is. So `clock_ns` returns the hook's value.
+- **No `anvil_test_count`.** The runtime does not know how many tests a program has (the generated
+  entry does, and says "no test with index N" past the last); `anvil test --list` and build.json
+  give the count. The design's entry point is dropped.
+- **memchr and strlen keep the runtime's prefix in a freestanding build.** No C compiler calls them
+  on its own, so anvil_free.c defines them as `anvil_rt_memchr` and `anvil_rt_strlen` and leaves
+  the names to the embedder; only the four memory functions a compiler may emit calls to take C's
+  names. On x86-64 memcpy and memset are `rep movsb` and `rep stosb` (fast on every processor with
+  ERMSB, and never turned back into a call to themselves).
+- **Checked on Linux by hand until the repository's test does it.** With gcc 13 (Ubuntu 24.04) both
+  pairs build at -Wall -Wextra -Werror; the nine panic and memory cases agree between hosted and
+  freestanding; and the freestanding pair linked with `-nostdlib -static` against a `_start` whose
+  hooks are raw system calls runs them alike, with only the six hooks undefined beforehand. That
+  check found the hosted runtime did not build with gcc 13 at all, before this milestone too:
+  helper_main loops forever and has no `return`, which gcc's -Wreturn-type rejects in C. It returns
+  NULL after the loop now, outside Windows only, where MSVC would call the line unreachable.
+
 ## M106
 
 - **Text against a literal is compared in place.** A literal's length and bytes are known when the

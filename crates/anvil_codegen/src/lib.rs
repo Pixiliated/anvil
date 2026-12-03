@@ -2,7 +2,7 @@
 //!
 //! Every value is flattened into scalars: i64 -> I64, f64 -> F64, bool -> I8, structs -> their
 //! fields in order, enums -> a tag then the fields of every variant (unused ones zero). str,
-//! arrays and maps are one pointer to a reference-counted object in the C runtime (anvil_rt.c);
+//! arrays and maps are one pointer to a reference-counted object in the C runtime (runtime/);
 //! a map is an array of (key, value) elements, in key order whenever anything walks them.
 //!
 //! `==` on arrays, structs, enums and maps is structural: structs and enums compare inline (the
@@ -284,7 +284,7 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
 /// The function the C runtime's `main` runs: the program's main, or a test chosen by argv.
 const ENTRY: &str = "anvil_program";
 
-/// Object layout shared with anvil_rt.c.
+/// Object layout shared with the C runtime (runtime/anvil_platform.h).
 const OBJ_RC: i32 = 0;
 const OBJ_KIND: i32 = 8;
 const OBJ_LEN: i32 = 16;
@@ -6691,7 +6691,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.release_one(x);
                 return vec![out];
             }
-            // Each worker gets its own copies of the function and of its share of xs (see anvil_rt.c).
+            // Each worker gets its own copies of the function and of its share of xs (see anvil_host.c).
             Builtin::ParallelMap => {
                 let xs = self.expr(&bargs[0])[0];
                 let f = self.expr(&bargs[1])[0];

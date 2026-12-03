@@ -431,6 +431,25 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M108: Floats as text without libc (v0.109)
+- [ ] Shortest round-trip printing and correctly rounded parsing in anvil_core.c, every backend
+  agreeing with the interpreter; floats as text allowed in freestanding builds
+
+## M107: Freestanding builds (v0.108)
+Programs that run with no operating system or C library beneath them, for kernels and other
+embedders: the runtime takes what it needs from a few hooks, and the corpus agrees on a third backend.
+- [x] The object runtime's messages written without snprintf, so it needs no C library for them
+- [x] The runtime in two files: anvil_core.c (objects, text, arrays, maps, sorting, integers) and
+  anvil_host.c (output, threads, files, the clock, floats as text, main); programs behave as before
+- [x] anvil_free.c (no libc) beside them, and panics that write their message in pieces, allocating
+  nothing outside parallel workers
+- [ ] `anvil build --release --freestanding -o DIR`: the program's C, the runtime, anvil_embed.h (the
+  hooks and the entry points) and build.json (needed hooks, exports, required C flags)
+- [ ] `export fn` in the root file, called from C and assembly by its own name (E0804-E0806)
+- [ ] E0807 for what a freestanding build lacks: files, args, env, stdin, floats as text
+- [ ] The corpus, fuzzing and the leak check on a freestanding backend through a host embedding
+- [ ] Linked with no libc on Linux x86-64: only the hooks are undefined, and the program runs
+
 ## M106: Enums, match and what leaves (v0.107)
 - [x] selfhost/bodies.anv checks variants, `match` (arms of several variants, the fields each binds,
   every variant handled), `let ... else` and assignments with `else`, `?`, and taking parts, as the
