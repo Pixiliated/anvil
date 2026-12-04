@@ -79,6 +79,7 @@ const K_SELF: i64 = 76;
 const K_TRUE: i64 = 77;
 const K_FALSE: i64 = 78;
 const K_RESULT: i64 = 79;
+const K_EXPORT: i64 = 80;
 
 // A node of the syntax tree.
 pub struct Node {
@@ -315,6 +316,9 @@ fn code_of(shape: str) -> i64 {
         if shape == "extern" {
             return K_EXTERN;
         }
+        if shape == "export" {
+            return K_EXPORT;
+        }
         if shape == "result" {
             return K_RESULT;
         }
@@ -545,6 +549,9 @@ fn code_text(code: i64) -> str {
     }
     if code == K_EXTERN {
         return "extern";
+    }
+    if code == K_EXPORT {
+        return "export";
     }
     if code == K_INTERFACE {
         return "interface";
@@ -879,6 +886,8 @@ fn keyword_use(word: str) -> str {
         what = "it promises a function does not allocate";
     } else if word == "extern" {
         what = "it declares a C function";
+    } else if word == "export" {
+        what = "it makes a function callable from C by its name";
     } else if word == "interface" {
         what = "it declares an interface";
     } else if word == "const" {
@@ -956,7 +965,7 @@ fn at_sample(t: Toks, at: i64) -> bool {
 // Where recovery stops skipping: a token that starts an item.
 fn stops(t: Toks, at: i64) -> bool {
     let k: i64 = t.code(at);
-    return k == EOF || k == K_STRUCT || k == K_ENUM || k == K_UNIT || k == K_CONST || k == K_TEST || k == K_ALLOW || k == K_IMPORT || k == K_PUB || k == K_EXTERN || k == K_INTERFACE || (k == K_FN && t.code(at + 1) != LPAREN) || at_sample(
+    return k == EOF || k == K_STRUCT || k == K_ENUM || k == K_UNIT || k == K_CONST || k == K_TEST || k == K_ALLOW || k == K_IMPORT || k == K_PUB || k == K_EXTERN || k == K_EXPORT || k == K_INTERFACE || (k == K_FN && t.code(at + 1) != LPAREN) || at_sample(
         t: t,
         at: at,
     );
@@ -1103,6 +1112,9 @@ fn item(t: Toks, at: i64) -> Result[Got, Fail] {
     if k == K_EXTERN {
         return extern_decl(t: t, at: at, allows: []);
     }
+    if k == K_EXPORT {
+        return export_decl(t: t, at: at, allows: []);
+    }
     if k == K_INTERFACE {
         return interface_decl(t: t, at: at);
     }
@@ -1113,7 +1125,7 @@ fn item(t: Toks, at: i64) -> Result[Got, Fail] {
         return test_decl(t: t, at: at);
     }
     return failed(
-        d: unexpected(t: t, at: at, expected: "`fn`, `sample fn`, `extern`, `struct`, `enum`, `interface`, `unit`, `test`, `allow`, `import` or `pub`"),
+        d: unexpected(t: t, at: at, expected: "`fn`, `sample fn`, `extern`, `export`, `struct`, `enum`, `interface`, `unit`, `test`, `allow`, `import` or `pub`"),
         pos: at,
     );
 }
@@ -1170,6 +1182,8 @@ fn allowed_item(t: Toks, at: i64) -> Result[Got, Fail] {
         g = fn_decl(t: t, at: i, allows: allows, external: false)?;
     } else if t.code(i) == K_EXTERN {
         g = extern_decl(t: t, at: i, allows: allows)?;
+    } else if t.code(i) == K_EXPORT && public < 0 {
+        g = export_decl(t: t, at: i, allows: allows)?;
     } else {
         return failed(
             d: unexpected(t: t, at: i, expected: "`fn`, `const` or another `allow` (an allow applies to the function or constant after it)"),
@@ -1549,7 +1563,7 @@ fn interface_decl(t: Toks, at: i64) -> Result[Got, Fail] {
         methods.push(fn_node(
             start: lo(a: t.start(fstart), b: semi.node.start),
             end: hi(a: t.end(fstart), b: semi.node.end),
-            parts: [m, list([]), ps.node, ret, u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), no_alloc, none(), list([]), list([]), none(), none(), body, list([]), none(), none()],
+            parts: [m, list([]), ps.node, ret, u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), no_alloc, none(), list([]), list([]), none(), none(), body, list([]), none(), none(), none()],
         ));
     }
     let end: Got = expect(t: t, at: i, tok: RBRACE)?;
@@ -1780,6 +1794,22 @@ fn extern_decl(t: Toks, at: i64, allows: [Node]) -> Result[Got, Fail] {
     );
 }
 
+// `export fn name(params) -> Ret ...`: an Anvil function that C and assembly call by its own name.
+fn export_decl(t: Toks, at: i64, allows: [Node]) -> Result[Got, Fail] {
+    if t.code(at + 1) != K_FN {
+        return failed(
+            d: unexpected(t: t, at: at + 1, expected: "`fn` after `export`: export fn name(...)"),
+            pos: at + 1,
+        );
+    }
+    let f: Got = fn_decl(t: t, at: at + 1, allows: allows, external: false)?;
+    let n: Node = f.node.set(at: 17, kid: t.span(at));
+    return got(
+        n: n.spanned(start: lo(a: t.start(at), b: n.start), end: hi(a: t.end(at), b: n.end)),
+        pos: f.pos,
+    );
+}
+
 // A function; an extern's signature ends in `;` instead of a body.
 fn fn_decl(t: Toks, at: i64, allows: [Node], external: bool) -> Result[Got, Fail] {
     let first: Got = ident(t: t, at: at + 1, what: "function name")?;
@@ -1849,7 +1879,7 @@ fn fn_decl(t: Toks, at: i64, allows: [Node], external: bool) -> Result[Got, Fail
             kids: [],
         );
         return got(
-            n: fn_node(start: lo(a: t.start(at), b: semi.node.start), end: hi(a: t.end(at), b: semi.node.end), parts: [name, list(type_params), ps.node, ret, u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), no_alloc, none(), list([]), list([]), none(), none(), body, list(allows), none(), receiver]),
+            n: fn_node(start: lo(a: t.start(at), b: semi.node.start), end: hi(a: t.end(at), b: semi.node.end), parts: [name, list(type_params), ps.node, ret, u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), no_alloc, none(), list([]), list([]), none(), none(), body, list(allows), none(), receiver, none()]),
             pos: semi.pos,
         );
     }
@@ -1900,7 +1930,7 @@ fn fn_decl(t: Toks, at: i64, allows: [Node], external: bool) -> Result[Got, Fail
     }
     let body: Got = block(t: t, at: i)?;
     return got(
-        n: fn_node(start: lo(a: t.start(at), b: body.node.start), end: hi(a: t.end(at), b: body.node.end), parts: [name, list(type_params), ps.node, ret, u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), no_alloc, none(), list(requires_), list(ensures_), steps, allocs, body.node, list(allows), none(), receiver]),
+        n: fn_node(start: lo(a: t.start(at), b: body.node.start), end: hi(a: t.end(at), b: body.node.end), parts: [name, list(type_params), ps.node, ret, u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), no_alloc, none(), list(requires_), list(ensures_), steps, allocs, body.node, list(allows), none(), receiver, none()]),
         pos: body.pos,
     );
 }
@@ -2823,7 +2853,7 @@ fn lambda(t: Toks, at: i64) -> Result[Got, Fail] {
     }
     let body: Got = block(t: t, at: i)?;
     return got(
-        n: fn_node(start: lo(a: t.start(at), b: body.node.start), end: hi(a: t.end(at), b: body.node.end), parts: [leaf(kind: "ident", start: t.start(at), end: t.end(at), text: ""), list([]), list(ps), ret, u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), no_alloc, none(), list([]), list([]), none(), none(), body.node, list([]), none(), none()]),
+        n: fn_node(start: lo(a: t.start(at), b: body.node.start), end: hi(a: t.end(at), b: body.node.end), parts: [leaf(kind: "ident", start: t.start(at), end: t.end(at), text: ""), list([]), list(ps), ret, u.node.kids[0], u.node.kids[1], span(start: insert, end: insert), no_alloc, none(), list([]), list([]), none(), none(), body.node, list([]), none(), none(), none()]),
         pos: body.pos,
     );
 }

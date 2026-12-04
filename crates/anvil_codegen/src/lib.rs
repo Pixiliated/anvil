@@ -30,7 +30,7 @@ mod range;
 mod tidy;
 mod unique;
 
-pub use free::{freestanding, Freestanding, HOST_ONLY, REQUIRED_FLAGS, REQUIRED_FLAGS_MSVC};
+pub use free::{freestanding, link_embedded, Freestanding, HOST_ONLY, REQUIRED_FLAGS, REQUIRED_FLAGS_MSVC};
 
 use anvil_front::ir::*;
 use cranelift_codegen::inline::{Inline, InlineCommand};
@@ -169,6 +169,9 @@ pub fn build_test_exe(program: &Program, out: &Path, work_dir: &Path) -> Result<
 enum Entry<'e> {
     /// The program's main, if it has one.
     Main,
+    /// Main, and each `export fn` as a C function of its own name (freestanding builds only: a
+    /// hosted executable exporting `write`, say, would take the C library's place).
+    Freestanding,
     /// (test index, FuncId of its body), chosen by the first argument.
     Tests(&'e [(usize, FuncId)]),
 }
@@ -285,7 +288,7 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
 ];
 
 /// The function the C runtime's `main` runs: the program's main, or a test chosen by argv.
-const ENTRY: &str = "anvil_program";
+pub(crate) const ENTRY: &str = "anvil_program";
 
 /// Object layout shared with the C runtime (runtime/anvil_platform.h).
 const OBJ_RC: i32 = 0;
@@ -675,9 +678,14 @@ fn compile(
         }
     }
     match entry {
-        Entry::Main => {
+        Entry::Main | Entry::Freestanding => {
             if let Some(main) = program.main {
                 be.c_main(program, main, &mut fbc)?;
+            }
+            if matches!(entry, Entry::Freestanding) {
+                for &fid in &program.exported {
+                    be.c_export(program, fid, &mut fbc)?;
+                }
             }
         }
         Entry::Tests(tests) => be.c_test_main(tests, &mut fbc)?,
@@ -1641,6 +1649,31 @@ impl Backend {
             b.finalize(self.module.isa().frontend_config());
         }
         self.define(id, &mut ctx).map_err(|e| format!("codegen of the test main failed: {e:?}"))
+    }
+
+    /// An `export fn` under its own name with C's linkage: it calls the function, whose signature
+    /// (i64 and f64 in, one or none out) is already C's.
+    fn c_export(&mut self, program: &Program, fid: FuncId, fbc: &mut FunctionBuilderContext) -> Result<(), String> {
+        let f = &program.funcs[fid];
+        let sig = self.func_signature(program, f);
+        let id = self.module.declare_function(&f.name, Linkage::Export, &sig).map_err(|e| e.to_string())?;
+        let mut ctx = Context::new();
+        ctx.func.signature = sig;
+        ctx.func.name = UserFuncName::user(1, id.as_u32());
+        {
+            let mut b = FunctionBuilder::new(&mut ctx.func, fbc);
+            let entry = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.switch_to_block(entry);
+            b.seal_block(entry);
+            let args = b.block_params(entry).to_vec();
+            let callee = self.module.declare_func_in_func(self.funcs[fid], b.func);
+            let call = b.ins().call(callee, &args);
+            let results = b.inst_results(call).to_vec();
+            b.ins().return_(&results);
+            b.finalize(self.module.isa().frontend_config());
+        }
+        self.define(id, &mut ctx).map_err(|e| format!("codegen of export `{}` failed: {e:?}", f.name))
     }
 
     /// The program's entry: calls anv_main, validates the exit code, flushes and exits. The C

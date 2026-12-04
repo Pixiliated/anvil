@@ -1,0 +1,13 @@
+// expect: E0806
+import lib.c_math.{error_function};
+
+export fn erf(x: f64) -> f64 {
+    return error_function(x);
+}
+
+fn main() -> i64 {
+    if erf(0.0) == 0.0 {
+        return 0;
+    }
+    return 1;
+}

@@ -107,7 +107,9 @@ size_t anvil_context_size(void) { return sizeof(AnvContext); }
 void anvil_context_init(void *context) { context_start(context); }
 #endif
 
-void anvil_init(void) {}
+/* The program's data first holds no addresses: they are written in here, before main or any export
+ * runs. */
+void anvil_init(void) { anvil_program_init(); }
 
 int64_t anvil_live_objects(void) { return ANVIL_HERE()->live; }
 

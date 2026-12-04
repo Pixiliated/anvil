@@ -182,7 +182,7 @@ pub fn is_keyword(word: str) -> bool {
         return word == "allow" || word == "match" || word == "while" || word == "break" || word == "const" || word == "false";
     }
     if n == 6 {
-        return word == "import" || word == "return" || word == "struct" || word == "extern" || word == "result";
+        return word == "import" || word == "return" || word == "struct" || word == "extern" || word == "export" || word == "result";
     }
     if n == 7 {
         return word == "ensures" || word == "noalloc";

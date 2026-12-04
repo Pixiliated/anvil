@@ -958,6 +958,31 @@ Short records of choices that are not obvious from the code. Newest last.
   a call to libgcc's __popcountdi2 on a target not known to have the instruction. The freestanding
   prelude counts bits by shifts and masks there instead (with -mpopcnt, or MSVC, it is the
   instruction still); count_ones then gave the hosted build's output on Linux too.
+- **`export fn` is a keyword, not a list in anvil.toml.** It sits on the function, as `extern` and
+  `noalloc` do, and the root file holds every export, so that file lists what the outside world can
+  call (E0805 elsewhere, and on generics and methods: C calls one name). Exports take and give what
+  externs do (E0804), and a name that cannot be its C symbol is E0806: main, anvil_, the four
+  memory functions, C keywords and reserved names, and an extern's name, checked once every module
+  is, since an imported module's extern keeps its C name under a module-qualified Anvil one.
+- **Only freestanding builds give an export its C name.** The interpreter, tests and hosted
+  executables call it as any function. A hosted executable exporting `write` or `free` would take
+  the C library's place for the whole process, with no error from the linker, and E0806 cannot
+  list the C library's names; nothing hosted needs the name. The design had hosted builds export
+  too; this departs from it on purpose.
+- **An export is a wrapper with the C name that calls the Anvil function.** Anvil's functions keep
+  their internal symbols (`anv3_name`) and every release-build version (`_small`, `_whole`); the
+  wrapper is one call the C compiler inlines. Its signature is the function's own, which for i64
+  and f64 already is C's.
+- **anvil_init makes the program's data ready, so an export can run before main, or without it.**
+  The C writer fixed up data holding addresses (a function value's code, say) at the start of the
+  entry, which a kernel calling `syscall_entry` would never have run. It now writes
+  `anvil_program_init`, which anvil_init calls and the entry calls too (it only writes addresses, so
+  twice is the same as once). A test calls three exports from C before main, one of them reading a
+  function value, then runs main.
+- **The selfhost lexer, parser and formatter know `export`,** and declare.anv says E0805 for a
+  generic export where it says E0800 for a generic extern; bodies.anv leaves an exported function
+  beyond its layer, as it does an extern, so the rest of E0804-E0806 waits for the layer that
+  checks externs. The function node's new kid is the last, so no other kid moved.
 - **Checked on Linux by hand until the repository's test does it.** With gcc 13 (Ubuntu 24.04) both
   pairs build at -Wall -Wextra -Werror; the nine panic and memory cases agree between hosted and
   freestanding; and the freestanding pair linked with `-nostdlib -static` against a `_start` whose

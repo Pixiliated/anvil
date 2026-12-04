@@ -2,8 +2,9 @@
 //! prelude that needs no C library, and the runtime as source, for an embedder (a kernel, firmware,
 //! a test harness) to compile and link with its own hooks (runtime/anvil_embed.h).
 
-use crate::{c, compile, Compiled, Entry};
-use anvil_front::ir::Program;
+use crate::{c, compile, link, Compiled, Entry};
+use std::path::{Path, PathBuf};
+use anvil_front::ir::{Program, Ty};
 
 /// The runtime as an embedder compiles it, the same bytes for every program; the header is
 /// written with the build's own settings first (see `header`).
@@ -45,13 +46,15 @@ pub struct Freestanding {
     pub c_files: Vec<String>,
     /// The hooks the embedder must define (anvil_embed.h); anvil_embed_context is not needed
     /// with -DANVIL_ONE_CONTEXT.
-    pub hooks: Vec<&'static str>,
+    pub hooks: Vec<&'static str>,    /// Each `export fn`: its name (its C symbol), its parameters' types and its result's, as C
+    /// sees them ("i64" or "f64"; no result is None).
+    pub exports: Vec<(String, Vec<&'static str>, Option<&'static str>)>,
 }
 
 /// Builds `program`'s main freestanding. A program that uses what only a hosted build has is an
 /// error naming those features.
 pub fn freestanding(program: &Program) -> Result<Freestanding, String> {
-    let Compiled { code, imports, .. } = compile(program, false, Entry::Main, true, false)?;
+    let Compiled { code, imports, .. } = compile(program, false, Entry::Freestanding, true, false)?;
     let mut lacking: Vec<&str> =
         HOST_ONLY.iter().filter(|(f, _)| imports.contains(*f)).map(|(_, feature)| *feature).collect();
     lacking.dedup();
@@ -85,7 +88,17 @@ pub fn freestanding(program: &Program) -> Result<Freestanding, String> {
     if clock {
         hooks.push("anvil_embed_clock_ns");
     }
-    Ok(Freestanding { files, c_files, hooks })
+    let c_type = |t: &Ty| if matches!(t, Ty::F64(_)) { "f64" } else { "i64" };
+    let exports = program
+        .exported
+        .iter()
+        .map(|&id| {
+            let f = &program.funcs[id];
+            let params = f.params.iter().map(|p| c_type(&f.locals[*p].ty)).collect();
+            (f.name.clone(), params, (f.ret != Ty::Void).then(|| c_type(&f.ret)))
+        })
+        .collect();
+    Ok(Freestanding { files, c_files, hooks, exports })
 }
 
 /// anvil_platform.h as this build writes it: the settings first, so the embedder needs no -D of its
@@ -109,6 +122,37 @@ fn list(items: &[&str]) -> String {
     }
 }
 
+/// Compiles a freestanding build that `freestanding` wrote to `dir` (its `c_files`, with the
+/// required flags) and the `embedding`'s C files, which define the hooks and call the entry points
+/// and may use the C library, with the platform's C compiler; then links them into `out`. For
+/// Anvil's own tests, on the host: an embedder compiles for its own target.
+pub fn link_embedded(dir: &Path, c_files: &[String], embedding: &[PathBuf], out: &Path) -> Result<(), String> {
+    let windows = cfg!(windows);
+    let mut objects = Vec::new();
+    let sources = c_files.iter().map(|f| (dir.join(f), true)).chain(embedding.iter().map(|f| (f.clone(), false)));
+    for (i, (source, free)) in sources.enumerate() {
+        let object = dir.join(if windows { format!("o{i}.obj") } else { format!("o{i}.o") });
+        let (mut cmd, name) = link::c_compiler()?;
+        if windows {
+            cmd.args(["/nologo", "/W0", "/MT"]).args(REQUIRED_FLAGS_MSVC);
+            cmd.arg(format!("/I{}", dir.display())).arg("/c").arg(&source).arg(format!("/Fo{}", object.display()));
+        } else {
+            let flags = if free { REQUIRED_FLAGS } else { &["-O2"][..] };
+            cmd.args(flags).arg("-w").arg(format!("-I{}", dir.display())).arg("-c").arg(&source).arg("-o").arg(&object);
+        }
+        link::run_compiler(&mut cmd, &name, &source.display().to_string())?;
+        objects.push(object);
+    }
+    let (mut cmd, name) = link::c_compiler()?;
+    if windows {
+        // Deep recursion: as much stack as a hosted build's main thread has.
+        cmd.arg("/nologo").args(&objects).arg(format!("/Fe{}", out.display())).args(["/link", "/STACK:67108864"]);
+    } else {
+        cmd.args(&objects).arg("-o").arg(out);
+    }
+    link::run_compiler(&mut cmd, &name, "the embedding")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +172,87 @@ mod tests {
             let host_only = HOST_ONLY.iter().any(|(f, _)| f == name);
             assert!(defined != host_only, "{name}: defined freestanding {defined}, listed as host-only {host_only}");
         }
+    }
+
+    /// A C embedding: the hooks on the C library, then calls of the program's exports before main
+    /// runs, then main.
+    const CALLER: &str = r#"#include <stdio.h>
+#include <stdlib.h>
+#include "anvil_embed.h"
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <malloc.h>
+#define ALLOC(size, align) _aligned_malloc((size), (align))
+#define FREE(block) _aligned_free(block)
+#define BINARY() (_setmode(_fileno(stdout), _O_BINARY), _setmode(_fileno(stderr), _O_BINARY))
+#else
+#define BINARY() 0
+static void *ALLOC(size_t size, size_t align) { void *p = NULL; return posix_memalign(&p, align < sizeof(void *) ? sizeof(void *) : align, size) ? NULL : p; }
+#define FREE(block) free(block)
+#endif
+
+int64_t syscall_entry(int64_t number, int64_t a, int64_t b);
+double scale(double x, double by);
+void tick(void);
+
+static void *context;
+void *anvil_embed_alloc(size_t size, size_t align) { return ALLOC(size, align); }
+void anvil_embed_free(void *block, size_t size) { (void)size; FREE(block); }
+void anvil_embed_write(int stream, const char *bytes, size_t n) { fwrite(bytes, 1, n, stream ? stderr : stdout); }
+void anvil_embed_halt(int code, int normal) { (void)normal; fflush(stdout); exit(code); }
+void *anvil_embed_context(void) { return context; }
+
+int main(void) {
+    (void)BINARY();
+    anvil_init();
+    context = ALLOC(anvil_context_size(), 16);
+    anvil_context_init(context);
+    printf("C: %lld %lld %g\n", (long long)syscall_entry(1, 40, 2), (long long)syscall_entry(7, 0, 0), scale(1.5, 4.0));
+    fflush(stdout);
+    tick();
+    anvil_flush();
+    printf("C: %lld live\n", (long long)anvil_live_objects());
+    fflush(stdout);
+    anvil_run_main();
+}
+"#;
+
+    /// An export is a C function of its own name, callable before main runs (anvil_init made the
+    /// program's data ready); in the interpreter it is an ordinary function.
+    #[test]
+    fn exports_are_called_from_c_by_their_names() {
+        let src = "const ANSWER: i64 = 42;\n\nexport fn syscall_entry(number: i64, a: i64, b: i64) -> i64 {\n    if number == 1 {\n        return a + b;\n    }\n    return 0 - 1;\n}\n\nexport fn scale(x: f64, by: f64) -> f64 {\n    return x * by;\n}\n\nfn double(n: i64) -> i64 {\n    return n * 2;\n}\n\nexport fn tick() uses io {\n    let f: fn(i64) -> i64 = double;\n    print(\"tick {ANSWER} {f(21)}\");\n}\n\nfn main() uses io {\n    print(syscall_entry(number: 1, a: 2, b: 3));\n    tick();\n}\n";
+        let source = anvil_front::span::SourceFile::new("k.anv", src.to_string());
+        let program = anvil_front::compile(&source).unwrap_or_else(|d| panic!("{d:?}"));
+        let built = freestanding(&program).unwrap();
+        let exports: Vec<(&str, Vec<&str>, Option<&str>)> =
+            built.exports.iter().map(|(n, p, r)| (n.as_str(), p.clone(), *r)).collect();
+        assert_eq!(
+            exports,
+            [
+                ("syscall_entry", vec!["i64", "i64", "i64"], Some("i64")),
+                ("scale", vec!["f64", "f64"], Some("f64")),
+                ("tick", vec![], None),
+            ]
+        );
+        // A named function as a value is data that holds its address, written in by
+        // anvil_program_init: an export called before main must find it there.
+        let program_c = &built.files[0].1;
+        let init = &program_c[program_c.find("void anvil_program_init(void) {").unwrap()..];
+        assert!(init[..init.find("\n}").unwrap()].contains("uintptr_t"), "nothing for anvil_program_init to do");
+        let dir = std::env::temp_dir().join(format!("anvil_exports_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in &built.files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        std::fs::write(dir.join("caller.c"), CALLER).unwrap();
+        let exe = dir.join(format!("caller{}", std::env::consts::EXE_SUFFIX));
+        link_embedded(&dir, &built.c_files, &[dir.join("caller.c")], &exe).unwrap_or_else(|e| panic!("{e}"));
+        let out = std::process::Command::new(&exe).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "C: 42 -1 6\ntick 42 42\nC: 0 live\n5\ntick 42 42\n");
     }
 
     #[test]

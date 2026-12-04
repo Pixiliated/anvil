@@ -345,7 +345,7 @@ fn words(text: &str) -> HashSet<&str> {
 /// tests call is the code under test, and nothing is a helper.
 pub(crate) fn test_helpers(src: &SourceFile, file: &ast::File) -> Vec<String> {
     let surface = file.items.iter().any(|i| match i {
-        Item::Fn(d) => d.public || d.name.name == "main",
+        Item::Fn(d) => d.public || d.export.is_some() || d.name.name == "main",
         Item::Const(c) => c.public,
         Item::Struct(s) => s.public,
         Item::Enum(e) => e.public,
@@ -361,7 +361,11 @@ pub(crate) fn test_helpers(src: &SourceFile, file: &ast::File) -> Vec<String> {
         match item {
             Item::Fn(d) if d.sample.is_some() => tests.push(words(src.slice(d.span))),
             Item::Fn(d) => {
-                let root = d.public || d.receiver.is_some() || d.external.is_some() || d.name.name == "main";
+                let root = d.public
+                    || d.receiver.is_some()
+                    || d.external.is_some()
+                    || d.export.is_some()
+                    || d.name.name == "main";
                 program.push(((!root).then_some(d.name.name.as_str()), words(src.slice(d.span))));
             }
             Item::Const(c) => program.push((None, words(src.slice(c.span)))),

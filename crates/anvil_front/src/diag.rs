@@ -428,6 +428,24 @@ pub fn explain(code: &str) -> Option<&'static str> {
                     starting with anvil_; an extern of that name would replace part of it. Rename the \
                     C function."
         }
+        "E0804" => {
+            "A type that cannot cross from C. An export fn is called by C and assembly with \
+                    i64 (C's int64_t) and f64 (C's double, with any unit) arguments and gives one of \
+                    them back, or nothing, as an extern does the other way. Pass text, arrays and \
+                    structs as numbers, or as an index into what the Anvil side keeps."
+        }
+        "E0805" => {
+            "An export fn where none can be. Exports are written in the program's root file, so it \
+                    lists everything the outside world can call, and are plain functions: C calls one \
+                    name with its arguments, so neither a generic nor a method can be one. Export a \
+                    function in the root that calls the generic, the method or the imported function."
+        }
+        "E0806" => {
+            "An exported function's name that cannot be its C symbol: main, a name starting with \
+                    anvil_ (the runtime's), memcpy, memset, memmove and memcmp (a freestanding build \
+                    defines them), a C keyword, a name C keeps for itself (__x, _X), or the name of an \
+                    extern function, whose C symbol it would be twice. Rename the function."
+        }
         "E0500" => {
             "Unknown lint in an allow. `allow LINT \"reason\"` names one of the lints that \
                     `anvil explain` lists after the error codes."
@@ -508,4 +526,5 @@ pub const ALL_CODES: &[&str] = &[
     "E0404", "E0405", "E0406", "E0407", "E0408", "E0410", "E0411", "E0412", "E0413", "E0414", "E0415", "E0416",
     "E0417", "E0500", "E0501", "E0502", "E0601", "E0602", "E0603", "E0604", "E0605", "E0606", "E0607", "E0700",
     "E0701", "E0702", "E0703", "E0704", "E0800", "E0801", "E0802", "E0803",
+    "E0804", "E0805", "E0806",
 ];

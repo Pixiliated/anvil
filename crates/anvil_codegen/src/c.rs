@@ -375,6 +375,8 @@ pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<Str
         let name = names.func(id);
         match d.linkage {
             Linkage::Import => writeln!(out, "{};", prototype(&name, &d.signature, "extern ")?).unwrap(),
+            // An `export fn`: a C function of its own name, called from outside.
+            Linkage::Export if name != crate::ENTRY => writeln!(out, "{};", prototype(&name, &d.signature, "")?).unwrap(),
             Linkage::Export => {
                 if !d.signature.params.is_empty() || !d.signature.returns.is_empty() {
                     return Err(format!("the release backend expects `{name}` to take and give nothing"));
@@ -443,12 +445,19 @@ pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<Str
     }
     for (id, f) in &program.functions {
         let d = decls.get_function_decl(*id);
-        let name = if d.linkage == Linkage::Export { format!("{}_body", names.func(*id)) } else { names.func(*id) };
-        function(&mut out, &names, &name, f, program.storage(id.as_u32()))
+        let (name, storage) = match d.linkage {
+            Linkage::Export if names.func(*id) == crate::ENTRY => (format!("{}_body", names.func(*id)), "static "),
+            Linkage::Export => (names.func(*id), ""),
+            _ => (names.func(*id), program.storage(id.as_u32())),
+        };
+        function(&mut out, &names, &name, f, storage)
             .map_err(|e| format!("{e} (in `{}`)", d.name.as_deref().unwrap_or("?")))?;
     }
+    // The data's addresses, written in before anything runs: anvil_init calls this in a freestanding
+    // build, where an export may run before main does or without it; the entry calls it too.
+    writeln!(out, "void anvil_program_init(void) {{\n{fixups}}}").unwrap();
     if let Some(entry) = entry {
-        writeln!(out, "void {entry}(void) {{\n{fixups}    {entry}_body();\n}}").unwrap();
+        writeln!(out, "void {entry}(void) {{\n    anvil_program_init();\n    {entry}_body();\n}}").unwrap();
     }
     Ok(out)
 }

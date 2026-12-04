@@ -48,6 +48,7 @@ pub fn parse(toks: Vec<Token>) -> (File, Vec<Diagnostic>) {
                         | Tok::Import
                         | Tok::Pub
                         | Tok::Extern
+                        | Tok::Export
                         | Tok::Interface
                 ) && !(p.peek() == &Tok::Fn && p.peek_at(1) != &Tok::LParen)
                     && !p.at_sample()
@@ -246,6 +247,7 @@ impl Parser {
             Tok::Enum => self.enum_decl().map(Item::Enum),
             Tok::Fn => self.fn_decl(Vec::new(), false).map(|f| Item::Fn(Box::new(f))),
             Tok::Extern => self.extern_decl(Vec::new()).map(|f| Item::Fn(Box::new(f))),
+            Tok::Export => self.export_decl(Vec::new()).map(|f| Item::Fn(Box::new(f))),
             Tok::Interface => self.interface_decl().map(Item::Interface),
             Tok::Allow => {
                 let mut allows = Vec::new();
@@ -275,6 +277,7 @@ impl Parser {
                     _ if self.at_sample() => self.sample_fn(allows)?,
                     Tok::Fn => self.fn_decl(allows, false)?,
                     Tok::Extern => self.extern_decl(allows)?,
+                    Tok::Export if public.is_none() => self.export_decl(allows)?,
                     _ => {
                         return Err(self.unexpected(
                             "`fn`, `const` or another `allow` (an allow applies to the function or constant after it)",
@@ -289,7 +292,7 @@ impl Parser {
             }
             Tok::Test => self.test_decl().map(Item::Test),
             _ => Err(self.unexpected(
-                "`fn`, `sample fn`, `extern`, `struct`, `enum`, `interface`, `unit`, `test`, `allow`, `import` or `pub`",
+                "`fn`, `sample fn`, `extern`, `export`, `struct`, `enum`, `interface`, `unit`, `test`, `allow`, `import` or `pub`",
             )),
         }
     }
@@ -540,6 +543,7 @@ impl Parser {
                 uses_insert,
                 noalloc,
                 external: None,
+                export: None,
                 requires: Vec::new(),
                 ensures: Vec::new(),
                 steps: None,
@@ -714,6 +718,18 @@ impl Parser {
         Ok(f)
     }
 
+    /// `export fn name(params) -> Ret ...`: an Anvil function that C and assembly call by its own name.
+    fn export_decl(&mut self, allows: Vec<AllowDecl>) -> PResult<FnDecl> {
+        let start = self.bump().span;
+        if self.peek() != &Tok::Fn {
+            return Err(self.unexpected("`fn` after `export`: export fn name(...)"));
+        }
+        let mut f = self.fn_decl(allows, false)?;
+        f.span = start.to(f.span);
+        f.export = Some(start);
+        Ok(f)
+    }
+
     /// `external`: an extern's signature, which ends in `;` instead of a body.
     fn fn_decl(&mut self, allows: Vec<AllowDecl>, external: bool) -> PResult<FnDecl> {
         let start = self.bump().span;
@@ -760,6 +776,7 @@ impl Parser {
                 uses_insert,
                 noalloc,
                 external: None,
+                export: None,
                 requires: Vec::new(),
                 ensures: Vec::new(),
                 steps: None,
@@ -826,6 +843,7 @@ impl Parser {
             uses_insert,
             noalloc,
             external: None,
+            export: None,
             requires,
             ensures,
             steps,
@@ -1492,6 +1510,7 @@ impl Parser {
             uses_insert,
             noalloc,
             external: None,
+            export: None,
             requires: Vec::new(),
             ensures: Vec::new(),
             steps: None,
@@ -1672,6 +1691,7 @@ fn keyword_use(word: &str) -> String {
         "uses" => "it lists a function's effects",
         "noalloc" => "it promises a function does not allocate",
         "extern" => "it declares a C function",
+        "export" => "it makes a function callable from C by its name",
         "interface" => "it declares an interface",
         "const" => "it declares a constant",
         "import" => "it imports a file",

@@ -32,8 +32,8 @@ allow untested "reason"       // before a fn: switches one lint off for it (see 
 
 Comments start with `//` and run to the end of the line (see Doc comments below). Identifiers are ASCII letters, digits
 and `_`, not starting with a digit. Keywords: `allow const fn import let pub var if else while for in
-match return break continue struct enum unit test requires ensures uses noalloc extern interface
-self true false result`. `sample` starts a sample fn only before `fn` at the top level, and is a
+match return break continue struct enum unit test requires ensures uses noalloc extern export
+interface self true false result`. `sample` starts a sample fn only before `fn` at the top level, and is a
 name everywhere else, as `steps` and `allocs` are; `result` may also name a struct's field or a
 method (`acc.result()`), since only a value can be read as it. The names
 `Some`, `None`, `Ok` and `Err` are reserved for the built-in enums.
@@ -487,6 +487,32 @@ extern "c/geo.c" fn gcd(a: i64, b: i64) -> i64 noalloc;  // from a C file next t
   the same flags, so both backends call the same code; executables stay byte-identical. A C file
   that does not compile is an error with the compiler's message. `main` and names starting with
   `anvil_` are the runtime's (E0803).
+
+### Exported functions
+
+```
+// Called by the system-call entry stub with the caller's registers.
+export fn syscall_entry(number: i64, a: i64, b: i64) -> i64 noalloc {
+    return dispatch(number: number, a: a, b: b);
+}
+```
+
+- An `export fn` is the mirror image of an extern: an Anvil function that C and assembly call by
+  its own name, the C symbol `syscall_entry` above. It is how code outside a freestanding build
+  (see `anvil build --freestanding`) reaches into it: a kernel's system-call and interrupt entries.
+- Only `i64` and `f64` (with any unit) cross, as parameters and as the result, which may be
+  nothing (E0804). An export may have effects, contracts, `noalloc` and `steps`, checked as any
+  function's are; a panic in one ends the program as a panic in main does.
+- Exports are written in the program's root file, which so lists everything the outside world can
+  call, and are plain functions: not generic, not methods (E0805). An export's name is its C
+  symbol, so it cannot be `main`, start with `anvil_`, be `memcpy`, `memset`, `memmove` or
+  `memcmp` (a freestanding build defines them), a C keyword, a name C keeps for itself (`__x`,
+  `_X`), or the name of an extern (E0806).
+- Everywhere else an export is an ordinary function: the interpreter, tests and hosted builds call
+  it like any other, and only a freestanding build gives it its C name (a hosted executable
+  exporting `write`, say, would take the C library's place). build.json lists each export with its
+  C signature; the embedder calls one after `anvil_init` and `anvil_context_init` on its core,
+  before `main` runs or without it.
 
 ## Statements
 

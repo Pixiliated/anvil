@@ -217,6 +217,40 @@ fn freestanding_builds_write_the_c_the_runtime_and_what_they_need() {
 }
 
 #[test]
+fn exports_are_ordinary_functions_outside_freestanding_builds() {
+    let p = hello_project("exports");
+    p.write(
+        "src/kernel.anv",
+        "// Entries a kernel's assembly calls.\nexport fn syscall_entry(number: i64, a: i64, b: i64) -> i64 {\n    if number == 1 {\n        return a + b;\n    }\n    return 0 - 1;\n}\n\nexport fn halve(x: f64) -> f64 {\n    return x / 2.0;\n}\n\nfn main() uses io {\n    print(syscall_entry(number: 1, a: 2, b: 3));\n    print(halve(3.0) == 1.5);\n}\n\ntest \"entries\" {\n    assert(syscall_entry(number: 1, a: 40, b: 2) == 42);\n    assert(syscall_entry(number: 2, a: 0, b: 0) == 0 - 1);\n    assert(halve(1.0) == 0.5);\n}\n",
+    );
+    assert_eq!(p.anvil(&["fmt", "--check", "src/kernel.anv"]).status.code(), Some(0));
+    let run = p.anvil(&["run", "src/kernel.anv"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "5\ntrue\n");
+    assert_eq!(p.json(&["test", "src/kernel.anv", "--native"])["passed"], 1);
+    // Hosted executables call them as any function, under no name of their own.
+    for release in [false, true] {
+        let exe = p.0.join(format!("k{}{}", release, std::env::consts::EXE_SUFFIX));
+        let mut args = vec!["build", "src/kernel.anv", "-o", exe.to_str().unwrap()];
+        if release {
+            args.push("--release");
+        }
+        assert!(p.anvil(&args).status.success());
+        assert_eq!(String::from_utf8_lossy(&Command::new(&exe).output().unwrap().stdout), "5\ntrue\n");
+    }
+    // A freestanding build names them, with their C signatures.
+    let v = p.json(&["build", "src/kernel.anv", "--release", "--freestanding", "-o", "out/kernel"]);
+    assert_eq!(
+        v["build"]["exports"],
+        serde_json::json!([
+            { "name": "syscall_entry", "params": ["i64", "i64", "i64"], "result": "i64" },
+            { "name": "halve", "params": ["f64"], "result": "f64" },
+        ])
+    );
+    let program = std::fs::read_to_string(p.0.join("out/kernel/program.c")).unwrap();
+    assert!(program.contains("\nuint64_t syscall_entry(uint64_t a0, uint64_t a1, uint64_t a2) {"), "{program}");
+}
+
+#[test]
 fn every_corpus_program_builds_freestanding_or_says_what_it_lacks() {
     let dir = std::env::temp_dir().join(format!("anvil_freestanding_corpus_{}", std::process::id()));
     let (mut built, mut refused) = (0, 0);

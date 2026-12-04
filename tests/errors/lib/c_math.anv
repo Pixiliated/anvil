@@ -1,0 +1,6 @@
+// A module whose extern is C's erf: an export named erf would be that C symbol again (E0806).
+extern fn erf(x: f64) -> f64;
+
+pub fn error_function(x: f64) -> f64 {
+    return erf(x);
+}

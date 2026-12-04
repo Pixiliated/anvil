@@ -210,6 +210,7 @@ fn fn_decl(f: &FnDecl) -> N {
             opt(f.receiver.as_ref(), |r| {
                 bare("receiver", vec![id(&r.ty), list(r.type_params.iter().map(tparam).collect())])
             }),
+            osp(f.export),
         ],
     )
 }
@@ -1703,6 +1704,9 @@ fn beyond(sources: &[SourceFile], order: &[(String, String)]) -> Option<(&'stati
                 }
                 if d.external.is_some() {
                     return Some(("an extern function", d.span.start));
+                }
+                if d.export.is_some() {
+                    return Some(("an exported function", d.span.start));
                 }
                 if d.sample.is_some() {
                     return Some(("a sample function", d.span.start));

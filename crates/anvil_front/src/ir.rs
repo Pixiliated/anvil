@@ -254,6 +254,8 @@ pub struct Program {
     pub funcs: Vec<Func>,
     pub tests: Vec<Test>,
     pub main: Option<FuncId>,
+    /// The root's `export fn`s in the order written: functions C and assembly call by their names.
+    pub exported: Vec<FuncId>,
     /// The program's files: the root first, then each imported module. Functions from a module
     /// are named `module.name`.
     pub modules: Vec<String>,

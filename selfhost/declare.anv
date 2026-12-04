@@ -3898,6 +3898,11 @@ pub fn Ck.declare_module(self, p: Program, m: i64, want_lines: bool) -> Moduled 
                 let name: Node = item.kids[0];
                 let d: Diag = diag(code: "E0800", start: name.start, end: name.end, message: "an extern function cannot be generic").note("C has one copy of each function: declare one extern per type it takes");
                 c = c.err(d);
+            } else if k == "fn" && item.kids[17].kind != "none" {
+                let name: Node = item.kids[0];
+                let d: Diag = diag(code: "E0805", start: name.start, end: name.end, message: "an exported function cannot be generic").note("C calls one function by one name: export a function for each type, calling the generic one");
+                c = c.err(d);
+                generic_decls.push(item);
             } else {
                 generic_decls.push(item);
             }

@@ -445,7 +445,7 @@ embedders: the runtime takes what it needs from a few hooks, and the corpus agre
   nothing outside parallel workers
 - [x] `anvil build --release --freestanding -o DIR`: the program's C, the runtime, anvil_embed.h (the
   hooks and the entry points) and build.json (needed hooks, exports, required C flags)
-- [ ] `export fn` in the root file, called from C and assembly by its own name (E0804-E0806)
+- [x] `export fn` in the root file, called from C and assembly by its own name (E0804-E0806)
 - [ ] E0807 for what a freestanding build lacks: files, args, env, stdin, floats as text
 - [ ] The corpus, fuzzing and the leak check on a freestanding backend through a host embedding
 - [ ] Linked with no libc on Linux x86-64: only the hooks are undefined, and the program runs

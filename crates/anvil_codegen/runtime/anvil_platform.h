@@ -79,6 +79,8 @@ static inline int64_t atomic_cas(int64_t *p, int64_t expected, int64_t desired) 
 #endif
 
 extern void anvil_program(void);
+/* The generated code's data, made ready before anything runs (release and freestanding builds). */
+extern void anvil_program_init(void);
 
 #define ANVIL_PANIC_EXIT 101
 #define ANVIL_RUNTIME_ERROR_EXIT 70

@@ -163,6 +163,8 @@ pub struct FnDecl {
     pub noalloc: Option<Span>,
     /// `extern fn ...;`: implemented in C. Its body is empty, spanning the `;`.
     pub external: Option<Extern>,
+    /// `export fn`: the `export` keyword. C and assembly call the function by its own name.
+    pub export: Option<Span>,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
     /// `steps EXPR`: at most this many steps per call, checked by verify, not at run time.

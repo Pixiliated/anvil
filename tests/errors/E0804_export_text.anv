@@ -1,0 +1,8 @@
+// expect: E0804
+export fn shout(text: str) -> str {
+    return text + "!";
+}
+
+fn main() uses io {
+    print(shout("hi"));
+}

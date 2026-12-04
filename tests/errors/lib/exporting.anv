@@ -1,0 +1,8 @@
+// A module with an export, which only the program's root file can have (E0805).
+pub fn twice(n: i64) -> i64 {
+    return double(n);
+}
+
+export fn double(n: i64) -> i64 {
+    return n * 2;
+}

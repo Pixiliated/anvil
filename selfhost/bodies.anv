@@ -5,8 +5,8 @@
 // blocks counted for coverage, and every error with its notes and fixes: statements, expressions,
 // calls of functions, methods and built-ins, the constructors of Option and Result (with
 // check_methods.rs), enums and their variants, `match`, `?`, `let ... else` and taking parts.
-// Function literals, generics, interfaces, externs, sample functions and doc examples are left to a
-// later layer: a program with any of them says which and where, and goes no further.
+// Function literals, generics, interfaces, externs, exports, sample functions and doc examples are
+// left to a later layer: a program with any of them says which and where, and goes no further.
 import check.{Found, Program, Source, lines_above, load, rendered, space_end};
 import declare.{BOOL, BYTES, Branch, C_ORDERED, Ck, ERROR, EnumDef, F64, Field, Fx, I64, Method, Named, STR, Sig, SigAt, StructDef, T_ARRAY, T_BOOL, T_BYTES, T_ENUM, T_ERROR, T_F64, T_FN, T_I64, T_MAP, T_PARAM, T_STR, T_STRUCT, Ty, Typed, Unitd, VOID, V_BOOL, V_FLOAT, V_INT, Val, Variant, builtin_names, checker, closest, effects_text, holds, sorted_found, unit_div, unit_mul, unit_text};
 import lexer.{Diag, Edit, diag};
@@ -5835,6 +5835,9 @@ fn beyond_item(item: Node) -> Beyond {
         }
         if item.kids[8].kind != "none" {
             return Beyond { what: "an extern function", at: item.start };
+        }
+        if item.kids[17].kind != "none" {
+            return Beyond { what: "an exported function", at: item.start };
         }
         if item.kids[15].kind != "none" {
             return Beyond { what: "a sample function", at: item.start };

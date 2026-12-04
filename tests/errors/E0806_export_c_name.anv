@@ -1,0 +1,16 @@
+// expect: E0806
+export fn memcpy(n: i64) -> i64 {
+    return n;
+}
+
+export fn int(n: i64) -> i64 {
+    return n;
+}
+
+export fn anvil_twice(n: i64) -> i64 {
+    return n * 2;
+}
+
+fn main() -> i64 {
+    return memcpy(0) + int(0) + anvil_twice(0);
+}

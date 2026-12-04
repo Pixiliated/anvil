@@ -785,7 +785,11 @@ fn build_freestanding(root: &Path, file: &str, out: Option<&str>, asm: bool, rel
         "entry": "anvil_run_main",
         "c_files": built.c_files,
         "hooks": built.hooks,
-        "exports": [],
+        "exports": built
+            .exports
+            .iter()
+            .map(|(name, params, result)| json!({ "name": name, "params": params, "result": result }))
+            .collect::<Vec<_>>(),
         "required_flags": anvil_codegen::REQUIRED_FLAGS,
         "required_flags_msvc": anvil_codegen::REQUIRED_FLAGS_MSVC,
     });
@@ -978,6 +982,7 @@ pub fn outline_in(files: Files, file: &str) -> Report {
                     "effects": f.uses.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(),
                     "noalloc": f.noalloc.is_some(),
                     "sample": f.sample.is_some(),
+                    "export": f.export.is_some(),
                     "extern": f.external.as_ref().map(|x| match &x.source {
                         Some((w, _)) => json!({ "file": anvil_front::c_file(&src.name, w) }),
                         None => json!({ "file": null }),

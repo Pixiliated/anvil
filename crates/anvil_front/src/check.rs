@@ -269,6 +269,8 @@ pub struct Checker<'a> {
     module: usize,
     /// Filled in as each module is checked, dependencies first.
     exports: Vec<Option<Exports>>,
+    /// The root's `export fn`s, in the order written: what C and assembly call by name.
+    exported: Vec<FuncId>,
     /// Names the current module imports: (where the import names it, which import item).
     imported: HashMap<String, (Span, usize)>,
     /// Imported names the current module has used.
@@ -442,6 +444,7 @@ impl<'a> Checker<'a> {
             module_c: HashMap::new(),
             module: 0,
             exports: vec![None; modules.len()],
+            exported: Vec::new(),
             imported: HashMap::new(),
             touched: RefCell::new(HashSet::new()),
             failed_imports: HashSet::new(),
@@ -560,6 +563,29 @@ pub struct Bodies {
     pub branches: Vec<Branch>,
 }
 
+/// Why a function cannot have `name` as its C symbol, if it cannot: an export's name is one.
+fn c_name_taken(name: &str) -> Option<&'static str> {
+    const KEYWORDS: &[&str] = &[
+        "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
+        "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
+        "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "bool",
+        "true", "false", "alignas", "alignof", "nullptr", "static_assert", "thread_local", "typeof", "asm",
+    ];
+    Some(if name == "main" {
+        "main is the C program's own entry"
+    } else if name.starts_with("anvil_") {
+        "every symbol starting with anvil_ is the Anvil runtime's"
+    } else if ["memcpy", "memset", "memmove", "memcmp"].contains(&name) {
+        "a freestanding build's runtime defines the four memory functions C compilers call"
+    } else if KEYWORDS.contains(&name) {
+        "it is a C keyword"
+    } else if name.starts_with("__") || (name.starts_with('_') && name[1..].starts_with(|c: char| c.is_ascii_uppercase())) {
+        "C keeps names starting with two underscores, or one and a capital, for itself"
+    } else {
+        return None;
+    })
+}
+
 /// Checks the modules of a program in `order` up to the end of their bodies (see `Bodies`).
 pub fn body_modules(modules: &[Module<'_>], order: &[usize]) -> Bodies {
     let mut c = Checker::new(modules, false);
@@ -598,6 +624,17 @@ impl<'a> Checker<'a> {
 pub fn analyze_modules(modules: &[Module<'_>], order: &[usize], keep_lines: bool) -> Analysis {
     let mut c = Checker::new(modules, keep_lines);
     let (funcs, tests, main) = c.bodies(modules, order);
+    // An export and an extern of one name would be one C symbol twice (externs of other modules
+    // keep their C name, which their Anvil name does not show).
+    for id in c.exported.clone() {
+        let f = &funcs[id].1;
+        if funcs.iter().any(|(_, g)| g.external.as_ref().is_some_and(|x| x.symbol == f.name)) {
+            c.err(
+                Diagnostic::new("E0806", f.span, format!("`{}` is also the name of an extern function", f.name))
+                    .note("an export's name is its C symbol, and the extern's is the same symbol: rename one", None),
+            );
+        }
+    }
     if c.diags.is_empty() {
         assert!(funcs.iter().enumerate().all(|(i, (id, _))| i == *id), "FuncIds have a gap");
     }
@@ -631,6 +668,7 @@ pub fn analyze_modules(modules: &[Module<'_>], order: &[usize], keep_lines: bool
         funcs,
         tests,
         main,
+        exported: c.exported.clone(),
         modules: modules.iter().map(|m| m.src.name.clone()).collect(),
         generic_fns,
         c_files: c.c_files.clone(),
@@ -806,6 +844,7 @@ impl<'a> Checker<'a> {
             }
             funcs.push((id, func));
         }
+        self.check_exports(&decls.fn_decls);
         let mut tests = Vec::new();
         let mut main = None;
         if self.module == 0 {
@@ -886,6 +925,13 @@ impl<'a> Checker<'a> {
                         Diagnostic::new("E0800", f.name.span, "an extern function cannot be generic")
                             .note("C has one copy of each function: declare one extern per type it takes", None),
                     );
+                }
+                ast::Item::Fn(f) if f.export.is_some() && !f.type_params.is_empty() => {
+                    self.err(
+                        Diagnostic::new("E0805", f.name.span, "an exported function cannot be generic")
+                            .note("C calls one function by one name: export a function for each type, calling the generic one", None),
+                    );
+                    generic_decls.push(GenericKind::Fn(f));
                 }
                 ast::Item::Fn(f) if !f.type_params.is_empty() => generic_decls.push(GenericKind::Fn(f)),
                 ast::Item::Struct(s) => struct_decls.push(s),
@@ -2634,6 +2680,56 @@ impl<'a> Checker<'a> {
             None => self.func_at(d, id),
         };
         (id, f)
+    }
+
+    /// `export fn`s (docs/SPEC.md, "Exported functions"): the root file's become the program's
+    /// `exported`. An export's name is its C symbol and its signature a C one; it is an Anvil function
+    /// in everything else, effects and contracts included.
+    fn check_exports(&mut self, fns: &[&ast::FnDecl]) {
+        for d in fns {
+            let Some(at) = d.export else { continue };
+            if self.module != 0 {
+                self.err(
+                    Diagnostic::new("E0805", at, "an exported function is declared outside the program's root file")
+                        .note("the root lists everything the outside world can call: export a function there that calls this one", None),
+                );
+                continue;
+            }
+            if d.receiver.is_some() {
+                self.err(
+                    Diagnostic::new("E0805", at, "a method cannot be exported")
+                        .note("C calls a function by one name with its arguments: export a function that calls the method", None),
+                );
+                continue;
+            }
+            let id = self.sigs.iter().position(|s| s.module == self.module && s.span == d.name.span).unwrap();
+            let crosses = |t: &Ty| matches!(t, Ty::I64 | Ty::F64(_) | Ty::Error);
+            for (i, p) in d.params.iter().enumerate() {
+                let ty = self.sigs[id].params[i].1.clone();
+                if !crosses(&ty) {
+                    let t = self.show(&ty);
+                    self.err(
+                        Diagnostic::new("E0804", p.ty.span, format!("C cannot pass {t} to an exported function"))
+                            .note("exported functions take and return i64 and f64 (with any unit), as extern functions do", None),
+                    );
+                }
+            }
+            let ret = self.sigs[id].ret.clone();
+            if !crosses(&ret) && ret != Ty::Void {
+                let t = self.show(&ret);
+                self.err(
+                    Diagnostic::new("E0804", d.ret.as_ref().unwrap().span, format!("an exported function cannot return {t} to C"))
+                        .note("exported functions take and return i64 and f64 (with any unit), as extern functions do", None),
+                );
+            }
+            if let Some(why) = c_name_taken(&d.name.name) {
+                self.err(
+                    Diagnostic::new("E0806", d.name.span, format!("`{}` cannot be an exported function's name", d.name.name))
+                        .note(format!("its name is its C symbol, and {why}"), None),
+                );
+            }
+            self.exported.push(id);
+        }
     }
 
     /// An extern function: only its signature, which must be one C can have.

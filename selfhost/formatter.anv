@@ -538,7 +538,11 @@ fn Printer.func(self, f: Node) -> Printer {
     if f.kids[15].kind != "none" {
         sample = "sample ";
     }
-    let lead: str = vis(f) + sample + external;
+    var exported: str = "";
+    if f.kids[17].kind != "none" {
+        exported = "export ";
+    }
+    let lead: str = vis(f) + sample + external + exported;
     let sig: Sig = p.signature_parts(f);
     p = sig.p;
     var head: str = lead + sig.open + sig.params.join(", ") + sig.close;

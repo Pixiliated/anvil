@@ -79,4 +79,11 @@ int64_t anvil_live_objects(void);
  * x86-64, an interrupt stack table entry): the faulting one has no room left. */
 ANVIL_NORETURN void anvil_stack_overflow(void);
 
+/* ---- exported functions ---- */
+
+/* Each `export fn` of the program's root file is a C function of its own name, taking and
+ * returning int64_t and double as the Anvil one takes and returns i64 and f64 (build.json lists
+ * them). Call one after anvil_init, on a core whose context anvil_context_init has made; it
+ * returns like any C function, and a panic in it halts as a panic in main does. */
+
 #endif
