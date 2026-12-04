@@ -30,7 +30,9 @@ mod range;
 mod tidy;
 mod unique;
 
-pub use free::{freestanding, link_embedded, Freestanding, HOST_ONLY, REQUIRED_FLAGS, REQUIRED_FLAGS_MSVC};
+pub use free::{
+    build_exe_freestanding, freestanding, link_embedded, Freestanding, HOST_ONLY, REQUIRED_FLAGS, REQUIRED_FLAGS_MSVC,
+};
 
 use anvil_front::ir::*;
 use cranelift_codegen::inline::{Inline, InlineCommand};
@@ -436,6 +438,15 @@ fn compile(
         let id = be.module.declare_data("anvil_hot_line", Linkage::Import, true, false).map_err(|e| e.to_string())?;
         be.hot_line = Some(id);
     }
+    // What gets code: every function, but in a freestanding build only what main and the exports
+    // reach (anvil_front::freestanding_errors judges the same functions), so a helper nothing calls
+    // cannot make it need what it lacks, and an embedder links no code that never runs.
+    let kept = match entry {
+        Entry::Freestanding => {
+            anvil_front::ir::reachable(program, program.main.into_iter().chain(program.exported.iter().copied()))
+        }
+        _ => vec![true; program.funcs.len()],
+    };
 
     for (name, params, rets) in RUNTIME {
         let mut sig = be.module.make_signature();
@@ -462,7 +473,7 @@ fn compile(
     }
     if release {
         for (i, f) in program.funcs.iter().enumerate() {
-            if f.external.is_some() || f.captures.is_some() {
+            if f.external.is_some() || f.captures.is_some() || !kept[i] {
                 continue;
             }
             let types: Vec<Ty> = f.locals.iter().map(|l| l.ty.clone()).collect();
@@ -500,7 +511,7 @@ fn compile(
     let mut fbc = FunctionBuilderContext::new();
     // Every function's code first, so that calls can be replaced by the code of what they call.
     let mut bodies = HashMap::new();
-    for (i, f) in program.funcs.iter().enumerate().filter(|(_, f)| f.external.is_none()) {
+    for (i, f) in program.funcs.iter().enumerate().filter(|(i, f)| f.external.is_none() && kept[*i]) {
         let mut ctx = Context::new();
         ctx.func.signature = be.func_signature(program, f);
         ctx.func.name = UserFuncName::user(0, be.funcs[i].as_u32());
@@ -574,7 +585,7 @@ fn compile(
         c.unread_params = taken.params;
     }
     let (mut seen, mut order) = (HashSet::new(), Vec::new());
-    for (i, _) in program.funcs.iter().enumerate().filter(|(_, f)| f.external.is_none()) {
+    for (i, _) in program.funcs.iter().enumerate().filter(|(i, f)| f.external.is_none() && kept[*i]) {
         callees_first(be.funcs[i].as_u32(), &bodies, &mut seen, &mut order);
     }
     let mut inlined = HashMap::new();

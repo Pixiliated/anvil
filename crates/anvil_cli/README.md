@@ -169,7 +169,7 @@ target/release/anvil build examples/orders.anv -o orders.exe
 | `anvil run f.anv [--max-steps N]` | interpret `main` |
 | `anvil build f.anv [-o out.exe] [--asm] [--release] [--freestanding]` | compile to a native executable; `--release` for the fastest one; `--freestanding` writes C for no OS or C library to a directory |
 | `anvil test f.anv [--native] [--cases N]` | run `test` blocks, property tests on generated inputs |
-| `anvil fuzz [--seed N] [--count N]` | random programs on both backends |
+| `anvil fuzz [--seed N] [--count N] [--release] [--freestanding]` | random programs on both backends, and the release or freestanding one |
 | `anvil fmt [f.anv] [--check]` | put a file, or every project file, in the canonical layout |
 | `anvil fix f.anv` | apply every mechanical fix until none is left |
 | `anvil outline f.anv` | list items and signatures |
@@ -196,7 +196,7 @@ decisions and findings with their history, and a review sheet for sign-off:
 | Command | Does |
 |---|---|
 | `anvil list` | the project's files |
-| `anvil golden check [--native]` | compare every program's output with its approved golden |
+| `anvil golden check [--native] [--release] [--freestanding]` | compare every program's output with its approved golden, on the backends named |
 | `anvil golden approve f.anv` | approve a program's current output |
 | `anvil api [f.anv]` | public APIs against their approved ones (`golden/f.anv.api`) |
 | `anvil api approve f.anv` | approve a file's current public API |

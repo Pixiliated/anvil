@@ -1014,6 +1014,42 @@ Short records of choices that are not obvious from the code. Newest last.
 - **The checker and the backstop are held to agree.** A test compiles every corpus program both
   ways and compares the features E0807 reports with those the generated code imports: the same for
   all of them, so neither misses what the other sees.
+- **The host embedding ships with the compiler, not in tests/.** The design put it at
+  tests/freestanding/embed_host.c; `golden check --freestanding` and `fuzz --freestanding` must
+  work in any project, as `--release` does, so it is runtime/anvil_embed_host.c, written next to
+  the build and linked with it. It is an example embedding too, in one file: the hooks on the C
+  library, one context, and what a checked run needs (ANVIL_CHECK_LEAKS with the hosted text, the
+  virtual clock, running out of stack as the spec's panic: a vectored handler on Windows, a
+  thread with a known stack and a SIGSEGV handler on its own stack elsewhere).
+- **A freestanding build holds only what main and the exports reach.** The code generator gave
+  every function code; fuzzing found a program whose helper nothing called printing an f64,
+  which E0807 rightly passed and the build's backstop then refused. Now a freestanding entry gives
+  code to what `ir::reachable` finds from main and the exports, the same functions E0807 judges,
+  and the rest stay declared and are never written. An embedder links no code that never runs.
+- **Skipped is counted and named, never passed.** `golden check --freestanding` lists each program
+  a freestanding build cannot hold (`SKIPPED file: freestanding: uses …`) and counts it apart from
+  the matches; its other backends still run, and a skip is not a failure. The features are named
+  in one order (args, env, stdin, files, floats as text). The whole corpus: 198 of 253 programs
+  match their goldens on the freestanding backend; 55 are skipped, 34 only for floats as text.
+  Fuzzing skips the same way: of seeds 1..30, 15 agree on all four backends and 15 print an f64.
+  A1b gives those back.
+- **The suite checks a sample; the corpus runs by hand.** Each freestanding golden compiles three
+  C files and the embedding, so the whole corpus takes minutes; the suite checks nine corpus
+  programs (running out of stack, panics, exits, maps, closures, parallel_map, bytes, contracts),
+  a project with the virtual clock, a skipped program and an unreachable helper, and six fuzz
+  seeds. `anvil golden check --freestanding` before a release runs them all, as `--release` is.
+- **On Linux the embedding runs as on Windows; the summed recursion does not end with gcc.** With
+  gcc 13 a program linked with anvil_embed_host.c gave the interpreter's output byte for byte, and
+  a runaway recursion its stack-overflow panic, exit 101 (through the SIGSEGV handler on its own
+  stack). But stack_overflow.anv (`return 1 + deep(n + 1)`) ran for minutes: the release backend
+  sums such a function into a loop whose small-argument version first counts up to its bound, about
+  2^31 rounds, and the fallback for arguments past it calls the function again, through that count,
+  at every level of the recursion. MSVC works the count out without running it (0.76 s in all); gcc
+  runs it. The same C is a hosted release build's, so hosted release builds on Linux and macOS have
+  it too, from before this milestone; the Linux step of M107 fixes it, as it runs the corpus there.
+- **No `anvil test --freestanding` yet.** A freestanding build holds main and the exports, not
+  tests; running tests through the embedding needs a test entry in the freestanding build, which
+  waits for an embedder that wants it.
 
 ## M106
 

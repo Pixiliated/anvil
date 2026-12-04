@@ -12,6 +12,9 @@ const CORE: &str = include_str!("../runtime/anvil_core.c");
 const FREE: &str = include_str!("../runtime/anvil_free.c");
 const PLATFORM: &str = include_str!("../runtime/anvil_platform.h");
 const EMBED: &str = include_str!("../runtime/anvil_embed.h");
+/// The host embedding goldens and fuzzing link a freestanding build with: its hooks on the C
+/// library, the hosted build's leak check and virtual clock.
+const EMBED_HOST: &str = include_str!("../runtime/anvil_embed_host.c");
 
 /// The runtime functions only anvil_host.c defines, and what a program uses that needs them. A
 /// freestanding build has none of them (docs/SPEC.md, "Freestanding builds").
@@ -153,6 +156,19 @@ pub fn link_embedded(dir: &Path, c_files: &[String], embedding: &[PathBuf], out:
         cmd.args(&objects).arg("-o").arg(out);
     }
     link::run_compiler(&mut cmd, &name, "the embedding")
+}
+
+/// Builds `program` freestanding into `work` and links it with the host embedding
+/// (runtime/anvil_embed_host.c) into the executable `out`: the freestanding runtime, run as a
+/// hosted build is, for goldens and fuzzing to hold to the other backends.
+pub fn build_exe_freestanding(program: &Program, out: &Path, work: &Path) -> Result<(), String> {
+    let built = freestanding(program)?;
+    std::fs::create_dir_all(work.join("c")).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
+    for (name, text) in built.files.iter().chain([&("anvil_embed_host.c".to_string(), EMBED_HOST.to_string())]) {
+        let path = work.join(name);
+        std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    link_embedded(work, &built.c_files, &[work.join("anvil_embed_host.c")], out)
 }
 
 #[cfg(test)]

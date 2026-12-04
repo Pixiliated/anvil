@@ -201,6 +201,9 @@ pub struct FuzzArgs {
     pub count: Option<u64>,
     /// Also build each with the release backend (through C), which takes about a second more.
     pub release: Option<bool>,
+    /// Also build each freestanding and run it through the host embedding; a program a
+    /// freestanding build cannot hold is skipped and counted.
+    pub freestanding: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -365,6 +368,9 @@ pub struct GoldenCheckArgs {
     pub native: Option<bool>,
     /// Also build and run each program with the release backend (through C), as well as natively.
     pub release: Option<bool>,
+    /// Also build each program freestanding and run it through the host embedding; programs that
+    /// need what a freestanding build lacks are listed as skipped.
+    pub freestanding: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -508,7 +514,10 @@ impl AnvilServer {
         run each in the interpreter and natively with the leak check. Any difference in output, panic \
         or exit code is a backend bug; failing programs are saved in out/fuzz/<seed>.anv.")]
     async fn fuzz(&self, Parameters(a): Parameters<FuzzArgs>) -> Result<CallToolResult, ErrorData> {
-        self.op(move |root| anvil_ops::fuzz(root, a.seed, a.count, a.release.unwrap_or(false))).await
+        self.op(move |root| {
+            anvil_ops::fuzz(root, a.seed, a.count, a.release.unwrap_or(false), a.freestanding.unwrap_or(false))
+        })
+        .await
     }
 
     #[tool(description = "Put a file (or, without file, every project file) in canonical layout, \
@@ -758,6 +767,7 @@ impl AnvilServer {
                 a.file.as_deref(),
                 a.native.unwrap_or(false),
                 a.release.unwrap_or(false),
+                a.freestanding.unwrap_or(false),
                 Some(steps(a.max_steps)),
             )
         })

@@ -190,6 +190,7 @@ pub const COMMANDS: &[Command] = &[
             ("seed", "N", "seed of the first program (default 1); program N is always the same"),
             ("count", "N", "programs to try (default 10)"),
             ("release", "", "also build each with the release backend (through C)"),
+            ("freestanding", "", "also build each freestanding and run it through the host embedding; a program that needs what a freestanding build lacks is skipped and counted"),
         ],
         summary: "random well-typed programs on both backends; any difference is a backend bug",
     },
@@ -313,7 +314,12 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "golden check",
         positionals: &["file?"],
-        options: &[STEPS, NATIVE, ("release", "", "also build and run each program with the release backend (through C)")],
+        options: &[
+            STEPS,
+            NATIVE,
+            ("release", "", "also build and run each program with the release backend (through C)"),
+            ("freestanding", "", "also build each freestanding and run it through the host embedding; programs that need what a freestanding build lacks are listed as skipped"),
+        ],
         summary: "compare programs' output, exit code and panic with their approved goldens",
     },
     Command {

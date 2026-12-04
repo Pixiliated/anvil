@@ -785,12 +785,37 @@ pub fn native_as(
     input: &Input,
     release: bool,
 ) -> Result<Output, String> {
+    built_as(program, scratch, name, root, input, if release { Backend::Release } else { Backend::Native })
+}
+
+/// The backends a program is built by to run as an executable.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Backend {
+    /// Cranelift's native code.
+    Native,
+    /// Through C and the platform's optimizing compiler.
+    Release,
+    /// The release backend's C with the freestanding runtime, linked with the host embedding
+    /// (runtime/anvil_embed_host.c). The program must build freestanding (`lacks_freestanding`).
+    Freestanding,
+}
+
+/// Builds `program` by `backend` in `scratch`, runs it as `native` does, and reads what it did.
+pub fn built_as(
+    program: &Program,
+    scratch: &Path,
+    name: &str,
+    root: &Path,
+    input: &Input,
+    backend: Backend,
+) -> Result<Output, String> {
     std::fs::create_dir_all(scratch).map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
     let exe = scratch.join(format!("{}{}", name.replace(['/', '\\', '.'], "_"), std::env::consts::EXE_SUFFIX));
-    if release {
-        anvil_codegen::build_exe_release(program, &exe, &scratch.join("work"))?;
-    } else {
-        anvil_codegen::build_exe(program, &exe, &scratch.join("work"), false)?;
+    let work = scratch.join("work");
+    match backend {
+        Backend::Native => anvil_codegen::build_exe(program, &exe, &work, false).map(|_| ())?,
+        Backend::Release => anvil_codegen::build_exe_release(program, &exe, &work)?,
+        Backend::Freestanding => anvil_codegen::build_exe_freestanding(program, &exe, &work)?,
     }
     let args: Vec<&str> = input.args.iter().map(String::as_str).collect();
     let result = run_native(&exe, &args, root, &input.stdin, &input.env);
@@ -939,8 +964,10 @@ pub struct Checked {
 }
 
 impl Checked {
+    /// "skipped" is a program a freestanding build cannot hold (E0807), checked on every other
+    /// backend asked for; it is listed, not failed.
     pub fn failed(&self) -> bool {
-        !matches!(self.status, "ok" | "no_main")
+        !matches!(self.status, "ok" | "no_main" | "skipped")
     }
     pub fn to_json(&self) -> Value {
         let steps = self.counts.as_ref().map(|c| c.steps);
@@ -999,6 +1026,20 @@ pub fn check_file(
     release: bool,
     max_steps: Option<u64>,
 ) -> Checked {
+    check_file_on(project, src, program, native_too, release, false, max_steps)
+}
+
+/// `check_file`, and with `freestanding` the freestanding backend too: each program built
+/// freestanding and linked with the host embedding, or skipped, naming what it lacks.
+pub fn check_file_on(
+    project: &Project,
+    src: &SourceFile,
+    program: Program,
+    native_too: bool,
+    release: bool,
+    freestanding: bool,
+    max_steps: Option<u64>,
+) -> Checked {
     let file = src.name.clone();
     if program.main.is_none() {
         return Checked { file, status: "no_main", detail: None, counts: None, cases: Vec::new(), each: Vec::new() };
@@ -1019,7 +1060,7 @@ pub fn check_file(
             each.push(json!({ "case": c, "status": "missing", "detail": null }));
             continue;
         }
-        let c = check_golden(project, &file, name, program.clone(), native_too, release, max_steps);
+        let c = check_golden(project, &file, name, program.clone(), (native_too, release, freestanding), max_steps);
         each.push(json!({ "case": case.unwrap_or(""), "status": c.status, "detail": c.detail }));
         match case {
             None => main = Some(c),
@@ -1178,8 +1219,7 @@ fn check_golden(
     file: &str,
     name: &str,
     program: Program,
-    native_too: bool,
-    release: bool,
+    (native_too, release, freestanding): (bool, bool, bool),
     max_steps: Option<u64>,
 ) -> Checked {
     let done = |status, detail: Option<String>| Checked {
@@ -1205,7 +1245,7 @@ fn check_golden(
         Ok(i) => i,
         Err(e) => return done("error", Some(e)),
     };
-    let native_program = (native_too || release).then(|| program.clone());
+    let native_program = (native_too || release || freestanding).then(|| program.clone());
     let (got, counts) = match interpret(program, max_steps, &project.root, &input) {
         Ok(o) => o,
         Err(m) => return done("stopped", Some(m)),
@@ -1217,22 +1257,75 @@ fn check_golden(
         return with("differs", Some(format!("interpreter {d}{written}")));
     }
     if let Some(p) = native_program {
-        let backends: &[(bool, &str)] =
-            if release { &[(false, "native"), (true, "release")] } else { &[(false, "native")] };
-        for (build_release, backend) in backends {
-            let scratch = std::env::temp_dir().join(format!("anvil_golden_{}_{}", std::process::id(), crate::unique()));
-            let result = native_as(&p, &scratch, name, &project.root, &input, *build_release);
-            let _ = std::fs::remove_dir_all(&scratch);
-            match result {
-                Ok(n) => {
-                    if let Some(d) = difference(&want, &n) {
-                        let written = write_actual(project, name, &format!(".{backend}"), &want, &n);
-                        return with("differs", Some(format!("{backend} {d}{written}")));
+        let mut backends: Vec<(Backend, &str)> = Vec::new();
+        if native_too || release {
+            backends.push((Backend::Native, "native"));
+        }
+        if release {
+            backends.push((Backend::Release, "release"));
+        }
+        if freestanding {
+            if let Some(lacks) = lacks_freestanding(&p) {
+                // Every other backend asked for still runs first.
+                for (backend, label) in backends {
+                    if let Err(c) = run_backend(project, name, &p, &input, &want, backend, label) {
+                        return with(c.0, Some(c.1));
                     }
                 }
-                Err(e) => return with("error", Some(format!("{backend}: {e}"))),
+                return with("skipped", Some(format!("freestanding: {lacks}")));
+            }
+            backends.push((Backend::Freestanding, "freestanding"));
+        }
+        for (backend, label) in backends {
+            if let Err(c) = run_backend(project, name, &p, &input, &want, backend, label) {
+                return with(c.0, Some(c.1));
             }
         }
     }
     with("ok", None)
 }
+
+/// What a freestanding build of `program` lacks, as `golden check` and `fuzz` say it when they
+/// skip it (E0807 says where); None when it builds freestanding.
+pub(crate) fn lacks_freestanding(program: &Program) -> Option<String> {
+    let used: Vec<&str> = anvil_front::freestanding_uses(program).iter().map(|h| h.feature).collect();
+    // In one order, so the same lack always reads the same.
+    let features: Vec<&str> =
+        ["args", "env", "stdin", "files", "floats as text"].into_iter().filter(|f| used.contains(f)).collect();
+    if features.is_empty() {
+        return None;
+    }
+    let list = match features.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => unreachable!(),
+    };
+    Some(format!("uses {list}, which a freestanding build does not have (E0807)"))
+}
+
+/// Builds and runs one golden on `backend` and compares it with what was approved: Err with the
+/// status and detail when it differs or cannot run.
+fn run_backend(
+    project: &Project,
+    name: &str,
+    p: &Program,
+    input: &Input,
+    want: &Output,
+    backend: Backend,
+    label: &str,
+) -> Result<(), (&'static str, String)> {
+    let scratch = std::env::temp_dir().join(format!("anvil_golden_{}_{}", std::process::id(), crate::unique()));
+    let result = built_as(p, &scratch, name, &project.root, input, backend);
+    let _ = std::fs::remove_dir_all(&scratch);
+    match result {
+        Ok(n) => match difference(want, &n) {
+            Some(d) => {
+                let written = write_actual(project, name, &format!(".{label}"), want, &n);
+                Err(("differs", format!("{label} {d}{written}")))
+            }
+            None => Ok(()),
+        },
+        Err(e) => Err(("error", format!("{label}: {e}"))),
+    }
+}
+

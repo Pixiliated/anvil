@@ -1392,7 +1392,7 @@ anvil test    file.anv [--native] [--cases N] [--seed N] [--max-steps N]
 anvil fmt     [file.anv] [--check]     put the file (or every project file) in canonical
                                        layout; --check changes nothing
 anvil fix     file.anv                 apply every mechanical fix until none is left
-anvil fuzz    [--seed N] [--count N] [--release]
+anvil fuzz    [--seed N] [--count N] [--release] [--freestanding]
                                        random programs on both backends (see below)
 anvil trace   file.anv [--test NAME] [--only F,G] [--limit N] [--input FILE] [-- ARGS...]
                                        a run as a timeline: calls, returns, prints
@@ -1493,7 +1493,7 @@ in the current directory or above:
 
 ```
 anvil list                                  files: functions, tests, main, golden
-anvil golden check [FILE] [--native] [--release]
+anvil golden check [FILE] [--native] [--release] [--freestanding]
                                             compare output with approved goldens
 anvil golden approve FILE                   approve a program's current output
 anvil golden add FILE [CASE] [--stdin F | --stdin-text TEXT] [-- ARGS]
@@ -1885,6 +1885,13 @@ function, a use that is one only when a type parameter is f64 (`"{x}"` for `x: T
 its body with a note naming the instance and where it is used. `anvil check --freestanding` reports
 the same without building.
 `parallel_map` runs its elements in order on the calling core, with the same result.
+
+`golden check --freestanding` and `fuzz --freestanding` hold freestanding builds to the other
+backends: each program is built freestanding and linked with the host embedding the compiler carries
+(`anvil_embed_host.c`, an embedding on the C library that is also an example of one), which runs a
+checked run as a hosted build does: the leak check, the virtual clock, and running out of stack as
+the same panic. A program that needs what a freestanding build lacks is listed as skipped, with what
+it lacks, and counted; it is never passed.
 
 The interpreter and the native compiler must agree exactly: same stdout, same panic message,
 same exit code, and the release backend with them. `anvil fuzz` checks it on random well-typed programs (seed N always makes the

@@ -106,7 +106,12 @@ pub(crate) fn select(project: &Project, cwd: &Path, file: Option<&str>) -> Resul
     }
 }
 
-fn check_one(project: &Project, file: &str, native: bool, release: bool, max_steps: Option<u64>) -> Checked {
+fn check_one(
+    project: &Project,
+    file: &str,
+    (native, release, freestanding): (bool, bool, bool),
+    max_steps: Option<u64>,
+) -> Checked {
     let src = match load(&project.root, file) {
         Ok(s) => s,
         Err(r) => {
@@ -121,7 +126,7 @@ fn check_one(project: &Project, file: &str, native: bool, release: bool, max_ste
         }
     };
     match anvil_front::compile_with(&src, &loader(&project.root)).1 {
-        Ok(program) => golden::check_file(project, &src, program, native, release, max_steps),
+        Ok(program) => golden::check_file_on(project, &src, program, native, release, freestanding, max_steps),
         Err(d) => Checked {
             file: file.into(),
             status: "error",
@@ -133,11 +138,22 @@ fn check_one(project: &Project, file: &str, native: bool, release: bool, max_ste
     }
 }
 
-pub fn golden_check(root: &Path, file: Option<&str>, native: bool, release: bool, max_steps: Option<u64>) -> Report {
+/// `golden check`; with `freestanding`, each program also built freestanding and run through the
+/// host embedding, or listed as skipped with what a freestanding build lacks.
+pub fn golden_check(
+    root: &Path,
+    file: Option<&str>,
+    native: bool,
+    release: bool,
+    freestanding: bool,
+    max_steps: Option<u64>,
+) -> Report {
     let project = try_or_usage!(Project::discover(root));
     let files = try_or_usage!(select(&project, root, file));
-    let results: Vec<Checked> = files.iter().map(|f| check_one(&project, f, native, release, max_steps)).collect();
+    let results: Vec<Checked> =
+        files.iter().map(|f| check_one(&project, f, (native, release, freestanding), max_steps)).collect();
     let bad: Vec<&Checked> = results.iter().filter(|c| c.failed()).collect();
+    let skipped: Vec<&Checked> = results.iter().filter(|c| c.status == "skipped").collect();
     let checked = results.iter().filter(|c| c.status != "no_main").count();
     let mut text = String::new();
     for c in &bad {
@@ -150,14 +166,37 @@ pub fn golden_check(root: &Path, file: Option<&str>, native: bool, release: bool
             .collect();
         text.push_str(&golden::unapproved_lines(&project, &c.file, &unapproved));
     }
-    let backends = match (native, release) {
-        (_, true) => "interpreter, native and release",
-        (true, false) => "interpreter and native",
-        (false, false) => "interpreter",
+    // Never passed silently: each skipped program, and what its freestanding build would lack.
+    for c in &skipped {
+        text.push_str(&format!("SKIPPED {}: {}\n", c.file, c.detail.as_deref().unwrap_or("")));
+    }
+    let mut backends = vec!["interpreter"];
+    if native || release {
+        backends.push("native");
+    }
+    if release {
+        backends.push("release");
+    }
+    if freestanding {
+        backends.push("freestanding");
+    }
+    let backends = match backends.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => unreachable!(),
     };
-    text.push_str(&format!("{} of {checked} program(s) match their goldens ({backends})\n", checked - bad.len()));
+    let skips = if skipped.is_empty() {
+        String::new()
+    } else {
+        format!("; {} skipped on freestanding, for what it lacks", skipped.len())
+    };
+    text.push_str(&format!(
+        "{} of {checked} program(s) match their goldens ({backends}){skips}\n",
+        checked - bad.len() - skipped.len()
+    ));
     let json = json!({
-        "ok": bad.is_empty(), "native": native || release, "release": release, "checked": checked, "failed": bad.len(),
+        "ok": bad.is_empty(), "native": native || release, "release": release, "freestanding": freestanding,
+        "checked": checked, "failed": bad.len(), "skipped": skipped.len(),
         "results": results.iter().map(Checked::to_json).collect::<Vec<_>>(),
     });
     if bad.is_empty() {

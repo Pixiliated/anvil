@@ -156,7 +156,10 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
         "trace" => anvil_ops::trace(root, file, text("test"), text("only"), count("limit")?, steps, &input(false)),
         "profile" => anvil_ops::profile(root, file, text("test"), text("golden"), steps, &input(false)),
         "cost" => anvil_ops::cost(root, file, text("only")),
-        "fuzz" => anvil_ops::fuzz(root, count("seed")?, count("count")?, p.options.contains_key("release")),
+        "fuzz" => {
+            let flag = |name: &str| p.options.contains_key(name);
+            anvil_ops::fuzz(root, count("seed")?, count("count")?, flag("release"), flag("freestanding"))
+        }
         "list" => anvil_ops::list(root),
         "verify" => anvil_ops::verify(root, native, steps, p.options.contains_key("approve-usage")),
         "review" => anvil_ops::review(root, native, steps),
@@ -196,7 +199,10 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
         }
         "usage" => anvil_ops::usage(root, pos(0), steps),
         "usage approve" => anvil_ops::usage_approve(root, pos(0), steps),
-        "golden check" => anvil_ops::golden_check(root, pos(0), native, p.options.contains_key("release"), steps),
+        "golden check" => {
+            let flag = |name: &str| p.options.contains_key(name);
+            anvil_ops::golden_check(root, pos(0), native, flag("release"), flag("freestanding"), steps)
+        }
         "golden approve" => anvil_ops::golden_approve(root, file, steps),
         "golden add" => {
             let stdin = match (text("stdin"), text("stdin-text")) {

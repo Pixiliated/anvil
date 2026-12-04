@@ -694,7 +694,9 @@ pub fn program_for(seed: u64) -> String {
     }
 }
 
-pub fn fuzz(root: &Path, seed: Option<u64>, count: Option<u64>, release: bool) -> Report {
+/// `fuzz`; `release` adds the release backend, and `freestanding` the freestanding one (through
+/// the host embedding), on which a program a freestanding build cannot hold is skipped and counted.
+pub fn fuzz(root: &Path, seed: Option<u64>, count: Option<u64>, release: bool, freestanding: bool) -> Report {
     let first = seed.unwrap_or(1);
     let count = count.unwrap_or(10);
     if count == 0 {
@@ -703,11 +705,14 @@ pub fn fuzz(root: &Path, seed: Option<u64>, count: Option<u64>, release: bool) -
     let out_dir = root.join("out").join("fuzz");
     let mut results = Vec::new();
     let mut text = String::new();
-    let mut bad = 0;
+    let (mut bad, mut skipped) = (0, 0);
     for s in first..first + count {
         let program = program_for(s);
-        let (status, detail) = check_one(&program, s, release);
-        if status != "same" {
+        let (status, detail) = check_one(&program, s, release, freestanding);
+        if status == "skipped" {
+            skipped += 1;
+            results.push(json!({ "seed": s, "status": status, "detail": detail }));
+        } else if status != "same" {
             bad += 1;
             let file = out_dir.join(format!("{s}.anv"));
             let _ = std::fs::create_dir_all(&out_dir);
@@ -718,13 +723,29 @@ pub fn fuzz(root: &Path, seed: Option<u64>, count: Option<u64>, release: bool) -
             results.push(json!({ "seed": s, "status": status }));
         }
     }
+    let mut backends = vec!["the interpreter", "native"];
+    if release {
+        backends.push("release");
+    }
+    if freestanding {
+        backends.push("freestanding");
+    }
+    let (last, rest) = backends.split_last().expect("two at least");
+    let skips = if skipped == 0 {
+        String::new()
+    } else {
+        format!("; {skipped} skipped on freestanding, for what it lacks (E0807)")
+    };
     text.push_str(&format!(
-        "{} of {count} program(s) agree on {} (seeds {first}..{})\n",
-        count - bad,
-        if release { "all three backends" } else { "both backends" },
+        "{} of {count} program(s) agree on {} and {last} (seeds {first}..{}){skips}\n",
+        count - bad - skipped,
+        rest.join(", "),
         first + count - 1
     ));
-    let json = json!({ "ok": bad == 0, "seed": first, "count": count, "release": release, "failed": bad, "programs": results });
+    let json = json!({
+        "ok": bad == 0, "seed": first, "count": count, "release": release, "freestanding": freestanding,
+        "failed": bad, "skipped": skipped, "programs": results,
+    });
     Report {
         json,
         stdout: text,
@@ -735,8 +756,9 @@ pub fn fuzz(root: &Path, seed: Option<u64>, count: Option<u64>, release: bool) -
 }
 
 /// "same", "differs", "invalid" (the generator made a program that does not check: a fuzzer
-/// bug), "stopped" or "error" (native build or runtime error), and what happened.
-fn check_one(text: &str, seed: u64, release: bool) -> (&'static str, String) {
+/// bug), "stopped", "error" (native build or runtime error) or "skipped" (agreed on the other
+/// backends, and a freestanding build cannot hold it), and what happened.
+fn check_one(text: &str, seed: u64, release: bool, freestanding: bool) -> (&'static str, String) {
     let src = SourceFile::new(format!("fuzz/{seed}.anv"), text.to_string());
     let program = match anvil_front::compile(&src) {
         Ok(p) => p,
@@ -750,16 +772,22 @@ fn check_one(text: &str, seed: u64, release: bool) -> (&'static str, String) {
         Ok((o, _)) => o,
         Err(m) => return ("stopped", m),
     };
-    let backends: &[(bool, &str)] =
-        if release { &[(false, "native"), (true, "release")] } else { &[(false, "native")] };
-    for (build_release, name) in backends {
-        let got = golden::native_as(
+    let mut backends = vec![(golden::Backend::Native, "native")];
+    if release {
+        backends.push((golden::Backend::Release, "release"));
+    }
+    let lacks = if freestanding { golden::lacks_freestanding(&native_program) } else { None };
+    if freestanding && lacks.is_none() {
+        backends.push((golden::Backend::Freestanding, "freestanding"));
+    }
+    for (backend, name) in backends {
+        let got = golden::built_as(
             &native_program,
             &scratch,
             &format!("fuzz{seed}"),
             &std::env::temp_dir(),
             &none,
-            *build_release,
+            backend,
         );
         let _ = std::fs::remove_dir_all(&scratch);
         match got {
@@ -771,7 +799,10 @@ fn check_one(text: &str, seed: u64, release: bool) -> (&'static str, String) {
             }
         }
     }
-    ("same", String::new())
+    match lacks {
+        Some(l) => ("skipped", format!("freestanding: {l}")),
+        None => ("same", String::new()),
+    }
 }
 
 #[cfg(test)]
