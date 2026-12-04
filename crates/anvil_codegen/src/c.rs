@@ -209,7 +209,6 @@ pub(crate) fn freestanding(source: &str) -> Result<String, String> {
     Ok(format!("{FREE_PRELUDE}{body}"))
 }
 
-
 /// The C compiler's options for release code: as fast as it goes without changing a result.
 #[cfg(windows)]
 pub(crate) const RELEASE_FLAGS: &[&str] =
@@ -376,7 +375,9 @@ pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<Str
         match d.linkage {
             Linkage::Import => writeln!(out, "{};", prototype(&name, &d.signature, "extern ")?).unwrap(),
             // An `export fn`: a C function of its own name, called from outside.
-            Linkage::Export if name != crate::ENTRY => writeln!(out, "{};", prototype(&name, &d.signature, "")?).unwrap(),
+            Linkage::Export if name != crate::ENTRY => {
+                writeln!(out, "{};", prototype(&name, &d.signature, "")?).unwrap()
+            }
             Linkage::Export => {
                 if !d.signature.params.is_empty() || !d.signature.returns.is_empty() {
                     return Err(format!("the release backend expects `{name}` to take and give nothing"));

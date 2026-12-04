@@ -32,6 +32,7 @@ fn main() {
         free.flag("/GS-").flag("/Zl");
     } else {
         free.flag("-ffreestanding").flag("-fwrapv").flag("-fno-strict-aliasing").flag("-ffp-contract=off");
+        free.flag("-fno-stack-protector");
     }
     free.compile("anvil_rt_free");
 }

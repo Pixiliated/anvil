@@ -5,8 +5,10 @@
  *
  * Compile them with the same compiler and these flags (build.json lists them, with the program's
  * own C files), which the generated C's meaning depends on: wrapping integers, no type-based alias
- * assumptions, no fused multiply-adds, and a square root that is one instruction:
- *     -ffreestanding -fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -O2
+ * assumptions, no fused multiply-adds, and a square root that is one instruction; and no stack
+ * protector, which would call the C library's __stack_chk_fail:
+ *     -ffreestanding -fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno
+ *     -fno-stack-protector -O2
  * With MSVC (for tests on Windows): /O2 /GS- /fp:precise. The build's anvil_platform.h already
  * defines what it needs (ANVIL_FREESTANDING, and ANVIL_NO_CLOCK for a program that never reads the
  * clock); add -DANVIL_ONE_CONTEXT or -DANVIL_CONTEXT()=... here if you want them.

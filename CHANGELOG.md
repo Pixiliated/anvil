@@ -3,6 +3,33 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.108.0
+- Freestanding builds, for kernels, firmware and anything else with no operating system or C
+  library beneath it: `anvil build --release --freestanding -o DIR` writes the program's C, the
+  runtime as source (anvil_core.c, anvil_free.c, anvil_platform.h), anvil_embed.h and build.json
+  (the C files, the hooks the embedder defines, the exports, and the C flags the code needs). The
+  runtime asks the outside world for memory, output, the end of the program, the calling core's
+  state and, for a program that reads it, the clock; each core has a context of its own. Panics
+  write their message in pieces and allocate nothing. The hosted runtime is now anvil_core.c and
+  anvil_host.c, and behaves as before.
+- `export fn` in the root file: C and assembly call it by its own name in a freestanding build (a
+  kernel's system-call and interrupt entries), even before main; elsewhere it is an ordinary
+  function. E0804 (a type C cannot pass), E0805 (outside the root, generic, a method), E0806 (a name
+  that cannot be its C symbol).
+- E0807, at each use, for what a freestanding build lacks: `args`, `env`, standard input, files, and
+  (until A1b) an f64 as text. `anvil check --freestanding` reports it without building. Only what
+  main and the exports reach counts, and only that is built.
+- `golden check --freestanding` and `fuzz --freestanding` hold freestanding builds to the other
+  backends through a host embedding the compiler carries (runtime/anvil_embed_host.c): 198 of the
+  253 corpus programs match their goldens, on Windows and on Linux; the rest are listed as skipped,
+  with what they lack. Linked with no C library on Linux x86-64, only the hooks are undefined and
+  the program runs (a test, on CI's Linux).
+- Fixed: on Linux and macOS a release build of a runaway recursion like `return 1 + f(n + 1)` ran
+  for hours instead of running out of stack: the copy its summing loop gives up to now recurses for
+  real, and a loop with no bound on its arguments gives up after 2^20 rounds. Fibonacci is as fast
+  as before.
+- Fixed: the hosted runtime did not build with gcc 13 (a function with no `return`).
+
 ## 0.107.0
 - Enums and what leaves in the Anvil bodies (selfhost/bodies.anv): variants built (`Shape.Circle(r:
   1.0)`, `Color.Red`, FileError's), `match` with arms of several variants, patterns that bind fields

@@ -186,7 +186,10 @@ fn freestanding_builds_write_the_c_the_runtime_and_what_they_need() {
         assert_eq!(read(&format!("out/clock/{f}")), std::fs::read_to_string(runtime.join(f)).unwrap(), "{f}");
     }
     let header = read("out/clock/anvil_platform.h");
-    assert!(header.starts_with("/* Written by anvil build --freestanding") && header.contains("#define ANVIL_FREESTANDING 1"));
+    assert!(
+        header.starts_with("/* Written by anvil build --freestanding")
+            && header.contains("#define ANVIL_FREESTANDING 1")
+    );
     assert!(!header.contains("#define ANVIL_NO_CLOCK"), "{header}");
     let manifest: serde_json::Value = serde_json::from_str(&read("out/clock/build.json")).unwrap();
     assert_eq!(manifest, v["build"]);
@@ -197,7 +200,10 @@ fn freestanding_builds_write_the_c_the_runtime_and_what_they_need() {
     // One that does not needs no clock hook, and its runtime leaves out what would call it.
     let v = p.json(&["build", "src/hello.anv", "--release", "--freestanding", "-o", "out/hello"]);
     assert_eq!(v["ok"], true, "{v}");
-    assert_eq!(hooks(&v), ["anvil_embed_alloc", "anvil_embed_free", "anvil_embed_write", "anvil_embed_halt", "anvil_embed_context"]);
+    assert_eq!(
+        hooks(&v),
+        ["anvil_embed_alloc", "anvil_embed_free", "anvil_embed_write", "anvil_embed_halt", "anvil_embed_context"]
+    );
     assert!(read("out/hello/anvil_platform.h").contains("#define ANVIL_NO_CLOCK 1"));
     // What a freestanding build has not is an error naming it, and nothing is written.
     p.write(
@@ -311,7 +317,9 @@ fn goldens_hold_on_the_freestanding_backend_through_the_host_embedding() {
     assert!(out.status.success(), "{text}");
     // Skipped, never passed: the program and what its freestanding build would lack are named.
     assert!(
-        text.contains("SKIPPED src/float.anv: freestanding: uses floats as text, which a freestanding build does not have"),
+        text.contains(
+            "SKIPPED src/float.anv: freestanding: uses floats as text, which a freestanding build does not have"
+        ),
         "{text}"
     );
     assert!(text.contains("3 of 4 program(s) match their goldens (interpreter and freestanding); 1 skipped"), "{text}");

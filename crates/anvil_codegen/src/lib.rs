@@ -382,13 +382,7 @@ struct Compiled {
 }
 
 /// With `lines`, each statement stores its line for sampling.
-fn compile(
-    program: &Program,
-    asm: bool,
-    entry: Entry,
-    release: bool,
-    lines: bool,
-) -> Result<Compiled, String> {
+fn compile(program: &Program, asm: bool, entry: Entry, release: bool, lines: bool) -> Result<Compiled, String> {
     let mut listing = String::new();
     let mut flags = settings::builder();
     let set = |f: &mut settings::Builder, k: &str, v: &str| f.set(k, v).map_err(|e| format!("cranelift flag {k}: {e}"));
@@ -1188,6 +1182,15 @@ fn statements(stmts: &[Stmt]) -> usize {
         .sum()
 }
 
+/// Rounds a summing loop with no bound on its arguments runs before it gives the call to the copy
+/// as written, which recurses for real. A 64 MiB stack holds about a million of the smallest
+/// calls, so past this the recursion is as deep as one a stack could hold, and the copy does what
+/// an unsummed build does: gives the same total, or runs out of stack. Without it a runaway
+/// recursion summed until its sum overflowed (2^63 rounds). A small-argument version needs no
+/// count: its arguments leave the bound first (2^31 rounds at most, once, since the copy calls
+/// itself), and counting there made Fibonacci 1.4x as slow.
+const SUMMED_ROUNDS: i64 = 1 << 20;
+
 /// Functions with more statements than this are not summed into a loop: their body is written
 /// out twice (the first round, then the loop's).
 const SUMMED_LARGEST: usize = 40;
@@ -1798,8 +1801,11 @@ struct Gen<'a, 'b> {
     assume_small: Option<i128>,
     /// Generating one of the versions of a function that has them, not the choice between them.
     version: bool,
-    /// Generating the copy of a function that sums calls of itself as written, with no loop.
+    /// Generating the copy of a function that sums calls of itself as written, with no loop. Its
+    /// calls of itself go to itself, so recursing for real does not start a loop at each level.
     plain: bool,
+    /// The function being generated, when it is one of the program's.
+    own: Option<FuncId>,
     /// Generating a function that sums calls of itself into a loop: what its returns need.
     summing: Option<Summing>,
     /// Generating a copy for function literals (see `Backend::special`): the parameters known to
@@ -1834,6 +1840,8 @@ struct Summing {
     fid: FuncId,
     params: Vec<LocalId>,
     acc: Variable,
+    /// Rounds so far: past `SUMMED_ROUNDS` the call goes to `fallback`.
+    rounds: Variable,
     header: Block,
     fallback: Block,
     first: bool,
@@ -1903,6 +1911,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             assume_small: None,
             version: false,
             plain: false,
+            own: None,
             summing: None,
             known_fns: HashMap::new(),
             once: HashMap::new(),
@@ -2228,6 +2237,7 @@ impl<'a, 'b> Gen<'a, 'b> {
     fn function(mut self, f: &Func) {
         self.function = f.name.clone();
         let fid = self.program.funcs.iter().position(|g| std::ptr::eq(g, f));
+        self.own = fid;
         if let Some(fid) = fid {
             self.borrowed_here =
                 f.params.iter().zip(&self.be.borrowed[fid]).filter(|(_, b)| **b).map(|(p, _)| *p).collect();
@@ -2396,13 +2406,15 @@ impl<'a, 'b> Gen<'a, 'b> {
     /// call of `plain`, the copy as written, with the arguments this call was given.
     fn summed_body(&mut self, f: &Func, fid: FuncId, plain: ClFuncId, given: &[Value]) {
         let acc = self.b.declare_var(I);
+        let rounds = self.b.declare_var(I);
         let zero = self.b.ins().iconst(I, 0);
         self.b.def_var(acc, zero);
+        self.b.def_var(rounds, zero);
         let (header, rest, fallback) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
         let split = f.body.iter().position(|st| returns_sum_of_itself(std::slice::from_ref(st), fid));
         let (before, after) = f.body.split_at(split.expect("checked by sums_itself"));
         let start = self.known.clone();
-        let mut s = Summing { fid, params: f.params.clone(), acc, header, fallback, first: true };
+        let mut s = Summing { fid, params: f.params.clone(), acc, rounds, header, fallback, first: true };
         self.summing = Some(s.clone());
         self.block(before);
         self.b.ins().jump(if returning_tests(before) { header } else { rest }, &[]);
@@ -2445,6 +2457,17 @@ impl<'a, 'b> Gen<'a, 'b> {
             let a = self.b.use_var(s.acc);
             let sum = self.b.ins().iadd(a, v);
             let mut bad = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, sum, 0);
+            // Rounds are counted where nothing else ends a runaway loop: in a small-argument version
+            // the arguments leave the bound first, and a count there made Fibonacci 1.4x as slow.
+            let counted = self.assume_small.is_none().then(|| {
+                let r = self.b.use_var(s.rounds);
+                let rounds = self.b.ins().iadd_imm_s(r, 1);
+                let past = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, rounds, SUMMED_ROUNDS);
+                (rounds, past)
+            });
+            if let Some((_, past)) = counted {
+                bad = self.b.ins().bor(bad, past);
+            }
             if let Some(bound) = bound {
                 // -bound <= x <= bound as the choice between versions tests it: x + bound <= 2 * bound.
                 let ints: Vec<Value> = s
@@ -2466,6 +2489,9 @@ impl<'a, 'b> Gen<'a, 'b> {
             self.b.switch_to_block(go);
             self.b.seal_block(go);
             self.b.def_var(s.acc, sum);
+            if let Some((rounds, _)) = counted {
+                self.b.def_var(s.rounds, rounds);
+            }
             let vars: Vec<Variable> = s.params.iter().flat_map(|p| self.vars[*p].clone()).collect();
             for (var, val) in vars.into_iter().zip(vals) {
                 self.b.def_var(var, val);
@@ -4813,6 +4839,9 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let f = if !known.is_empty() {
                     let id = self.be.special(self.program, *fid, known);
                     self.be.module.declare_func_in_func(id, self.b.func)
+                } else if self.plain && self.own == Some(*fid) {
+                    let plain = self.be.summed[fid];
+                    self.be.module.declare_func_in_func(plain, self.b.func)
                 } else if self.direct_small.contains(&(e as *const Expr)) || self.surely_small(*fid, call_args) {
                     let small = self.be.small[fid].0;
                     self.be.module.declare_func_in_func(small, self.b.func)

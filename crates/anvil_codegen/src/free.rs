@@ -3,8 +3,8 @@
 //! a test harness) to compile and link with its own hooks (runtime/anvil_embed.h).
 
 use crate::{c, compile, link, Compiled, Entry};
-use std::path::{Path, PathBuf};
 use anvil_front::ir::{Program, Ty};
+use std::path::{Path, PathBuf};
 
 /// The runtime as an embedder compiles it, the same bytes for every program; the header is
 /// written with the build's own settings first (see `header`).
@@ -35,10 +35,19 @@ pub const HOST_ONLY: &[(&str, &str)] = &[
 ];
 
 /// The C flags the generated code's meaning depends on (wrapping integers, no type-based alias
-/// assumptions, no fused multiply-adds, sqrt with no errno), for gcc and clang; and for MSVC,
-/// which Anvil's own tests on Windows build with.
-pub const REQUIRED_FLAGS: &[&str] =
-    &["-ffreestanding", "-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-math-errno", "-O2"];
+/// assumptions, no fused multiply-adds, sqrt with no errno), and those that keep it from needing a
+/// C library (no stack protector, which many Linux compilers turn on and which calls the C
+/// library's `__stack_chk_fail`), for gcc and clang; and for MSVC, which Anvil's own tests on
+/// Windows build with (`/GS-` is MSVC's stack protector).
+pub const REQUIRED_FLAGS: &[&str] = &[
+    "-ffreestanding",
+    "-fwrapv",
+    "-fno-strict-aliasing",
+    "-ffp-contract=off",
+    "-fno-math-errno",
+    "-fno-stack-protector",
+    "-O2",
+];
 pub const REQUIRED_FLAGS_MSVC: &[&str] = &["/O2", "/GS-", "/fp:precise"];
 
 /// A program built freestanding.
@@ -84,12 +93,15 @@ pub fn freestanding(program: &Program) -> Result<Freestanding, String> {
         let base = f.name.rsplit(['/', '\\']).next().unwrap_or(&f.name);
         let name = format!("c/{base}");
         if c_files.contains(&name) {
-            return Err(format!("two of the program's C files are named {base}; a freestanding build keeps them side by side"));
+            return Err(format!(
+                "two of the program's C files are named {base}; a freestanding build keeps them side by side"
+            ));
         }
         files.push((name.clone(), f.text.clone()));
         c_files.push(name);
     }
-    let mut hooks = vec!["anvil_embed_alloc", "anvil_embed_free", "anvil_embed_write", "anvil_embed_halt", "anvil_embed_context"];
+    let mut hooks =
+        vec!["anvil_embed_alloc", "anvil_embed_free", "anvil_embed_write", "anvil_embed_halt", "anvil_embed_context"];
     if clock {
         hooks.push("anvil_embed_clock_ns");
     }
@@ -109,7 +121,8 @@ pub fn freestanding(program: &Program) -> Result<Freestanding, String> {
 /// anvil_platform.h as this build writes it: the settings first, so the embedder needs no -D of its
 /// own; ANVIL_NO_CLOCK leaves out the one function that needs the clock hook.
 fn header(clock: bool) -> String {
-    let mut out = String::from("/* Written by anvil build --freestanding for this program. */\n#define ANVIL_FREESTANDING 1\n");
+    let mut out =
+        String::from("/* Written by anvil build --freestanding for this program. */\n#define ANVIL_FREESTANDING 1\n");
     if !clock {
         out.push_str("#define ANVIL_NO_CLOCK 1 /* the program never reads the clock: no clock hook needed */\n");
     }
@@ -308,6 +321,87 @@ int main(void) {
             lacking += !checker.is_empty() as usize;
         }
         assert!(seen > 200 && lacking > 30, "{seen} programs, {lacking} lacking something");
+    }
+
+    /// A freestanding build linked with no C library at all (`-nostdlib -static`) against
+    /// tests/freestanding/no_libc_start.c, whose hooks are raw system calls: before the link only
+    /// the hooks are undefined, and the program runs, with what it printed, its panic and its exit
+    /// code as a hosted build gives them.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn links_with_no_c_library_on_linux_and_runs() {
+        use anvil_front::span::SourceFile;
+        use std::process::Command;
+        const PROGRAMS: &[(&str, &str, &str, i32)] = &[
+            (
+                "fn apply(f: fn(i64) -> i64, x: i64) -> i64 {\n    return f(f(x));\n}\n\nfn main() uses io, clock {\n    \
+                 let add: fn(i64) -> i64 = fn(v: i64) -> i64 {\n        return v + 3;\n    };\n    var xs: [i64] = [];\n    \
+                 for i in 0..5 {\n        xs.push(i * i);\n    }\n    let ys: [i64] = xs.parallel_map(add);\n    \
+                 let s: str = \"ab\" + \"cd\";\n    let t0: i64 = clock_ns();\n    let t1: i64 = clock_ns();\n    \
+                 print(\"{apply(f: add, x: 1)} {xs.len()} {ys[4]} {s} {t1 - t0}\");\n}\n",
+                "7 5 19 abcd 1000000\n",
+                "",
+                0,
+            ),
+            (
+                "fn main() uses io {\n    print(\"before\");\n    let xs: [i64] = [1, 2];\n    let i: i64 = 5;\n    \
+                 print(xs[i]);\n}\n",
+                "before\n",
+                "panic: index 5 out of bounds for length 2 at p.anv:5:11\n",
+                101,
+            ),
+        ];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let run = |cmd: &mut Command| {
+            let out = cmd.output().unwrap_or_else(|e| panic!("cannot run {cmd:?}: {e}"));
+            assert!(out.status.success(), "{cmd:?}: {}", String::from_utf8_lossy(&out.stderr));
+            out
+        };
+        for (i, (source, stdout, stderr, code)) in PROGRAMS.iter().enumerate() {
+            let program = anvil_front::compile(&SourceFile::new("p.anv", *source)).expect("the program checks");
+            let built = freestanding(&program).unwrap();
+            let dir = std::env::temp_dir().join(format!("anvil_no_libc_{}_{i}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, text) in &built.files {
+                std::fs::write(dir.join(name), text).unwrap();
+            }
+            let mut objects = Vec::new();
+            for f in &built.c_files {
+                let object = dir.join(format!("{f}.o"));
+                run(Command::new("cc")
+                    .args(REQUIRED_FLAGS)
+                    .arg("-w")
+                    .arg("-I")
+                    .arg(&dir)
+                    .arg("-c")
+                    .arg(dir.join(f))
+                    .arg("-o")
+                    .arg(&object));
+                objects.push(object);
+            }
+            // The build's own C, linked together: what is left undefined is what the embedder gives.
+            let all = dir.join("all.o");
+            run(Command::new("ld").arg("-r").args(&objects).arg("-o").arg(&all));
+            let undefined = String::from_utf8(run(Command::new("nm").arg("-u").arg(&all)).stdout).unwrap();
+            let names: Vec<&str> = undefined.lines().filter_map(|l| l.split_whitespace().last()).collect();
+            assert!(names.iter().all(|n| built.hooks.contains(n)), "undefined beyond the hooks: {names:?}");
+            let start = dir.join("start.o");
+            run(Command::new("cc")
+                .args(REQUIRED_FLAGS)
+                .arg("-I")
+                .arg(&dir)
+                .arg("-c")
+                .arg(root.join("tests/freestanding/no_libc_start.c"))
+                .arg("-o")
+                .arg(&start));
+            let exe = dir.join("program");
+            run(Command::new("cc").args(["-nostdlib", "-static"]).arg(&all).arg(&start).arg("-o").arg(&exe));
+            let out = Command::new(&exe).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), *stdout, "program {i}");
+            assert_eq!(String::from_utf8_lossy(&out.stderr), *stderr, "program {i}");
+            assert_eq!(out.status.code(), Some(*code), "program {i}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

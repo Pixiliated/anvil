@@ -780,7 +780,9 @@ pub fn build(root: &Path, file: &str, out: Option<&str>, asm: bool, release: boo
 fn build_freestanding(root: &Path, file: &str, out: Option<&str>, asm: bool, release: bool) -> Report {
     // Freestanding chooses the runtime; --release, the backend: only the C one can be freestanding.
     if !release {
-        return Report::usage(format!("--freestanding builds through C: write `anvil build {file} --release --freestanding`"));
+        return Report::usage(format!(
+            "--freestanding builds through C: write `anvil build {file} --release --freestanding`"
+        ));
     }
     if asm {
         return Report::usage("--freestanding writes the program's C to its directory (program.c); leave out --asm");
@@ -823,16 +825,16 @@ fn build_freestanding(root: &Path, file: &str, out: Option<&str>, asm: bool, rel
     files.push(("build.json".into(), format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap())));
     for (name, text) in &files {
         let path = dir.join(name);
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&path, text));
+        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text));
         if let Err(e) = written {
             return failed(format!("cannot write {}: {e}", path.display()));
         }
     }
     let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
-    Report::ok(json!({ "ok": true, "output": dir.display().to_string(), "files": names, "build": manifest }), String::new())
+    Report::ok(
+        json!({ "ok": true, "output": dir.display().to_string(), "files": names, "build": manifest }),
+        String::new(),
+    )
 }
 
 /// The C functions of a program's extern declarations, built and loaded for the interpreter.

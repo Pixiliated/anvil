@@ -1875,7 +1875,8 @@ which declares the hooks the embedder defines (memory, output, the end of the pr
 core's runtime state, and the clock for a program that reads it) and the functions it calls
 (`anvil_run_main` among them), the program's own C files under `c/`, and `build.json`: the C files
 to compile, the hooks needed, and the C flags the generated code's meaning depends on (wrapping
-integers, no type-based alias assumptions, no fused multiply-adds). A freestanding build has no
+integers, no type-based alias assumptions, no fused multiply-adds) or that keep it from calling a C
+library (no stack protector). A freestanding build has no
 command line (`args`), environment variables (`env`), standard input (`read_line`, `read_stdin`) or
 file system (`read_file`, `read_bytes`, `write_file`, `write_bytes`, `list_dir`), nor yet an f64 as
 text (printing or interpolating one, `fixed`, `parse_f64`, an assertion comparing f64s, whose failure

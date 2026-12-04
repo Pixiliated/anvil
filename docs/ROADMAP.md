@@ -448,7 +448,7 @@ embedders: the runtime takes what it needs from a few hooks, and the corpus agre
 - [x] `export fn` in the root file, called from C and assembly by its own name (E0804-E0806)
 - [x] E0807 for what a freestanding build lacks: files, args, env, stdin, floats as text
 - [x] The corpus, fuzzing and the leak check on a freestanding backend through a host embedding
-- [ ] Linked with no libc on Linux x86-64: only the hooks are undefined, and the program runs
+- [x] Linked with no libc on Linux x86-64: only the hooks are undefined, and the program runs
 
 ## M106: Enums, match and what leaves (v0.107)
 - [x] selfhost/bodies.anv checks variants, `match` (arms of several variants, the fields each binds,

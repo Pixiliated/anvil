@@ -1038,15 +1038,39 @@ Short records of choices that are not obvious from the code. Newest last.
   programs (running out of stack, panics, exits, maps, closures, parallel_map, bytes, contracts),
   a project with the virtual clock, a skipped program and an unreachable helper, and six fuzz
   seeds. `anvil golden check --freestanding` before a release runs them all, as `--release` is.
-- **On Linux the embedding runs as on Windows; the summed recursion does not end with gcc.** With
+- **On Linux the embedding runs as on Windows; the summed recursion did not end with gcc.** With
   gcc 13 a program linked with anvil_embed_host.c gave the interpreter's output byte for byte, and
   a runaway recursion its stack-overflow panic, exit 101 (through the SIGSEGV handler on its own
   stack). But stack_overflow.anv (`return 1 + deep(n + 1)`) ran for minutes: the release backend
   sums such a function into a loop whose small-argument version first counts up to its bound, about
-  2^31 rounds, and the fallback for arguments past it calls the function again, through that count,
+  2^31 rounds, and the fallback for arguments past it called the function again, through that count,
   at every level of the recursion. MSVC works the count out without running it (0.76 s in all); gcc
-  runs it. The same C is a hosted release build's, so hosted release builds on Linux and macOS have
-  it too, from before this milestone; the Linux step of M107 fixes it, as it runs the corpus there.
+  runs it. The same C is a hosted release build's, so hosted release builds on Linux and macOS had
+  it too, from before this milestone.
+- **The copy a summing loop gives up to calls itself, and a loop with no bound gives up after
+  2^20 rounds.** The copy as written called the function, which chose a version and started a loop
+  again at each level: now its calls of itself go to itself, so the fallback recurses for real and
+  a small-argument loop runs to its bound once, not at every level. A loop whose arguments have no
+  bound (the version for large ones, or a function with no versions) summed a runaway recursion
+  until its sum overflowed, 2^63 rounds, where the program it stands for runs out of stack: past
+  2^20 rounds (a 64 MiB stack holds about a million of the smallest calls) it goes to the copy,
+  which gives the same total or runs out of stack as an unsummed build does. Counting rounds in
+  the small-argument version too made Fibonacci 1.4x as slow (906 ms against 641 ms of processor
+  time for fib(40)); counting only where nothing else bounds the loop, the two take the same time
+  (703 ms each). stack_overflow.anv now ends on Linux in 0.16 s, as on Windows, and every golden
+  still matches on the release backend. A small-argument recursion whose arguments never move
+  (`f(n) = 1 + f(n)`) still sums until it overflows, as before.
+- **No stack protector in a freestanding build.** Ubuntu's gcc turns it on by default, and each
+  protected function then calls the C library's `__stack_chk_fail`; `-fno-stack-protector` joins
+  the required flags (MSVC's `/GS-` was there already).
+- **Linked with no C library, by the repository's test.** tests/freestanding/no_libc_start.c is a
+  `_start` whose hooks are raw system calls and a static arena. The test (Linux x86-64 only, so CI
+  runs it on Ubuntu) builds two programs freestanding, compiles them with the required flags, checks
+  that what `ld -r` leaves undefined is only the hooks build.json names, links them `-nostdlib
+  -static`, and runs them: output, panic and exit code as a hosted build gives them. Run by hand
+  under WSL (no Rust there) it did all that; the test itself is checked on Windows only for compiling.
+- **The corpus on Linux, by hand.** Each of the 198 programs that build freestanding, compiled with
+  gcc 13, linked with the host embedding and run as a golden run, matched its golden byte for byte.
 - **No `anvil test --freestanding` yet.** A freestanding build holds main and the exports, not
   tests; running tests through the embedding needs a test entry in the freestanding build, which
   waits for an embedder that wants it.

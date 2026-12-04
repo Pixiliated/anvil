@@ -781,14 +781,8 @@ fn check_one(text: &str, seed: u64, release: bool, freestanding: bool) -> (&'sta
         backends.push((golden::Backend::Freestanding, "freestanding"));
     }
     for (backend, name) in backends {
-        let got = golden::built_as(
-            &native_program,
-            &scratch,
-            &format!("fuzz{seed}"),
-            &std::env::temp_dir(),
-            &none,
-            backend,
-        );
+        let got =
+            golden::built_as(&native_program, &scratch, &format!("fuzz{seed}"), &std::env::temp_dir(), &none, backend);
         let _ = std::fs::remove_dir_all(&scratch);
         match got {
             Err(e) => return ("error", format!("{name}: {e}")),

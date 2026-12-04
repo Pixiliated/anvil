@@ -572,10 +572,50 @@ pub struct Bodies {
 /// Why a function cannot have `name` as its C symbol, if it cannot: an export's name is one.
 fn c_name_taken(name: &str) -> Option<&'static str> {
     const KEYWORDS: &[&str] = &[
-        "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
-        "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
-        "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "bool",
-        "true", "false", "alignas", "alignof", "nullptr", "static_assert", "thread_local", "typeof", "asm",
+        "auto",
+        "break",
+        "case",
+        "char",
+        "const",
+        "continue",
+        "default",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "extern",
+        "float",
+        "for",
+        "goto",
+        "if",
+        "inline",
+        "int",
+        "long",
+        "register",
+        "restrict",
+        "return",
+        "short",
+        "signed",
+        "sizeof",
+        "static",
+        "struct",
+        "switch",
+        "typedef",
+        "union",
+        "unsigned",
+        "void",
+        "volatile",
+        "while",
+        "bool",
+        "true",
+        "false",
+        "alignas",
+        "alignof",
+        "nullptr",
+        "static_assert",
+        "thread_local",
+        "typeof",
+        "asm",
     ];
     Some(if name == "main" {
         "main is the C program's own entry"
@@ -585,7 +625,9 @@ fn c_name_taken(name: &str) -> Option<&'static str> {
         "a freestanding build's runtime defines the four memory functions C compilers call"
     } else if KEYWORDS.contains(&name) {
         "it is a C keyword"
-    } else if name.starts_with("__") || (name.starts_with('_') && name[1..].starts_with(|c: char| c.is_ascii_uppercase())) {
+    } else if name.starts_with("__")
+        || (name.starts_with('_') && name[1..].starts_with(|c: char| c.is_ascii_uppercase()))
+    {
         "C keeps names starting with two underscores, or one and a capital, for itself"
     } else {
         return None;
@@ -952,10 +994,10 @@ impl<'a> Checker<'a> {
                     );
                 }
                 ast::Item::Fn(f) if f.export.is_some() && !f.type_params.is_empty() => {
-                    self.err(
-                        Diagnostic::new("E0805", f.name.span, "an exported function cannot be generic")
-                            .note("C calls one function by one name: export a function for each type, calling the generic one", None),
-                    );
+                    self.err(Diagnostic::new("E0805", f.name.span, "an exported function cannot be generic").note(
+                        "C calls one function by one name: export a function for each type, calling the generic one",
+                        None,
+                    ));
                     generic_decls.push(GenericKind::Fn(f));
                 }
                 ast::Item::Fn(f) if !f.type_params.is_empty() => generic_decls.push(GenericKind::Fn(f)),
@@ -2721,10 +2763,10 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if d.receiver.is_some() {
-                self.err(
-                    Diagnostic::new("E0805", at, "a method cannot be exported")
-                        .note("C calls a function by one name with its arguments: export a function that calls the method", None),
-                );
+                self.err(Diagnostic::new("E0805", at, "a method cannot be exported").note(
+                    "C calls a function by one name with its arguments: export a function that calls the method",
+                    None,
+                ));
                 continue;
             }
             let id = self.sigs.iter().position(|s| s.module == self.module && s.span == d.name.span).unwrap();
@@ -2734,8 +2776,10 @@ impl<'a> Checker<'a> {
                 if !crosses(&ty) {
                     let t = self.show(&ty);
                     self.err(
-                        Diagnostic::new("E0804", p.ty.span, format!("C cannot pass {t} to an exported function"))
-                            .note("exported functions take and return i64 and f64 (with any unit), as extern functions do", None),
+                        Diagnostic::new("E0804", p.ty.span, format!("C cannot pass {t} to an exported function")).note(
+                            "exported functions take and return i64 and f64 (with any unit), as extern functions do",
+                            None,
+                        ),
                     );
                 }
             }
@@ -2743,14 +2787,25 @@ impl<'a> Checker<'a> {
             if !crosses(&ret) && ret != Ty::Void {
                 let t = self.show(&ret);
                 self.err(
-                    Diagnostic::new("E0804", d.ret.as_ref().unwrap().span, format!("an exported function cannot return {t} to C"))
-                        .note("exported functions take and return i64 and f64 (with any unit), as extern functions do", None),
+                    Diagnostic::new(
+                        "E0804",
+                        d.ret.as_ref().unwrap().span,
+                        format!("an exported function cannot return {t} to C"),
+                    )
+                    .note(
+                        "exported functions take and return i64 and f64 (with any unit), as extern functions do",
+                        None,
+                    ),
                 );
             }
             if let Some(why) = c_name_taken(&d.name.name) {
                 self.err(
-                    Diagnostic::new("E0806", d.name.span, format!("`{}` cannot be an exported function's name", d.name.name))
-                        .note(format!("its name is its C symbol, and {why}"), None),
+                    Diagnostic::new(
+                        "E0806",
+                        d.name.span,
+                        format!("`{}` cannot be an exported function's name", d.name.name),
+                    )
+                    .note(format!("its name is its C symbol, and {why}"), None),
                 );
             }
             self.exported.push(id);
