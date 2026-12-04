@@ -942,10 +942,10 @@ Short records of choices that are not obvious from the code. Newest last.
   then anvil_free.c leaves out the one function that calls the clock hook, which build.json leaves
   out of `hooks`. Which runtime functions a program calls comes from its code, not from its
   effects, so `uses clock` with no call needs no clock.
-- **Until E0807, the build refuses what a freestanding build lacks.** A program calling a runtime
-  function only anvil_host.c defines (`HOST_ONLY`: floats as text, args, env, stdin, files) is an
-  error naming those features, and nothing is written; a link would otherwise fail later, far from
-  the cause. A test checks that every function the generated code may call is defined by the
+- **Until E0807, the build refused what a freestanding build lacks.** A program calling a runtime
+  function only anvil_host.c defines (`HOST_ONLY`: floats as text, args, env, stdin, files) was an
+  error naming those features, and nothing was written; a link would otherwise fail later, far from
+  the cause. It stays as the backstop behind E0807. A test checks that every function the generated code may call is defined by the
   freestanding runtime or listed as host-only. Of the 234 corpus programs 198 build; 36 are refused,
   31 of them for floats as text alone, which A1b gives back.
 - **Checked against hosted release builds, all 198.** Each was compiled with MSVC and linked with
@@ -990,6 +990,30 @@ Short records of choices that are not obvious from the code. Newest last.
   check found the hosted runtime did not build with gcc 13 at all, before this milestone too:
   helper_main loops forever and has no `return`, which gcc's -Wreturn-type rejects in C. It returns
   NULL after the loop now, outside Windows only, where MSVC would call the line unreachable.
+- **The checker records what only a hosted build has; the build decides it is an error.** Every
+  program's IR carries each use (`host_only`: where, what, what it needs), found where the checker
+  builds the call or sees an f64 shown as text. `anvil check --freestanding` and the freestanding
+  build turn them into E0807, one per place; any other check or build ignores them. So the checker
+  takes no build mode, the same program checks the same way everywhere, and the uses are there for
+  whatever else wants them (the outline, an agent).
+- **E0807 is per use, at the use.** The backstop could say only that a program uses files somewhere;
+  the error points at each `read_file`, each `"{x}"` of an f64, each assertion comparing f64s (whose
+  failure shows both sides as text). It has no fix: a replacement depends on the program.
+- **A generic's use is found in its instances.** A body is checked once with `T` abstract, where
+  `"{x}"` shows no f64, then again quietly for each instance, where it may. Uses are recorded quietly
+  too, once per place, so `show(2.5)` reports `"<{x}>"` in `show`'s body with a note naming
+  `show[f64]` and where it is used, and `show(3)` alone reports nothing. A quiet trial check (a
+  receiver's type learned before the call is checked) can only record a use the real check records
+  again.
+- **Only what the build holds is an error.** A freestanding build compiles main, the exports and
+  the functions they reach, and no tests. So each use records its function (none in a test), and
+  E0807 is reported for uses in functions reachable from those entries through calls and function
+  values. A first version reported every use in the source, and the exports test, whose test block
+  asserts on an f64, stopped building: a helper only tests call, or a test's own assertion, is the
+  hosted test runner's business.
+- **The checker and the backstop are held to agree.** A test compiles every corpus program both
+  ways and compares the features E0807 reports with those the generated code imports: the same for
+  all of them, so neither misses what the other sees.
 
 ## M106
 

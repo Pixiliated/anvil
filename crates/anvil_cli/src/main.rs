@@ -132,7 +132,7 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
     let input =
         |own_stdin: bool| ProgramInput { args: p.rest.clone(), file: text("input").map(String::from), own_stdin };
     Ok(match p.command.name {
-        "check" => anvil_ops::check(root, file),
+        "check" => anvil_ops::check(root, file, p.options.contains_key("freestanding")),
         "run" => anvil_ops::run(root, file, steps, &input(true), (&mut std::io::stdout(), &mut std::io::stderr())),
         "build" => {
             let out = p.options.get("out").and_then(|v| v.as_deref());

@@ -1,0 +1,14 @@
+// expect: E0807
+// check: --freestanding
+fn main() -> i64 uses io, fs {
+    let words: [str] = args();
+    let _home: Option[str] = env("HOME");
+    let _line: Option[str] = read_line();
+    let _input: bytes = read_stdin();
+    let _text: Result[str, FileError] = read_file("notes.txt");
+    let _data: Result[bytes, FileError] = read_bytes("notes.txt");
+    let _wrote: Result[i64, FileError] = write_file(path: "out.txt", text: "hi");
+    let _put: Result[i64, FileError] = write_bytes(path: "out.bin", data: b"hi");
+    let _names: Result[[str], FileError] = list_dir(".");
+    return words.len();
+}

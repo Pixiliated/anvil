@@ -992,6 +992,7 @@ impl<'a> Checker<'a> {
             let binding = self.binding(g, &p.args);
             let saved = std::mem::replace(&mut self.type_params, binding);
             let before = self.quiet_errors.len();
+            let host_before = self.host_only.len();
             self.quiet += 1;
             let outer = std::mem::replace(&mut self.inst_level, p.level);
             let mut f = if p.level > MAX_DEPTH { None } else { Some(self.func_at(d, p.id)) };
@@ -1011,6 +1012,9 @@ impl<'a> Checker<'a> {
                     let site = srcs[p.site.0].site(p.site.1);
                     for d in errors {
                         self.diags.push(d.note(format!("in `{label}`, used at {site}"), None));
+                    }
+                    for h in &mut self.host_only[host_before..] {
+                        h.instance = Some(format!("in `{label}`, used at {site}"));
                     }
                     f.name = label;
                     f.instance = true;

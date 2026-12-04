@@ -59,6 +59,39 @@ pub fn compile_with(src: &SourceFile, load: Load) -> (Vec<SourceFile>, Result<ir
     }
 }
 
+/// The uses of what only a hosted build has in what a freestanding build of `program` holds:
+/// `main`, the exports, and what they reach (tests are left out). Once per place, in order.
+pub fn freestanding_uses(program: &ir::Program) -> Vec<&ir::HostUse> {
+    let built = ir::reachable(program, program.main.into_iter().chain(program.exported.iter().copied()));
+    let mut uses: Vec<&ir::HostUse> = program.host_only.iter().filter(|h| h.func.is_some_and(|f| built[f])).collect();
+    // A generic's place is used by each instance that has it: once, with the first instance.
+    uses.sort_by_key(|h| (h.file, h.span.start, h.span.end));
+    uses.dedup_by_key(|h| (h.file, h.span));
+    uses
+}
+
+/// What a freestanding build of `program` does not have: an E0807 for each of its
+/// `freestanding_uses`; empty when it builds freestanding. `anvil check --freestanding` and the
+/// freestanding build report these after the program's other checks pass.
+pub fn freestanding_errors(program: &ir::Program) -> Vec<Diagnostic> {
+    freestanding_uses(program)
+        .iter()
+        .map(|h| {
+            let yet = if h.feature == "floats as text" { " yet" } else { "" };
+            let mut d = Diagnostic::new(
+                "E0807",
+                h.span,
+                format!("{} needs {}, which a freestanding build does not have{yet}", h.what, h.needs),
+            );
+            d.file = h.file;
+            match &h.instance {
+                Some(note) => d.note(note.clone(), None),
+                None => d,
+            }
+        })
+        .collect()
+}
+
 /// A program that compiled, and its layout errors (E0110), if any.
 pub type Unlaid = (ir::Program, Vec<Diagnostic>);
 

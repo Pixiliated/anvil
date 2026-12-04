@@ -1375,7 +1375,9 @@ came within 1.6x, 1.1x and 1.2x of Rust, from 2.6x, 1.7x and 2.0x.
 ## Tooling
 
 ```
-anvil check   file.anv                 type-check
+anvil check   file.anv [--freestanding]
+                                       type-check; --freestanding also reports what a
+                                       freestanding build does not have (E0807)
 anvil run     file.anv [--max-steps N] [--input FILE] [-- ARGS...]
                                        interpret (the reference semantics)
 anvil build   file.anv [-o out] [--asm] [--release]  (-o names the executable; its directory is
@@ -1874,7 +1876,14 @@ core's runtime state, and the clock for a program that reads it) and the functio
 (`anvil_run_main` among them), the program's own C files under `c/`, and `build.json`: the C files
 to compile, the hooks needed, and the C flags the generated code's meaning depends on (wrapping
 integers, no type-based alias assumptions, no fused multiply-adds). A freestanding build has no
-files, `args`, `env`, stdin or floats as text: a program that uses one is an error naming it.
+command line (`args`), environment variables (`env`), standard input (`read_line`, `read_stdin`) or
+file system (`read_file`, `read_bytes`, `write_file`, `write_bytes`, `list_dir`), nor yet an f64 as
+text (printing or interpolating one, `fixed`, `parse_f64`, an assertion comparing f64s, whose failure
+shows both sides): each use in main, an export, or a function they reach is error E0807, where it
+is, and nothing is written. Tests, and functions only tests reach, are not in the build. In a generic
+function, a use that is one only when a type parameter is f64 (`"{x}"` for `x: T`) is reported in
+its body with a note naming the instance and where it is used. `anvil check --freestanding` reports
+the same without building.
 `parallel_map` runs its elements in order on the calling core, with the same result.
 
 The interpreter and the native compiler must agree exactly: same stdout, same panic message,

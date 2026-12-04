@@ -73,7 +73,12 @@ pub const CLI_ONLY_COMMANDS: &[(&str, &str)] = &[
 ];
 
 pub const COMMANDS: &[Command] = &[
-    Command { name: "check", positionals: &["file"], options: &[], summary: "type-check a file" },
+    Command {
+        name: "check",
+        positionals: &["file"],
+        options: &[("freestanding", "", "also report what a freestanding build does not have (E0807)")],
+        summary: "type-check a file",
+    },
     Command {
         name: "run",
         positionals: &["file", "args*"],
@@ -612,13 +617,22 @@ macro_rules! try_report {
     };
 }
 
-pub fn check(root: &Path, file: &str) -> Report {
-    check_in(Files::disk(root), file)
+pub fn check(root: &Path, file: &str, freestanding: bool) -> Report {
+    check_files(Files::disk(root), file, freestanding)
 }
 
 pub fn check_in(files: Files, file: &str) -> Report {
+    check_files(files, file, false)
+}
+
+/// `check`; `freestanding` also reports, once the program checks, what a freestanding build of
+/// it does not have (E0807).
+fn check_files(files: Files, file: &str, freestanding: bool) -> Report {
     let src = try_report!(files.load(file));
     match anvil_front::compile_with(&src, &files.loader()) {
+        (sources, Ok(program)) if freestanding && !anvil_front::freestanding_uses(&program).is_empty() => {
+            diagnostics(&sources, &anvil_front::freestanding_errors(&program))
+        }
         // One line, so a check that passed is told from one that did not run.
         (_, Ok(_)) => {
             use anvil_front::ast::Item;
@@ -766,6 +780,12 @@ fn build_freestanding(root: &Path, file: &str, out: Option<&str>, asm: bool, rel
         return Report::usage("--freestanding writes the program's C to its directory (program.c); leave out --asm");
     }
     let (_, program) = try_report!(with_main(root, file));
+    // What it lacks, where it is used, before anything is written (E0807).
+    if !anvil_front::freestanding_uses(&program).is_empty() {
+        let src = try_report!(load(root, file));
+        let (sources, _) = anvil_front::compile_with(&src, &loader(root));
+        return diagnostics(&sources, &anvil_front::freestanding_errors(&program));
+    }
     let dir: PathBuf = match out {
         Some(o) => root.join(o),
         None => {

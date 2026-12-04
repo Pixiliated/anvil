@@ -207,7 +207,8 @@ fn freestanding_builds_write_the_c_the_runtime_and_what_they_need() {
     let out = p.anvil(&["build", "src/float.anv", "--release", "--freestanding", "-o", "out/float"]);
     assert_eq!(out.status.code(), Some(1));
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("cannot be built freestanding: it uses floats as text and files"), "{said}");
+    assert!(said.contains("error[E0807]: `print` of an f64 needs f64 formatting"), "{said}");
+    assert!(said.contains("error[E0807]: `write_file` needs a file system"), "{said}");
     assert!(!p.0.join("out/float").exists());
     // Freestanding chooses the runtime; only the C backend has one.
     let out = p.anvil(&["build", "src/hello.anv", "--freestanding"]);
@@ -262,13 +263,39 @@ fn every_corpus_program_builds_freestanding_or_says_what_it_lacks() {
             assert!(out_dir.join("program.c").is_file() && out_dir.join("build.json").is_file(), "{program}");
             built += 1;
         } else {
-            assert!(said.contains("cannot be built freestanding: it uses "), "{program}: {said}");
+            // The checker says where (E0807), and nothing is written.
+            assert!(said.contains("error[E0807]: "), "{program}: {said}");
+            assert!(!out_dir.exists(), "{program}");
             refused += 1;
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
     // Most of the corpus is arithmetic, text and collections, which a freestanding build has.
     assert!(built > 3 * refused, "{built} built, {refused} refused");
+}
+
+#[test]
+fn freestanding_checks_report_each_use_of_what_the_build_lacks() {
+    let lines = |file: &str| -> Vec<u64> {
+        let (ok, v) = check_json_with(file, &["--freestanding"]);
+        assert!(!ok, "{file}: {v}");
+        let ds = v["diagnostics"].as_array().unwrap();
+        assert!(ds.iter().all(|d| d["code"] == "E0807"), "{file}: {v}");
+        ds.iter().map(|d| d["range"]["start"]["line"].as_u64().unwrap()).collect()
+    };
+    // Every call of args, env, read_line, read_stdin and the five file functions.
+    assert_eq!(lines("tests/errors/E0807_host_only.anv"), (4..=12).collect::<Vec<_>>());
+    // print, eprint, interpolation, fixed, parse_f64 and an assertion's sides; and the generic's
+    // `"{x}"` once, for `show(x)`, not for `show(3)`. Not `label`, which only a test calls, nor the
+    // test's own assertion: a freestanding build holds main and what it reaches.
+    assert_eq!(lines("tests/errors/E0807_float_text.anv"), [4, 9, 10, 11, 12, 13, 14]);
+    let (_, v) = check_json_with("tests/errors/E0807_float_text.anv", &["--freestanding"]);
+    let note = &v["diagnostics"][0]["notes"][0]["message"];
+    assert!(note.as_str().unwrap().starts_with("in `show[f64]`, used at "), "{v}");
+    // A hosted build has them all.
+    assert!(check_json("tests/errors/E0807_host_only.anv").0);
+    let out = anvil(&["check", "tests/errors/E0807_float_text.anv"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]
@@ -332,7 +359,12 @@ fn release_builds_leave_out_the_checks_that_cannot_fail() {
 }
 
 fn check_json(path: &str) -> (bool, serde_json::Value) {
-    let out = anvil(&["check", path, "--json"]);
+    check_json_with(path, &[])
+}
+
+/// `check_json` with more options, as an error file's `// check:` header gives them.
+fn check_json_with(path: &str, options: &[&str]) -> (bool, serde_json::Value) {
+    let out = anvil(&[&["check", path, "--json"], options].concat());
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
         panic!("{path}: check --json printed invalid JSON ({e}): {}", String::from_utf8_lossy(&out.stdout))
     });
@@ -377,7 +409,9 @@ fn errors_have_expected_codes_and_fixes_resolve() {
     for rel in files("tests/errors") {
         let text = std::fs::read_to_string(root().join(&rel)).unwrap();
         let want: BTreeSet<&str> = header(&text, "expect").expect("missing // expect:").split_whitespace().collect();
-        let (ok, json) = check_json(&rel);
+        // What only a freestanding build lacks (E0807) is checked with `// check: --freestanding`.
+        let options: Vec<&str> = header(&text, "check").unwrap_or("").split_whitespace().collect();
+        let (ok, json) = check_json_with(&rel, &options);
         if ok {
             problems.push(format!("{rel}: checked cleanly, expected {want:?}"));
             continue;

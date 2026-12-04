@@ -446,6 +446,16 @@ pub fn explain(code: &str) -> Option<&'static str> {
                     defines them), a C keyword, a name C keeps for itself (__x, _X), or the name of an \
                     extern function, whose C symbol it would be twice. Rename the function."
         }
+        "E0807" => {
+            "Something a freestanding build does not have (`anvil build --release --freestanding`, \
+                    `anvil check --freestanding`): with no operating system beneath it there is no command \
+                    line (`args`), no environment variables (`env`), no standard input (`read_line`, \
+                    `read_stdin`) and no file system (`read_file`, `read_bytes`, `write_file`, \
+                    `write_bytes`, `list_dir`); nor yet an f64 as text (interpolating or printing one, \
+                    `fixed`, `parse_f64`, an assertion comparing f64s). Which replacement is right depends \
+                    on the program: take the value from the embedder through an extern function, print \
+                    an i64 (thousandths, say) in place of an f64, or leave that part to a hosted build."
+        }
         "E0500" => {
             "Unknown lint in an allow. `allow LINT \"reason\"` names one of the lints that \
                     `anvil explain` lists after the error codes."
@@ -526,5 +536,5 @@ pub const ALL_CODES: &[&str] = &[
     "E0404", "E0405", "E0406", "E0407", "E0408", "E0410", "E0411", "E0412", "E0413", "E0414", "E0415", "E0416",
     "E0417", "E0500", "E0501", "E0502", "E0601", "E0602", "E0603", "E0604", "E0605", "E0606", "E0607", "E0700",
     "E0701", "E0702", "E0703", "E0704", "E0800", "E0801", "E0802", "E0803",
-    "E0804", "E0805", "E0806",
+    "E0804", "E0805", "E0806", "E0807",
 ];

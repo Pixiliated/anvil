@@ -256,6 +256,9 @@ pub struct Program {
     pub main: Option<FuncId>,
     /// The root's `export fn`s in the order written: functions C and assembly call by their names.
     pub exported: Vec<FuncId>,
+    /// What the program uses that only a hosted build has, where it is used, once each: a
+    /// freestanding build reports each as E0807 (`freestanding_errors`).
+    pub host_only: Vec<HostUse>,
     /// The program's files: the root first, then each imported module. Functions from a module
     /// are named `module.name`.
     pub modules: Vec<String>,
@@ -275,6 +278,28 @@ pub struct Program {
     /// `lines`): every path writes the local before reading it. Found only with `lines`;
     /// `mutate` leaves such a value alone, as changing it changes nothing.
     pub dead_inits: Vec<(String, usize)>,
+}
+
+/// A use of something only a hosted build has: command-line arguments, environment variables,
+/// standard input, files, or an f64 as text (docs/SPEC.md, "Freestanding builds").
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostUse {
+    /// The file it is in, as `Diagnostic::file` counts them, and where.
+    pub file: usize,
+    pub span: Span,
+    /// The function it is in (an instance's, in a generic function); None in a test, which a
+    /// freestanding build leaves out, as it does every function its entries do not reach.
+    pub func: Option<FuncId>,
+    /// What is used, as an error names it: "`args`", "printing an f64".
+    pub what: String,
+    /// What it needs that a freestanding build has none of: "a command line".
+    pub needs: &'static str,
+    /// Its kind, as the freestanding build's list of host-only runtime functions names it:
+    /// "args", "env", "stdin", "files" or "floats as text".
+    pub feature: &'static str,
+    /// In an instance of a generic function, which instance and where it is used: a `T` that is
+    /// f64 there makes the body's `"{x}"` an f64 as text.
+    pub instance: Option<String>,
 }
 
 /// An argument read from a variable or a place in one (see `moves`).
@@ -953,6 +978,83 @@ macro_rules! children_fn {
 }
 children_fn!(children);
 children_fn!(children_mut, mut);
+
+/// The functions reachable from `roots` through calls and function values: what a build of those
+/// entries holds. Contracts count as their function's own code.
+pub fn reachable(program: &Program, roots: impl IntoIterator<Item = FuncId>) -> Vec<bool> {
+    fn expr(e: &Expr, out: &mut Vec<FuncId>) {
+        match &e.kind {
+            ExprKind::Call(f, ..) | ExprKind::FnRef(f) | ExprKind::Closure { func: f, .. } => out.push(*f),
+            _ => {}
+        }
+        for c in children(e) {
+            expr(c, out);
+        }
+    }
+    fn steps(path: &[Step], out: &mut Vec<FuncId>) {
+        for s in path {
+            if let Step::Index { index, .. } = s {
+                expr(index, out);
+            }
+        }
+    }
+    fn stmts(body: &[Stmt], out: &mut Vec<FuncId>) {
+        for s in body {
+            match s {
+                Stmt::Let(_, e) | Stmt::Expr(e) | Stmt::Return(Some(e)) => expr(e, out),
+                Stmt::Assign(_, path, e, _) => {
+                    steps(path, out);
+                    expr(e, out);
+                }
+                Stmt::If(c, a, b) => {
+                    expr(c, out);
+                    stmts(a, out);
+                    stmts(b, out);
+                }
+                Stmt::While(c, body) => {
+                    expr(c, out);
+                    stmts(body, out);
+                }
+                Stmt::For(_, from, to, body) => {
+                    expr(from, out);
+                    expr(to, out);
+                    stmts(body, out);
+                }
+                Stmt::ForEach { iter, body, .. } => {
+                    expr(iter, out);
+                    stmts(body, out);
+                }
+                Stmt::Match { scrutinee, arms, .. } => {
+                    expr(scrutinee, out);
+                    for a in arms {
+                        stmts(&a.body, out);
+                    }
+                }
+                Stmt::Return(None)
+                | Stmt::Break
+                | Stmt::Continue
+                | Stmt::Reached(_)
+                | Stmt::Drop(_)
+                | Stmt::Line(_) => {}
+            }
+        }
+    }
+    let mut seen = vec![false; program.funcs.len()];
+    let mut todo: Vec<FuncId> = roots.into_iter().collect();
+    while let Some(f) = todo.pop() {
+        if std::mem::replace(&mut seen[f], true) {
+            continue;
+        }
+        let func = &program.funcs[f];
+        let mut out = Vec::new();
+        stmts(&func.body, &mut out);
+        for c in func.requires.iter().chain(&func.ensures) {
+            expr(&c.expr, &mut out);
+        }
+        todo.extend(out.into_iter().filter(|g| !seen[*g]));
+    }
+    seen
+}
 
 /// `l = l + a + b + ...` on a str or bytes local, where no part reads `l`: the parts to append,
 /// in order. Both backends append them in place when `l` holds the only reference to its text,

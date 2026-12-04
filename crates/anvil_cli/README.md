@@ -165,7 +165,7 @@ target/release/anvil build examples/orders.anv -o orders.exe
 
 | Command | Does |
 |---|---|
-| `anvil check f.anv` | type-check |
+| `anvil check f.anv [--freestanding]` | type-check; `--freestanding` also reports what a freestanding build lacks |
 | `anvil run f.anv [--max-steps N]` | interpret `main` |
 | `anvil build f.anv [-o out.exe] [--asm] [--release] [--freestanding]` | compile to a native executable; `--release` for the fastest one; `--freestanding` writes C for no OS or C library to a directory |
 | `anvil test f.anv [--native] [--cases N]` | run `test` blocks, property tests on generated inputs |

@@ -67,6 +67,15 @@ pub struct FileArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct CheckArgs {
+    /// Path of the .anv file, relative to the server's root or absolute.
+    pub file: String,
+    /// Also report what a freestanding build does not have (E0807).
+    pub freestanding: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RunArgs {
     /// Path of the .anv file, relative to the server's root or absolute.
     pub file: String,
@@ -458,8 +467,8 @@ impl AnvilServer {
 #[tool_router]
 impl AnvilServer {
     #[tool(description = "Type-check a file. Errors come back with codes, ranges and typed fixes.")]
-    async fn check(&self, Parameters(a): Parameters<FileArgs>) -> Result<CallToolResult, ErrorData> {
-        self.op(move |root| anvil_ops::check(root, &a.file)).await
+    async fn check(&self, Parameters(a): Parameters<CheckArgs>) -> Result<CallToolResult, ErrorData> {
+        self.op(move |root| anvil_ops::check(root, &a.file, a.freestanding.unwrap_or(false))).await
     }
 
     #[tool(description = "Interpret main (the reference semantics) and return its stdout and exit code. \

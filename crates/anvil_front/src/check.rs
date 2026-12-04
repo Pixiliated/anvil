@@ -271,6 +271,10 @@ pub struct Checker<'a> {
     exports: Vec<Option<Exports>>,
     /// The root's `export fn`s, in the order written: what C and assembly call by name.
     exported: Vec<FuncId>,
+    /// What only a hosted build has, where it is used (`note_host`).
+    host_only: Vec<HostUse>,
+    /// The function whose body is being checked; None in a test.
+    current_fn: Option<FuncId>,
     /// Names the current module imports: (where the import names it, which import item).
     imported: HashMap<String, (Span, usize)>,
     /// Imported names the current module has used.
@@ -445,6 +449,8 @@ impl<'a> Checker<'a> {
             module: 0,
             exports: vec![None; modules.len()],
             exported: Vec::new(),
+            host_only: Vec::new(),
+            current_fn: None,
             imported: HashMap::new(),
             touched: RefCell::new(HashSet::new()),
             failed_imports: HashSet::new(),
@@ -669,6 +675,7 @@ pub fn analyze_modules(modules: &[Module<'_>], order: &[usize], keep_lines: bool
         tests,
         main,
         exported: c.exported.clone(),
+        host_only: c.host_only.clone(),
         modules: modules.iter().map(|m| m.src.name.clone()).collect(),
         generic_fns,
         c_files: c.c_files.clone(),
@@ -731,6 +738,24 @@ pub fn closest<'b>(name: &str, candidates: impl Iterator<Item = &'b String>) -> 
 }
 
 impl<'a> Checker<'a> {
+    /// Records a use of what only a hosted build has, once per place and function: checked
+    /// quietly too, so an instance of a generic function, whose `T` may be f64, records what its
+    /// body uses. A test's uses, and a generic body's checked abstractly (its id is let go), are
+    /// in no function.
+    fn note_host(&mut self, span: Span, what: impl Into<String>, needs: &'static str, feature: &'static str) {
+        let (file, func) = (self.module, if self.abstract_body { None } else { self.current_fn });
+        if !self.host_only.iter().any(|h| h.file == file && h.span == span && h.func == func) {
+            self.host_only.push(HostUse { file, span, func, what: what.into(), needs, feature, instance: None });
+        }
+    }
+
+    /// `note_host` for an f64 shown as text by `what` (interpolation, print, an assertion).
+    fn note_float_text(&mut self, span: Span, ty: &Ty, what: &str) {
+        if matches!(ty, Ty::F64(_)) {
+            self.note_host(span, what, "f64 formatting", "floats as text");
+        }
+    }
+
     fn err(&mut self, mut d: Diagnostic) {
         d.file = self.module;
         if self.quiet > 0 {
@@ -2841,6 +2866,13 @@ impl<'a> Checker<'a> {
 
     /// Checks the body of `d` against signature `id` (an instance's, for a generic function).
     fn func_at(&mut self, d: &ast::FnDecl, id: FuncId) -> Func {
+        let was = self.current_fn.replace(id);
+        let f = self.func_body(d, id);
+        self.current_fn = was;
+        f
+    }
+
+    fn func_body(&mut self, d: &ast::FnDecl, id: FuncId) -> Func {
         let ret = self.sigs[id].ret.clone();
         let effects = self.sigs[id].effects;
         let mut b = self.new_body(ret.clone(), effects, &d.uses, d.uses_span, d.uses_insert, d.noalloc);
@@ -4626,6 +4658,7 @@ impl<'a> Checker<'a> {
                                     format!("{t} has no text form; only i64, f64, bool and str can be interpolated"),
                                 ));
                             }
+                            self.note_float_text(pe.span, &x.ty, "interpolating an f64");
                             out.push(x);
                         }
                     }
@@ -5422,6 +5455,9 @@ impl<'a> Checker<'a> {
             "read_file" | "read_bytes" => self.note_effect(b, Effect::Fs, callee.span, &format!("`{name}`")),
             _ => {}
         }
+        if let Some((needs, feature)) = host_needs(name) {
+            self.note_host(callee.span, format!("`{name}`"), needs, feature);
+        }
         if matches!(
             name,
             "args" | "read_line" | "read_stdin" | "read_file" | "read_bytes" | "bytes_of" | "env" | "list_dir"
@@ -5474,6 +5510,7 @@ impl<'a> Checker<'a> {
                 );
                 return Self::err_expr();
             }
+            self.note_float_text(args[0].value.span, &vals[0].ty, &format!("`{name}` of an f64"));
             let b = if name == "print" { Builtin::Print } else { Builtin::EPrint };
             return Expr { kind: ExprKind::Builtin(b, vals), ty: Ty::Void };
         }
@@ -5532,6 +5569,9 @@ impl<'a> Checker<'a> {
                         } else {
                             format!("assertion failed at {site}: {text}")
                         };
+                        if let ExprKind::Cmp(_, l, _) = &x.kind {
+                            self.note_float_text(a.span, &l.ty, "an assertion comparing f64s");
+                        }
                         assert_one(message, x)
                     })
                     .collect();
@@ -5657,6 +5697,9 @@ impl<'a> Checker<'a> {
     fn write_file(&mut self, b: &mut Body, e: &ast::Expr, callee: &ast::Ident, args: &[ast::Arg]) -> Expr {
         let name = callee.name.as_str();
         self.note_effect(b, Effect::Fs, callee.span, &format!("`{name}`"));
+        if let Some((needs, feature)) = host_needs(name) {
+            self.note_host(callee.span, format!("`{name}`"), needs, feature);
+        }
         let (content, builtin) = if name == "write_file" {
             (("text", Ty::Str), Builtin::WriteFile)
         } else {
@@ -6062,6 +6105,10 @@ impl<'a> Checker<'a> {
             self.note_alloc(b, e.span, "`parallel_map`");
             return Expr { kind: ExprKind::Builtin(Builtin::ParallelMap, vec![x, f]), ty: Ty::Array(Box::new(ret)) };
         }
+        if let ("fixed", Ty::F64(_)) | ("parse_f64", Ty::Str) = (m, &x.ty) {
+            let needs = if m == "fixed" { "f64 formatting" } else { "f64 parsing" };
+            self.note_host(method.span, format!("`{m}`"), needs, "floats as text");
+        }
         let (builtin, ty) = match (m, x.ty.clone()) {
             ("len", Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(..)) => (Builtin::Len, Ty::I64),
             ("to_upper", Ty::Str) => (Builtin::StrUpper, Ty::Str),
@@ -6446,6 +6493,18 @@ fn and_parts<'a>(a: &'a ast::Expr, x: Expr, out: &mut Vec<(&'a ast::Expr, Expr)>
         }
         (_, kind) => out.push((a, Expr { kind, ty: x.ty })),
     }
+}
+
+/// What a built-in function needs that only a hosted build has, and the kind of that need
+/// (`HostUse`); None for what a freestanding build has too.
+fn host_needs(name: &str) -> Option<(&'static str, &'static str)> {
+    Some(match name {
+        "args" => ("a command line", "args"),
+        "env" => ("environment variables", "env"),
+        "read_line" | "read_stdin" => ("standard input", "stdin"),
+        "read_file" | "read_bytes" | "write_file" | "write_bytes" | "list_dir" => ("a file system", "files"),
+        _ => return None,
+    })
 }
 
 /// An assert of one condition; a comparison shows both sides when it fails.

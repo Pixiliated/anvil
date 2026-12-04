@@ -46,13 +46,15 @@ pub struct Freestanding {
     pub c_files: Vec<String>,
     /// The hooks the embedder must define (anvil_embed.h); anvil_embed_context is not needed
     /// with -DANVIL_ONE_CONTEXT.
-    pub hooks: Vec<&'static str>,    /// Each `export fn`: its name (its C symbol), its parameters' types and its result's, as C
+    pub hooks: Vec<&'static str>,
+    /// Each `export fn`: its name (its C symbol), its parameters' types and its result's, as C
     /// sees them ("i64" or "f64"; no result is None).
     pub exports: Vec<(String, Vec<&'static str>, Option<&'static str>)>,
 }
 
 /// Builds `program`'s main freestanding. A program that uses what only a hosted build has is an
-/// error naming those features.
+/// error naming those features: the checker reports each use as E0807 first
+/// (`anvil_front::freestanding_errors`), so this is the backstop, which a test holds to agree.
 pub fn freestanding(program: &Program) -> Result<Freestanding, String> {
     let Compiled { code, imports, .. } = compile(program, false, Entry::Freestanding, true, false)?;
     let mut lacking: Vec<&str> =
@@ -253,6 +255,43 @@ int main(void) {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout), "C: 42 -1 6\ntick 42 42\nC: 0 live\n5\ntick 42 42\n");
+    }
+
+    /// The checker's E0807 (`HostUse`) and the build's backstop (`HOST_ONLY`) name the same
+    /// features for every corpus program: neither can miss what the other sees.
+    #[test]
+    fn the_checker_and_the_build_agree_on_what_each_corpus_program_lacks() {
+        use anvil_front::span::SourceFile;
+        use std::collections::BTreeSet;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let load = |name: &str| std::fs::read_to_string(root.join(name)).map_err(|e| e.to_string());
+        let mut programs = vec![PathBuf::from("tests/programs")];
+        let (mut seen, mut lacking) = (0, 0);
+        while let Some(p) = programs.pop() {
+            if root.join(&p).is_dir() {
+                for e in std::fs::read_dir(root.join(&p)).unwrap() {
+                    programs.push(p.join(e.unwrap().file_name()));
+                }
+                continue;
+            }
+            let name = p.to_string_lossy().replace('\\', "/");
+            if !name.ends_with(".anv") {
+                continue;
+            }
+            let src = SourceFile::new(name.clone(), load(&name).unwrap());
+            let Ok(program) = anvil_front::compile_with(&src, &load).1 else { continue };
+            if program.main.is_none() {
+                continue;
+            }
+            let checker: BTreeSet<&str> = anvil_front::freestanding_uses(&program).iter().map(|h| h.feature).collect();
+            let Compiled { imports, .. } = compile(&program, false, Entry::Freestanding, true, false).unwrap();
+            let build: BTreeSet<&str> =
+                HOST_ONLY.iter().filter(|(f, _)| imports.contains(*f)).map(|(_, feature)| *feature).collect();
+            assert_eq!(checker, build, "{name}: the checker's E0807 and the build disagree");
+            seen += 1;
+            lacking += !checker.is_empty() as usize;
+        }
+        assert!(seen > 200 && lacking > 30, "{seen} programs, {lacking} lacking something");
     }
 
     #[test]
