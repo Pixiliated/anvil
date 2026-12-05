@@ -698,9 +698,21 @@ pub enum Builtin {
     /// on worker threads; args: the array and the function value.
     ParallelMap,
     /// A hardware intrinsic: raw memory, atomics or an I/O port (SPEC, "Hardware"); args as
-    /// `op.params()`, every one an i64. Arguments out of range panic naming `site` (`HwCheck`).
+    /// `op.params()`, every one an i64. Arguments out of range panic naming `call` (the intrinsic,
+    /// or the layout accessor it is, `Desc.set_len`) and `site` (`HwCheck`).
     Hw {
         op: HwOp,
+        call: String,
+        site: String,
+    },
+    /// A `bits` field of an i64 (SPEC, "Layouts"): `width` bits from bit `offset`, zero-extended;
+    /// args: the word. With `with`, the word with those bits replaced; args: the word and the value,
+    /// which must fit in the width (`HwCheck::Fits`, naming `call` and `site`).
+    BitField {
+        offset: u8,
+        width: u8,
+        with: bool,
+        call: String,
         site: String,
     },
 }
@@ -858,10 +870,10 @@ impl HwCheck {
         }
     }
 
-    /// The panic of `op` on a value that fails, as the text before the value and the text after:
-    /// the native backends pass both to the runtime, which writes the value between them.
-    pub fn message_parts(self, op: HwOp, site: &str) -> (String, String) {
-        let name = op.name();
+    /// The panic of `name` (an intrinsic, or the accessor it is) on a value that fails, as the text
+    /// before the value and the text after: the native backends pass both to the runtime, which
+    /// writes the value between them.
+    pub fn message_parts(self, name: &str, site: &str) -> (String, String) {
         match self {
             HwCheck::Fits(w) => (
                 format!("{name} of "),
@@ -875,16 +887,28 @@ impl HwCheck {
         }
     }
 
-    pub fn message(self, op: HwOp, v: i64, site: &str) -> String {
-        let (before, after) = self.message_parts(op, site);
+    pub fn message(self, name: &str, v: i64, site: &str) -> String {
+        let (before, after) = self.message_parts(name, site);
         format!("{before}{v}{after}")
     }
 }
 
 /// The interpreter's panic at an address no raw region holds (natively, whatever the hardware
 /// does there).
-pub fn raw_memory_message(op: HwOp, at: i64, site: &str) -> String {
-    format!("{} at {:#x}, which is not raw memory (raw_region makes it), at {site}", op.name(), at as u64)
+pub fn raw_memory_message(name: &str, at: i64, site: &str) -> String {
+    format!("{name} at {:#x}, which is not raw memory (raw_region makes it), at {site}", at as u64)
+}
+
+/// `width` bits from bit `offset` of `word`, zero-extended (a `bits` field).
+pub fn bit_field(word: i64, offset: u8, width: u8) -> i64 {
+    let mask = u64::MAX >> (64 - width as u32);
+    (((word as u64) >> offset) & mask) as i64
+}
+
+/// `word` with `width` bits from bit `offset` replaced by `value`, which fits in them.
+pub fn with_bit_field(word: i64, offset: u8, width: u8, value: i64) -> i64 {
+    let mask = (u64::MAX >> (64 - width as u32)) << offset;
+    (((word as u64) & !mask) | ((value as u64) << offset)) as i64
 }
 
 #[derive(Clone, Debug)]

@@ -1,0 +1,12 @@
+// expect: E0330
+layout Desc {
+    len: 32 at 8,
+}
+
+fn length(at: i64) -> i64 {
+    return Desc.len(at);
+}
+
+fn main() uses io, hw {
+    print(length(raw_region(Desc.size())));
+}

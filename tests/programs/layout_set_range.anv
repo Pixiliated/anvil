@@ -1,0 +1,11 @@
+// A value wider than its layout field panics too, before memory is touched.
+layout Desc {
+    addr: 64 at 0,
+    flags: 16 at 8,
+}
+
+fn main() uses io, hw {
+    let at: i64 = raw_region(Desc.size());
+    Desc.set_flags(at: at, value: -1);
+    print(Desc.flags(at));
+}

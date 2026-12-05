@@ -3,6 +3,14 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.111.0
+- Layouts: `layout Desc { addr: 64 at 0, len: 32 at 8 }` names fields of raw memory, read and
+  written through `Desc.len(at)` and `Desc.set_len(at: a, value: v)` (the loads and stores of
+  `hw`), with `Desc.size()`; `bits Pte { present: 1 at 0, frame: 40 at 12 }` names fields of an
+  i64, through the pure `Pte.frame(e)` and `Pte.with_frame(word: e, value: f)`. Both can be `pub`
+  and imported. New errors: E0418 (a field that cannot be: its width, its offset, or an overlap)
+  and E0419 (no such field).
+
 ## 0.110.0
 - Hardware intrinsics, for kernels and drivers: `load8` to `load64` and `store8` to `store64`
   (volatile, little-endian), `atomic_load`, `atomic_store`, `cas`, `fetch_add`, `fence`, `pause`,

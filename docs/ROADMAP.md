@@ -431,6 +431,16 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M110: Layouts (v0.111)
+Named fields at fixed places, so code that reads descriptors, registers and page-table entries says
+which field it means instead of which shift and mask.
+- [x] `layout Name { field: WIDTH at BYTES, ... }`: fields of raw memory, 8 to 64 bits, read and
+  written through `Name.field(at)` and `Name.set_field(at: a, value: v)`, with `Name.size()`
+- [x] `bits Name { field: WIDTH at BIT, ... }`: fields of an i64, any width, through the pure
+  `Name.field(x)` and `Name.with_field(word: x, value: v)`
+- [x] E0418 (widths, offsets, overlaps) and E0419 (no such field); layouts imported like types
+- [x] Every backend, the selfhost parser, formatter and declarations reading them
+
 ## M109: Hardware intrinsics (v0.110)
 Raw memory, atomics and I/O ports for kernels and drivers, with the same meaning in the interpreter
 (on simulated memory) as on hardware, and a way to keep their effect inside a function.

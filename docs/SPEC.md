@@ -26,6 +26,9 @@ fn Body.speed(self) -> f64[m/s] { body }     // a method (see Methods and interf
 interface Moving { fn speed(self) -> f64[m/s]; }
 extern "lib/fast.c" fn mix(a: i64, b: i64) -> i64;   // written in C (see C functions)
 sample fn dealt(picks: [i64]) -> Hand { body }  // makes valid values for generated inputs (see Tests)
+sealed fn status(regs: i64) -> i64 { body }   // uses hw, its callers need not (see Hardware)
+layout Desc { addr: 64 at 0, len: 32 at 8, }  // fields of raw memory (see Layouts)
+bits Pte { present: 1 at 0, frame: 40 at 12, }  // fields of an i64 (see Layouts)
 test "description" { body }
 allow untested "reason"       // before a fn: switches one lint off for it (see Projects)
 ```
@@ -34,7 +37,8 @@ Comments start with `//` and run to the end of the line (see Doc comments below)
 and `_`, not starting with a digit. Keywords: `allow const fn import let pub var if else while for in
 match return break continue struct enum unit test requires ensures uses noalloc extern export
 interface self true false result`. `sample` starts a sample fn only before `fn` at the top level, and is a
-name everywhere else, as `steps` and `allocs` are; `result` may also name a struct's field or a
+name everywhere else, as `steps` and `allocs` are, and so are `sealed` (before `fn`), `layout` and `bits`
+(before a name and `{`) and `at` in a layout; `result` may also name a struct's field or a
 method (`acc.result()`), since only a value can be read as it. The names
 `Some`, `None`, `Ok` and `Err` are reserved for the built-in enums.
 
@@ -568,6 +572,44 @@ theirs are named:
   hardware, whatever its signature says.
 - Raw memory holds numbers, never Anvil values: an array, map or text cannot be stored there.
   Memory shared with other code is read with loads and checked before it is trusted.
+
+### Layouts
+
+```
+// A ring descriptor in raw memory, and the bits of its flags.
+layout Desc {
+    addr: 64 at 0,
+    len: 32 at 8,
+    flags: 16 at 12,
+    next: 16 at 14,
+}
+
+bits Flags {
+    ready: 1 at 0,
+    queue: 4 at 4,
+}
+
+fn ready(ring: i64, i: i64) -> bool uses hw {
+    return Flags.ready(Desc.flags(ring + i * Desc.size())) == 1;
+}
+```
+
+- **A layout** names fields of raw memory: each is 8, 16, 32 or 64 bits wide, at a byte offset from
+  the address it is read at (`len: 32 at 8`), little-endian. It declares accessors called on its
+  name: `Desc.len(at)` reads the field of the descriptor at `at`, `Desc.set_len(at: a, value: v)`
+  writes it, and `Desc.size()` is the bytes up to the end of its furthest field (16 here). Reading
+  and writing are the loads and stores of Hardware, so they use hw, are volatile, and a value that
+  does not fit panics naming the accessor: `Desc.set_flags of 70000, which does not fit in 16 bits
+  (0..=65535), at FILE:LINE:COL`. The field's address is the layout's plus its offset, wrapping.
+- **A bits declaration** names fields of one `i64`: each 1 to 64 bits wide, at a bit offset
+  (`queue: 4 at 4`), within the 64 bits. Its accessors are arithmetic, pure: `Flags.queue(x)` is
+  those bits of `x`, zero-extended, and `Flags.with_queue(word: x, value: q)` is `x` with them
+  replaced by `q`, which must fit (else a panic, as above). A page-table entry or a register's
+  value is read whole, taken apart with bits, and put back the same way.
+- Widths and offsets are literals, and no two fields share a bit (E0418). A layout's field cannot
+  be named `size`, nor a field `set_x` (`with_x` for bits) beside a field `x` (E0201); calling a
+  field neither has is E0419. Layouts and bits are named like types, can be `pub`, and are
+  imported by name.
 
 ## Statements
 

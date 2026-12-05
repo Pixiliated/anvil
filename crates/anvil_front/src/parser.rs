@@ -53,6 +53,7 @@ pub fn parse(toks: Vec<Token>) -> (File, Vec<Diagnostic>) {
                 ) && !(p.peek() == &Tok::Fn && p.peek_at(1) != &Tok::LParen)
                     && !p.at_sample()
                     && !p.at_sealed()
+                    && !p.at_layout()
                 {
                     p.bump();
                 }
@@ -205,6 +206,45 @@ impl Parser {
         matches!(self.peek(), Tok::Ident(n) if n == "sealed") && self.peek_at(1) == &Tok::Fn
     }
 
+    /// `layout Name {` or `bits Name {`: both words are names everywhere else.
+    fn at_layout(&self) -> bool {
+        matches!(self.peek(), Tok::Ident(n) if n == "layout" || n == "bits")
+            && matches!(self.peek_at(1), Tok::Ident(_))
+            && self.peek_at(2) == &Tok::LBrace
+    }
+
+    fn layout_decl(&mut self) -> PResult<LayoutDecl> {
+        let kw = self.bump();
+        let bits = matches!(&kw.tok, Tok::Ident(n) if n == "bits");
+        let name = self.ident(if bits { "bits name" } else { "layout name" })?;
+        self.expect(Tok::LBrace)?;
+        let mut fields = Vec::new();
+        while self.peek() != &Tok::RBrace {
+            let f = self.member("field name")?;
+            self.expect(Tok::Colon)?;
+            let (width, width_span) = self.layout_number("its width in bits: len: 32 at 8")?;
+            if !matches!(self.peek(), Tok::Ident(n) if n == "at") {
+                return Err(self.unexpected("`at` and an offset: len: 32 at 8"));
+            }
+            self.bump();
+            let (offset, offset_span) = self.layout_number("the offset after `at`: len: 32 at 8")?;
+            fields.push(LayoutField { name: f, width, width_span, offset, offset_span });
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        let end = self.expect(Tok::RBrace)?;
+        Ok(LayoutDecl { public: false, bits, name, fields, span: kw.span.to(end) })
+    }
+
+    /// A whole number written as a literal: a layout's widths and offsets are known as it is read.
+    fn layout_number(&mut self, what: &str) -> PResult<(i64, Span)> {
+        match *self.peek() {
+            Tok::Int(v) => Ok((v, self.bump().span)),
+            _ => Err(self.unexpected(what)),
+        }
+    }
+
     fn sealed_fn(&mut self, allows: Vec<AllowDecl>) -> PResult<FnDecl> {
         let start = self.bump().span;
         let mut f = self.fn_decl(allows, false)?;
@@ -228,6 +268,9 @@ impl Parser {
         if self.at_sealed() {
             return self.sealed_fn(Vec::new()).map(|f| Item::Fn(Box::new(f)));
         }
+        if self.at_layout() {
+            return self.layout_decl().map(Item::Layout);
+        }
         match self.peek() {
             Tok::Import => self.import_decl().map(Item::Import),
             Tok::Pub => {
@@ -235,6 +278,7 @@ impl Parser {
                 let mut item = match self.peek() {
                     _ if self.at_sample() => self.sample_fn(Vec::new()).map(|f| Item::Fn(Box::new(f)))?,
                     _ if self.at_sealed() => self.sealed_fn(Vec::new()).map(|f| Item::Fn(Box::new(f)))?,
+                    _ if self.at_layout() => self.layout_decl().map(Item::Layout)?,
                     Tok::Unit => self.unit_decl().map(Item::Unit)?,
                     Tok::Const => self.const_decl().map(Item::Const)?,
                     Tok::Struct => self.struct_decl().map(Item::Struct)?,
@@ -244,13 +288,14 @@ impl Parser {
                     Tok::Interface => self.interface_decl().map(Item::Interface)?,
                     _ => {
                         return Err(self.unexpected(
-                            "`fn`, `sample fn`, `sealed fn`, `extern`, `struct`, `enum`, `interface`, `unit` or `const` after `pub`",
+                            "`fn`, `sample fn`, `sealed fn`, `extern`, `struct`, `enum`, `interface`, `layout`, `bits`, `unit` or `const` after `pub`",
                         ))
                     }
                 };
                 match &mut item {
                     Item::Interface(d) => (d.public, d.span) = (true, start.to(d.span)),
                     Item::Unit(d) => (d.public, d.span) = (true, start.to(d.span)),
+                    Item::Layout(d) => (d.public, d.span) = (true, start.to(d.span)),
                     Item::Const(d) => (d.public, d.span) = (true, start.to(d.span)),
                     Item::Struct(d) => (d.public, d.span) = (true, start.to(d.span)),
                     Item::Enum(d) => (d.public, d.span) = (true, start.to(d.span)),
@@ -311,7 +356,7 @@ impl Parser {
             }
             Tok::Test => self.test_decl().map(Item::Test),
             _ => Err(self.unexpected(
-                "`fn`, `sample fn`, `sealed fn`, `extern`, `export`, `struct`, `enum`, `interface`, `unit`, `test`, `allow`, `import` or `pub`",
+                "`fn`, `sample fn`, `sealed fn`, `extern`, `export`, `struct`, `enum`, `interface`, `layout`, `bits`, `unit`, `test`, `allow`, `import` or `pub`",
             )),
         }
     }

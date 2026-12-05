@@ -395,6 +395,29 @@ impl Printer<'_> {
                 self.line("}");
             }
             Item::Fn(f) => self.func(f),
+            Item::Layout(l) => {
+                let head = format!("{}{} {}", vis(l.public), if l.bits { "bits" } else { "layout" }, l.name.name);
+                let open = self.after_brace(l.name.span.end);
+                let close = l.span.end - 1;
+                if l.fields.is_empty() && !self.has_comments(open, close) {
+                    self.line(&format!("{head} {{}}"));
+                    return;
+                }
+                self.line(&format!("{head} {{"));
+                self.depth += 1;
+                self.entries(
+                    &l.fields,
+                    open,
+                    close,
+                    |_, _| false,
+                    |p, f| {
+                        let line = format!("{}: {} at {},", f.name.name, p.slice(f.width_span), p.slice(f.offset_span));
+                        p.line(&line);
+                    },
+                );
+                self.depth -= 1;
+                self.line("}");
+            }
             Item::Interface(i) => {
                 let head = format!("{}interface {}", vis(i.public), i.name.name);
                 let open = self.after_brace(i.name.span.end);
@@ -1106,7 +1129,14 @@ impl Entry for Item {
             },
             Item::Interface(i) => i.span,
             Item::Test(t) => t.span,
+            Item::Layout(l) => l.span,
         }
+    }
+}
+
+impl Entry for LayoutField {
+    fn span(&self) -> Span {
+        self.name.span.to(self.offset_span)
     }
 }
 

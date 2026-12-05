@@ -1,0 +1,88 @@
+// Layouts: a ring's descriptors as fields of raw memory, read and written through accessors named
+// for them, and a page-table entry's bits taken apart and put back together as an i64.
+
+// One descriptor: where a buffer is, how long, flags, and the next descriptor's index.
+layout Desc {
+    addr: 64 at 0,
+    len: 32 at 8,
+    flags: 16 at 12,
+    next: 16 at 14,
+}
+
+// A header written out of order, with a gap: its size runs to the end of its furthest field.
+layout Header {
+    kind: 8 at 0,
+    tag: 32 at 4,
+    count: 16 at 2,
+}
+
+// The flags of a descriptor.
+bits Flags {
+    ready: 1 at 0,
+    write: 1 at 1,
+    queue: 4 at 4,
+}
+
+// An x86-64 page-table entry.
+bits Pte {
+    present: 1 at 0,
+    writable: 1 at 1,
+    user: 1 at 2,
+    frame: 40 at 12,
+    no_exec: 1 at 63,
+}
+
+fn fill(ring: i64, n: i64) uses hw {
+    for i in 0..n {
+        let at: i64 = ring + i * Desc.size();
+        Desc.set_addr(at: at, value: 0x20_0000 + i * 4096);
+        Desc.set_len(at: at, value: 1500);
+        var flags: i64 = Flags.with_ready(word: 0, value: 1);
+        flags = Flags.with_queue(word: flags, value: i % 16);
+        Desc.set_flags(at: at, value: flags);
+        Desc.set_next(at: at, value: (i + 1) % n);
+    }
+}
+
+// Callers see none of the memory behind it.
+sealed fn describe(ring: i64, i: i64) -> str {
+    let at: i64 = ring + i * Desc.size();
+    let flags: i64 = Desc.flags(at);
+    return "{Desc.addr(at)} {Desc.len(at)} ready {Flags.ready(flags)} queue {Flags.queue(flags)} next {Desc.next(at)}";
+}
+
+fn entry(frame: i64, writable: bool) -> i64 {
+    var e: i64 = Pte.with_present(word: 0, value: 1);
+    e = Pte.with_frame(word: e, value: frame);
+    if writable {
+        e = Pte.with_writable(word: e, value: 1);
+    }
+    return Pte.with_no_exec(word: e, value: 1);
+}
+
+fn main() uses io, hw {
+    print("{Desc.size()} {Header.size()}");
+    let ring: i64 = raw_region(4 * Desc.size());
+    fill(ring: ring, n: 4);
+    for i in 0..4 {
+        print(describe(ring: ring, i: i));
+    }
+    // A field is the bytes it says, little-endian, beside the others.
+    print(load64(ring + Desc.size() + 8) == 1500 + (Flags.with_ready(word: 0, value: 1) + (1 << 4)) * (1 << 32) + 2 * (1 << 48));
+    let h: i64 = raw_region(Header.size());
+    Header.set_kind(at: h, value: 255);
+    Header.set_count(at: h, value: 0xbeef);
+    Header.set_tag(at: h, value: 0xdead_beef);
+    print("{Header.kind(h)} {Header.count(h)} {Header.tag(h)} {load8(h + 1)} {load64(h)}");
+    let e: i64 = entry(frame: 0x12345, writable: true);
+    print(e);
+    print("{Pte.present(e)} {Pte.writable(e)} {Pte.user(e)} {Pte.frame(e)} {Pte.no_exec(e)}");
+    print(Pte.frame(Pte.with_frame(word: e, value: 0xff_ffff_ffff)) == 0xff_ffff_ffff);
+    print(Pte.with_present(word: e, value: 0) == e - 1);
+}
+
+test "a page-table entry keeps each field apart" {
+    let e: i64 = entry(frame: 7, writable: false);
+    assert(Pte.frame(e) == 7 && Pte.writable(e) == 0 && Pte.no_exec(e) == 1);
+    assert(Pte.frame(Pte.with_user(word: e, value: 1)) == 7);
+}

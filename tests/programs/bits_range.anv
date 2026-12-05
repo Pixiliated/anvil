@@ -1,0 +1,10 @@
+// A value wider than its bits field panics, naming the accessor and where.
+bits Pte {
+    present: 1 at 0,
+    frame: 40 at 12,
+}
+
+fn main() uses io {
+    print(Pte.with_frame(word: 1, value: 0xff_ffff_ffff));
+    print(Pte.with_frame(word: 1, value: 1 << 40));
+}

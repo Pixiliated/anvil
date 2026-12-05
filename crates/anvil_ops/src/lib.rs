@@ -978,6 +978,7 @@ pub fn outline_in(files: Files, file: &str) -> Report {
             Item::Interface(i) => Some(i.name.span),
             Item::Unit(u) => Some(u.name.span),
             Item::Const(c) => Some(c.name.span),
+            Item::Layout(l) => Some(l.name.span),
             Item::Import(_) | Item::Test(_) => None,
         };
         // The doc's first line, in the text; all of it in the JSON.
@@ -1051,6 +1052,18 @@ pub fn outline_in(files: Files, file: &str) -> Report {
             Item::Const(c) => {
                 human.push_str(&format!("{:>4}  {}\n", line(c.span), text(c.span)));
                 json!({ "kind": "const", "name": c.name.name, "pub": c.public, "line": line(c.span), "text": text(c.span) })
+            }
+            Item::Layout(l) => {
+                let kind = if l.bits { "bits" } else { "layout" };
+                let list: Vec<String> =
+                    l.fields.iter().map(|f| format!("{}: {} at {}", f.name.name, f.width, f.offset)).collect();
+                human.push_str(&format!("{:>4}  {kind} {} {{ {} }}\n", line(l.span), l.name.name, list.join(", ")));
+                let fields: Vec<_> = l
+                    .fields
+                    .iter()
+                    .map(|f| json!({ "name": f.name.name, "width": f.width, "offset": f.offset }))
+                    .collect();
+                json!({ "kind": kind, "name": l.name.name, "pub": l.public, "line": line(l.span), "fields": fields })
             }
             Item::Test(t) => {
                 human.push_str(&format!("{:>4}  test \"{}\"\n", line(t.span), t.name));

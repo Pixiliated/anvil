@@ -205,6 +205,8 @@ pub struct Exports {
     generic_fns: Map[str, i64],
     generic_types: Map[str, i64],
     ifaces: Map[str, i64],
+    // Layouts and bits by name: whether each is bits.
+    layouts: Map[str, bool],
     public: Map[str, bool],
 }
 
@@ -232,6 +234,7 @@ pub struct Ck {
     generic_fns: Map[str, i64],
     generic_types: Map[str, i64],
     iface_index: Map[str, i64],
+    layouts: Map[str, bool],
     units: Map[str, Map[str, i64]],
     unit_at: Map[str, i64],
     consts: Map[str, Const],
@@ -813,6 +816,7 @@ fn no_exports() -> Exports {
         generic_fns: [:],
         generic_types: [:],
         ifaces: [:],
+        layouts: [:],
         public: [:],
     };
 }
@@ -844,6 +848,7 @@ pub fn checker(files: i64) -> Ck {
         generic_fns: [:],
         generic_types: [:],
         iface_index: [:],
+        layouts: [:],
         units: [:],
         unit_at: [:],
         consts: [:],
@@ -895,6 +900,7 @@ pub fn Ck.begin(self, m: i64) -> Ck {
     c.generic_fns = [:];
     c.generic_types = [:];
     c.iface_index = [:];
+    c.layouts = [:];
     c.units = [:];
     c.unit_at = [:];
     c.consts = [:];
@@ -969,6 +975,184 @@ fn Ck.new_name(self, name: Node, what: str, which: i64) -> Named {
     c = c.with_seen(which: which, seen: [:]);
     seen.set(key: n, value: name.start);
     return Named { c: c.with_seen(which: which, seen: seen), ok: true };
+}
+
+// One field of a layout or bits being declared: its node, width, offset and the bits it covers.
+struct LField {
+    node: Node,
+    width: i64,
+    offset: i64,
+    first: i64,
+    end: i64,
+}
+
+fn number_of(n: Node) -> i64 {
+    match n.text.parse_i64() {
+        Some(value) => { return value; }
+        None => { return -1; }
+    }
+}
+
+// `layout` and `bits` declarations: their fields' widths and offsets, none overlapping (E0418),
+// and the names of their accessors (E0201). The checker below this layer reads no more of them.
+fn Ck.declare_layouts(self, decls: [Node]) -> Ck {
+    var c: Ck = self;
+    var seen: Map[str, i64] = [:];
+    for d in decls {
+        let name: Node = d.kids[0];
+        let n: str = name.text;
+        let taken: bool = holds(names: type_names(), name: n) || c.struct_index.has(n) || c.enum_index.has(n) || c.generic_types.has(n) || c.iface_index.has(n);
+        if taken {
+            c = c.err(diag(
+                code: "E0201",
+                start: name.start,
+                end: name.end,
+                message: "`{n}` is already the name of a type",
+            ));
+            continue;
+        }
+        match c.imported.get(n) {
+            Some(prev) => {
+                c = c.err(diag(code: "E0201", start: name.start, end: name.end, message: "type `{n}` is also imported").note_on(
+                    text: "imported here",
+                    at: prev.start,
+                ));
+                continue;
+            }
+            None => {}
+        }
+        match seen.get(n) {
+            Some(prev) => {
+                c = c.err(diag(code: "E0201", start: name.start, end: name.end, message: "type `{n}` is declared twice").note_on(
+                    text: "first declared here",
+                    at: prev,
+                ));
+                continue;
+            }
+            None => {}
+        }
+        seen.set(key: n, value: name.start);
+        let bits: bool = d.kind == "bits";
+        var fields: [LField] = [];
+        for f in d.kids[1].kids {
+            let fname: Node = f.kids[0];
+            var twice: i64 = -1;
+            for p in fields {
+                if p.node.kids[0].text == fname.text && twice < 0 {
+                    twice = p.node.kids[0].start;
+                }
+            }
+            if twice >= 0 {
+                c = c.err(diag(code: "E0201", start: fname.start, end: fname.end, message: "field `{fname.text}` is declared twice").note_on(
+                    text: "first declared here",
+                    at: twice,
+                ));
+                continue;
+            }
+            let w: i64 = number_of(f.kids[1]);
+            let o: i64 = number_of(f.kids[2]);
+            if bits {
+                if w < 1 || w > 64 {
+                    c = c.err(diag(
+                        code: "E0418",
+                        start: f.kids[1].start,
+                        end: f.kids[1].end,
+                        message: "a bits field is 1 to 64 bits wide, not {w}",
+                    ));
+                    continue;
+                }
+                if o < 0 || o >= 64 || o + w > 64 {
+                    c = c.err(diag(
+                        code: "E0418",
+                        start: f.kids[2].start,
+                        end: f.kids[2].end,
+                        message: "`{fname.text}`, {w} bits from bit {o}, does not fit in the 64 bits of an i64",
+                    ));
+                    continue;
+                }
+                fields.push(LField { node: f, width: w, offset: o, first: o, end: o + w });
+            } else {
+                if w != 8 && w != 16 && w != 32 && w != 64 {
+                    c = c.err(diag(code: "E0418", start: f.kids[1].start, end: f.kids[1].end, message: "a layout field is 8, 16, 32 or 64 bits wide, not {w}").note("for narrower fields, read a whole one and take it apart with a `bits` declaration"));
+                    continue;
+                }
+                if o < 0 || o > 4294967296 {
+                    c = c.err(diag(
+                        code: "E0418",
+                        start: f.kids[2].start,
+                        end: f.kids[2].end,
+                        message: "an offset is a byte count from 0 to 4294967296, not {o}",
+                    ));
+                    continue;
+                }
+                fields.push(LField { node: f, width: w, offset: o, first: o * 8, end: o * 8 + w });
+            }
+        }
+        // Two fields never share a bit: written in any order, checked in the order they lie.
+        var order: [i64] = [];
+        for i in 0..fields.len() {
+            var at: i64 = order.len();
+            while at > 0 && fields[order[at - 1]].first > fields[i].first {
+                at = at - 1;
+            }
+            var next: [i64] = [];
+            for k in 0..at {
+                next.push(order[k]);
+            }
+            next.push(i);
+            for k in at..order.len() {
+                next.push(order[k]);
+            }
+            order = next;
+        }
+        for k in 1..order.len() {
+            let a: LField = fields[order[k - 1]];
+            let b: LField = fields[order[k]];
+            if b.first < a.end {
+                let an: Node = a.node.kids[0];
+                let at: Node = b.node.kids[2];
+                c = c.err(diag(code: "E0418", start: at.start, end: at.end, message: "`{b.node.kids[0].text}` overlaps `{an.text}`: the fields of `{n}` share no bit").note_on(
+                    text: "`{an.text}` is here",
+                    at: an.start,
+                ));
+            }
+        }
+        // Each field gives its reader, and its writer: `set_` for a layout, `with_` for bits.
+        var writer: str = "set_";
+        if bits {
+            writer = "with_";
+        }
+        for f in fields {
+            let fname: Node = f.node.kids[0];
+            let fieldname: str = fname.text;
+            if !bits && fieldname == "size" {
+                c = c.err(diag(
+                    code: "E0201",
+                    start: fname.start,
+                    end: fname.end,
+                    message: "a layout's field cannot be named `size`: `{n}.size()` is the layout's size",
+                ));
+            } else if fieldname.starts_with(writer) {
+                let base: str = fieldname[writer.len()..fieldname.len()];
+                var found: bool = false;
+                for g in fields {
+                    if g.node.kids[0].text == base {
+                        found = true;
+                    }
+                }
+                if found {
+                    c = c.err(diag(
+                        code: "E0201",
+                        start: fname.start,
+                        end: fname.end,
+                        message: "`{n}.{fieldname}` would be both this field and the {writer} accessor of `{base}`",
+                    ));
+                }
+            }
+        }
+        c.layouts.set(key: n, value: bits);
+    }
+    return c;
 }
 
 // ---- resolving units and types ----
@@ -1516,6 +1700,13 @@ fn Ck.bring_in(self, imp: Node, k: i64, target: i64) -> Ck {
         match ex.ifaces.get(name) {
             Some(v) => {
                 c.iface_index.set(key: name, value: v);
+                found = true;
+            }
+            None => {}
+        }
+        match ex.layouts.get(name) {
+            Some(v) => {
+                c.layouts.set(key: name, value: v);
                 found = true;
             }
             None => {}
@@ -3692,12 +3883,20 @@ pub fn Ck.own_exports(self, tree: Node) -> Exports {
     ex.generic_fns = self.own_names(self.generic_fns);
     ex.generic_types = self.own_names(self.generic_types);
     ex.ifaces = self.own_names(self.iface_index);
+    for k in self.layouts.keys() {
+        if !self.imported.has(k) {
+            match self.layouts.get(k) {
+                Some(v) => { ex.layouts.set(key: k, value: v); }
+                None => {}
+            }
+        }
+    }
     for item in tree.kids {
         let k: str = item.kind;
         if item.text != "pub" {
             continue;
         }
-        if k == "unit" || k == "const" || k == "struct" || k == "enum" || k == "interface" {
+        if k == "unit" || k == "const" || k == "struct" || k == "enum" || k == "interface" || k == "layout" || k == "bits" {
             ex.public.set(key: item.kids[0].text, value: true);
         } else if k == "fn" && item.kids[16].kind == "none" {
             ex.public.set(key: item.kids[0].text, value: true);
@@ -3891,6 +4090,7 @@ pub fn Ck.declare_module(self, p: Program, m: i64, want_lines: bool) -> Moduled 
     var fns: [Node] = [];
     var generic_decls: [Node] = [];
     var ifaces: [Node] = [];
+    var layouts: [Node] = [];
     var c: Ck = self;
     // Whether a type has an interface's methods is known once the module's methods are recorded and
     // its interfaces resolved: until then those checks wait.
@@ -3899,6 +4099,8 @@ pub fn Ck.declare_module(self, p: Program, m: i64, want_lines: bool) -> Moduled 
         let k: str = item.kind;
         if k == "import" {
             imports.push(item);
+        } else if k == "layout" || k == "bits" {
+            layouts.push(item);
         } else if k == "interface" {
             ifaces.push(item);
         } else if k == "unit" {
@@ -3940,6 +4142,7 @@ pub fn Ck.declare_module(self, p: Program, m: i64, want_lines: bool) -> Moduled 
     let gs: Generics = c.declare_generics(generic_decls);
     c = gs.c;
     c = c.declare_types(structs: structs, enums: enums);
+    c = c.declare_layouts(layouts);
     for g in gs.methods {
         c = c.register_method(d: c.generics[g].decl, sig: -1, generic: g);
     }

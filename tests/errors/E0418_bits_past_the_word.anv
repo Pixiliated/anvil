@@ -1,0 +1,14 @@
+// expect: E0418
+bits Pte {
+    present: 1 at 0,
+    frame: 40 at 30,
+    empty: 0 at 8,
+}
+
+layout Big {
+    far: 8 at 5000000000,
+}
+
+fn main() uses io {
+    print(Pte.present(1) + Big.size());
+}

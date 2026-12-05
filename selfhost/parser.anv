@@ -962,6 +962,67 @@ fn at_sample(t: Toks, at: i64) -> bool {
     return t.code(at) == IDENT && t.name(at) == "sample" && t.code(at + 1) == K_FN;
 }
 
+// `layout Name {` or `bits Name {`: both words are names everywhere else.
+fn at_layout(t: Toks, at: i64) -> bool {
+    return t.code(at) == IDENT && (t.name(at) == "layout" || t.name(at) == "bits") && t.code(at + 1) == IDENT && t.code(at + 2) == LBRACE;
+}
+
+// A whole number written as a literal: a layout's widths and offsets are known as it is read.
+fn layout_number(t: Toks, at: i64, what: str) -> Result[Got, Fail] {
+    if t.code(at) != INT {
+        return failed(d: unexpected(t: t, at: at, expected: what), pos: at);
+    }
+    return got(
+        n: leaf(kind: "int", start: t.start(at), end: t.end(at), text: "{t.number(at)}"),
+        pos: at + 1,
+    );
+}
+
+fn layout_decl(t: Toks, at: i64) -> Result[Got, Fail] {
+    let bits: bool = t.name(at) == "bits";
+    var kind: str = "layout";
+    if bits {
+        kind = "bits";
+    }
+    let name: Got = ident(t: t, at: at + 1, what: "{kind} name")?;
+    let open: Got = expect(t: t, at: name.pos, tok: LBRACE)?;
+    var i: i64 = open.pos;
+    var fields: [Node] = [];
+    while t.code(i) != RBRACE {
+        let f: Got = member(t: t, at: i, what: "field name")?;
+        let colon: Got = expect(t: t, at: f.pos, tok: COLON)?;
+        let w: Got = layout_number(t: t, at: colon.pos, what: "its width in bits: len: 32 at 8")?;
+        if t.code(w.pos) != IDENT || t.name(w.pos) != "at" {
+            return failed(
+                d: unexpected(t: t, at: w.pos, expected: "`at` and an offset: len: 32 at 8"),
+                pos: w.pos,
+            );
+        }
+        let o: Got = layout_number(
+            t: t,
+            at: w.pos + 1,
+            what: "the offset after `at`: len: 32 at 8",
+        )?;
+        fields.push(node(
+            kind: "lfield",
+            start: f.node.start,
+            end: o.node.end,
+            text: "",
+            kids: [f.node, w.node, o.node],
+        ));
+        i = o.pos;
+        if t.code(i) != COMMA {
+            break;
+        }
+        i = i + 1;
+    }
+    let end: Got = expect(t: t, at: i, tok: RBRACE)?;
+    return got(
+        n: node(kind: kind, start: lo(a: t.start(at), b: end.node.start), end: hi(a: t.end(at), b: end.node.end), text: "", kids: [name.node, list(fields)]),
+        pos: end.pos,
+    );
+}
+
 // `sealed fn`: `sealed` is a name everywhere else.
 fn at_sealed(t: Toks, at: i64) -> bool {
     return t.code(at) == IDENT && t.name(at) == "sealed" && t.code(at + 1) == K_FN;
@@ -970,7 +1031,7 @@ fn at_sealed(t: Toks, at: i64) -> bool {
 // Where recovery stops skipping: a token that starts an item.
 fn stops(t: Toks, at: i64) -> bool {
     let k: i64 = t.code(at);
-    return k == EOF || k == K_STRUCT || k == K_ENUM || k == K_UNIT || k == K_CONST || k == K_TEST || k == K_ALLOW || k == K_IMPORT || k == K_PUB || k == K_EXTERN || k == K_EXPORT || k == K_INTERFACE || (k == K_FN && t.code(at + 1) != LPAREN) || at_sample(t: t, at: at) || at_sealed(
+    return k == EOF || k == K_STRUCT || k == K_ENUM || k == K_UNIT || k == K_CONST || k == K_TEST || k == K_ALLOW || k == K_IMPORT || k == K_PUB || k == K_EXTERN || k == K_EXPORT || k == K_INTERFACE || (k == K_FN && t.code(at + 1) != LPAREN) || at_sample(t: t, at: at) || at_sealed(t: t, at: at) || at_layout(
         t: t,
         at: at,
     );
@@ -1079,6 +1140,9 @@ fn item(t: Toks, at: i64) -> Result[Got, Fail] {
     if at_sealed(t: t, at: at) {
         return sealed_fn(t: t, at: at, allows: []);
     }
+    if at_layout(t: t, at: at) {
+        return layout_decl(t: t, at: at);
+    }
     let k: i64 = t.code(at);
     if k == K_IMPORT {
         return import_decl(t: t, at: at);
@@ -1091,6 +1155,8 @@ fn item(t: Toks, at: i64) -> Result[Got, Fail] {
             g = sample_fn(t: t, at: i, allows: [])?;
         } else if at_sealed(t: t, at: i) {
             g = sealed_fn(t: t, at: i, allows: [])?;
+        } else if at_layout(t: t, at: i) {
+            g = layout_decl(t: t, at: i)?;
         } else if w == K_UNIT {
             g = unit_decl(t: t, at: i)?;
         } else if w == K_CONST {
@@ -1107,7 +1173,7 @@ fn item(t: Toks, at: i64) -> Result[Got, Fail] {
             g = interface_decl(t: t, at: i)?;
         } else {
             return failed(
-                d: unexpected(t: t, at: i, expected: "`fn`, `sample fn`, `sealed fn`, `extern`, `struct`, `enum`, `interface`, `unit` or `const` after `pub`"),
+                d: unexpected(t: t, at: i, expected: "`fn`, `sample fn`, `sealed fn`, `extern`, `struct`, `enum`, `interface`, `layout`, `bits`, `unit` or `const` after `pub`"),
                 pos: i,
             );
         }
@@ -1144,7 +1210,7 @@ fn item(t: Toks, at: i64) -> Result[Got, Fail] {
         return test_decl(t: t, at: at);
     }
     return failed(
-        d: unexpected(t: t, at: at, expected: "`fn`, `sample fn`, `sealed fn`, `extern`, `export`, `struct`, `enum`, `interface`, `unit`, `test`, `allow`, `import` or `pub`"),
+        d: unexpected(t: t, at: at, expected: "`fn`, `sample fn`, `sealed fn`, `extern`, `export`, `struct`, `enum`, `interface`, `layout`, `bits`, `unit`, `test`, `allow`, `import` or `pub`"),
         pos: at,
     );
 }

@@ -1,0 +1,3 @@
+exit: 101
+panic: Desc.set_flags of -1, which does not fit in 16 bits (0..=65535), at tests/programs/layout_set_range.anv:9:5
+---

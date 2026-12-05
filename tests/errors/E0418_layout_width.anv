@@ -1,0 +1,9 @@
+// expect: E0418
+layout Desc {
+    addr: 64 at 0,
+    len: 24 at 8,
+}
+
+fn main() uses io {
+    print(Desc.size());
+}

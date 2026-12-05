@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-lang"
-version = "0.110.0"
+version = "0.111.0"
 dependencies = [
  "anvil-lang-front",
  "anvil-lang-ops",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-lang-codegen"
-version = "0.110.0"
+version = "0.111.0"
 dependencies = [
  "anvil-lang-front",
  "cc",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-lang-front"
-version = "0.110.0"
+version = "0.111.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -49,14 +49,14 @@ dependencies = [
 
 [[package]]
 name = "anvil-lang-interp"
-version = "0.110.0"
+version = "0.111.0"
 dependencies = [
  "anvil-lang-front",
 ]
 
 [[package]]
 name = "anvil-lang-mcp"
-version = "0.110.0"
+version = "0.111.0"
 dependencies = [
  "anvil-lang-ops",
  "rmcp",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-lang-ops"
-version = "0.110.0"
+version = "0.111.0"
 dependencies = [
  "anvil-lang-codegen",
  "anvil-lang-front",
@@ -82,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-lang-record"
-version = "0.110.0"
+version = "0.111.0"
 dependencies = [
  "rusqlite",
  "serde_json",

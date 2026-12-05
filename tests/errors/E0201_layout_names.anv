@@ -1,0 +1,19 @@
+// expect: E0201
+layout Desc {
+    len: 32 at 0,
+    set_len: 32 at 4,
+    size: 64 at 8,
+    len: 16 at 16,
+}
+
+struct Pte {
+    raw: i64,
+}
+
+bits Pte {
+    present: 1 at 0,
+}
+
+fn main() uses io {
+    print(Desc.size());
+}

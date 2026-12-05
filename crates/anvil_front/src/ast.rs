@@ -23,6 +23,30 @@ pub enum Item {
     Fn(Box<FnDecl>),
     Interface(InterfaceDecl),
     Test(TestDecl),
+    Layout(LayoutDecl),
+}
+
+/// `layout Desc { addr: 64 at 0, len: 32 at 8 }`: fields of raw memory at byte offsets from an
+/// address, 8, 16, 32 or 64 bits wide. `bits Pte { present: 1 at 0, frame: 40 at 12 }`: fields of
+/// one i64, any width at a bit offset. Each declares accessors called on its name (SPEC, "Layouts").
+#[derive(Clone, Debug)]
+pub struct LayoutDecl {
+    pub public: bool,
+    /// `bits`, not `layout`.
+    pub bits: bool,
+    pub name: Ident,
+    pub fields: Vec<LayoutField>,
+    pub span: Span,
+}
+
+/// `len: 32 at 8`: the width in bits, then the offset (in bytes for a layout, in bits for bits).
+#[derive(Clone, Debug)]
+pub struct LayoutField {
+    pub name: Ident,
+    pub width: i64,
+    pub width_span: Span,
+    pub offset: i64,
+    pub offset_span: Span,
 }
 
 /// `interface Area { fn area(self) -> f64[m^2]; }`: methods a type must have to meet the

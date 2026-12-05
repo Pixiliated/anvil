@@ -2534,18 +2534,18 @@ impl<'p, 'h> Interp<'p, 'h> {
 
     /// A hardware intrinsic on the simulated raw memory and ports: its arguments in order, then
     /// their checks, then the access.
-    fn hw(&mut self, op: HwOp, site: &str, args: &[Expr], frame: &mut [Value]) -> R<Value> {
+    fn hw(&mut self, op: HwOp, call: &str, site: &str, args: &[Expr], frame: &mut [Value]) -> R<Value> {
         let mut v = [0i64; 3];
         for (i, a) in args.iter().enumerate() {
             v[i] = self.int(a, frame)?;
         }
         for (i, check) in op.checks() {
             if !check.passes(v[i]) {
-                return panic(check.message(op, v[i], site));
+                return panic(check.message(call, v[i], site));
             }
         }
         let (at, n) = (v[0] as u64, op.bytes());
-        let missing = || raw_memory_message(op, v[0], site);
+        let missing = || raw_memory_message(call, v[0], site);
         let raw = &mut self.raw;
         Ok(match op {
             HwOp::Load(_) | HwOp::AtomicLoad => {
@@ -2603,7 +2603,19 @@ impl<'p, 'h> Interp<'p, 'h> {
                 return Ok(Value::Array(Rc::new(all)));
             }
             Builtin::ReadLine { message } => return self.read_line(message),
-            Builtin::Hw { op, site } => return self.hw(*op, site, args, frame),
+            Builtin::Hw { op, call, site } => return self.hw(*op, call, site, args, frame),
+            Builtin::BitField { offset, width, with, call, site } => {
+                let word = self.int(&args[0], frame)?;
+                if !with {
+                    return Ok(Value::I64(bit_field(word, *offset, *width)));
+                }
+                let v = self.int(&args[1], frame)?;
+                let fits = HwCheck::Fits(*width);
+                if *width < 64 && !fits.passes(v) {
+                    return panic(fits.message(call, v, site));
+                }
+                return Ok(Value::I64(with_bit_field(word, *offset, *width, v)));
+            }
             Builtin::ReadStdin => {
                 let mut all = Vec::new();
                 if let Some(input) = self.host.stdin.as_deref_mut() {
@@ -2620,7 +2632,8 @@ impl<'p, 'h> Interp<'p, 'h> {
             | Builtin::Args
             | Builtin::ReadLine { .. }
             | Builtin::ReadStdin
-            | Builtin::Hw { .. } => {
+            | Builtin::Hw { .. }
+            | Builtin::BitField { .. } => {
                 unreachable!()
             }
             Builtin::ReadFile => {

@@ -245,6 +245,31 @@ fn item(i: &Item) -> N {
             ],
         ),
         Item::Fn(f) => fn_decl(f),
+        Item::Layout(d) => n(
+            if d.bits { "bits" } else { "layout" },
+            d.span,
+            public(d.public),
+            vec![
+                id(&d.name),
+                list(
+                    d.fields
+                        .iter()
+                        .map(|f| {
+                            n(
+                                "lfield",
+                                f.name.span.to(f.offset_span),
+                                "",
+                                vec![
+                                    id(&f.name),
+                                    n("int", f.width_span, f.width.to_string(), Vec::new()),
+                                    n("int", f.offset_span, f.offset.to_string(), Vec::new()),
+                                ],
+                            )
+                        })
+                        .collect(),
+                ),
+            ],
+        ),
         Item::Interface(d) => {
             n("interface", d.span, public(d.public), vec![id(&d.name), list(d.methods.iter().map(fn_decl).collect())])
         }
@@ -1700,6 +1725,7 @@ fn beyond(sources: &[SourceFile], order: &[(String, String)]) -> Option<(&'stati
     fn in_item(item: &Item) -> Option<(&'static str, usize)> {
         match item {
             Item::Interface(d) => Some(("an interface", d.span.start)),
+            Item::Layout(d) => Some(("a layout", d.span.start)),
             Item::Enum(d) if !d.type_params.is_empty() => Some(("a generic", d.span.start)),
             Item::Struct(d) if !d.type_params.is_empty() => Some(("a generic", d.span.start)),
             Item::Fn(d) => {

@@ -877,6 +877,28 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M110
+
+- **Two declarations, not one.** Memory is reached by bytes and registers are split by bits, so
+  `layout` places fields of 8 to 64 bits at byte offsets and reads them with the loads and stores
+  of M109, and `bits` places fields of any width at bit offsets within one i64, read with shifts
+  and masks. A page-table entry is loaded whole (atomically when it must be), taken apart with
+  bits and stored back: a bits field written straight to memory would be a read-modify-write no
+  one asked for.
+- **Accessors on the name, not a type.** A layout has no values of its own: a descriptor is an
+  address, and `Desc.len(at)` reads like the field it is. The calls reuse the syntax of an enum's
+  variants (`Shape.Circle(r)`), checked when the receiver is a layout's name no local hides. A
+  layout's accessors use hw, as the loads they are; bits' are pure, so the logic of an entry or a
+  register's value is tested anywhere.
+- **Lowered to what is there.** A layout's accessor is the M109 load or store at the address plus
+  the offset (wrapping, as addresses do), with the panic naming the accessor rather than
+  `store16`; a bits field is one new builtin of shifts and masks, checked to fit as stores are.
+  Nothing new reaches the runtime.
+- **The widths and offsets are literals.** They are known as the file is read, so overlaps and
+  overruns are compile errors (E0418), and a layout's size is a constant.
+- **`at`, `layout` and `bits` stay names.** Each is a keyword only where it starts a declaration,
+  as `sample` and `sealed` are, so no program that uses them as names breaks.
+
 ## M109
 
 - **Sealed functions, not a transitive `hw`.** Every intrinsic needs `uses hw`,

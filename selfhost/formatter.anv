@@ -240,7 +240,7 @@ fn Printer.trailing_comment(self, end: i64) -> At {
 }
 
 fn is_item(n: Node) -> bool {
-    return n.kind == "import" || n.kind == "unit" || n.kind == "const" || n.kind == "struct" || n.kind == "enum" || n.kind == "fn" || n.kind == "interface" || n.kind == "test";
+    return n.kind == "import" || n.kind == "unit" || n.kind == "const" || n.kind == "struct" || n.kind == "enum" || n.kind == "fn" || n.kind == "interface" || n.kind == "test" || n.kind == "layout" || n.kind == "bits";
 }
 
 // Where an entry starts, its allows taken in.
@@ -342,6 +342,11 @@ fn Printer.entry(self, e: Node, mode: str) -> Printer {
         }
         let f: Said = self.field_list(e.kids[1].kids);
         return f.p.line("{e.kids[0].text}({f.text}),");
+    }
+    if mode == "lfields" {
+        let w: str = self.slice(start: e.kids[1].start, end: e.kids[1].end);
+        let o: str = self.slice(start: e.kids[2].start, end: e.kids[2].end);
+        return self.line("{e.kids[0].text}: {w} at {o},");
     }
     if mode == "fields" {
         let t: Said = self.ty(e.kids[1]);
@@ -452,6 +457,16 @@ fn Printer.item(self, n: Node) -> Printer {
     }
     if n.kind == "fn" {
         return p.func(n);
+    }
+    if n.kind == "layout" || n.kind == "bits" {
+        let head: str = "{vis(n)}{n.kind} {n.kids[0].text}";
+        let open: i64 = p.after_brace(n.kids[0].end);
+        if n.kids[1].kids.len() == 0 && !p.has_comments(from: open, to: n.end - 1) {
+            return p.line("{head} {{}}");
+        }
+        p = p.line("{head} {{").deeper(1);
+        p = p.entries(list: n.kids[1].kids, open: open, close: n.end - 1, mode: "lfields");
+        return p.deeper(-1).line("}}");
     }
     if n.kind == "interface" {
         let head: str = "{vis(n)}interface {n.kids[0].text}";

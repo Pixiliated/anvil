@@ -100,6 +100,7 @@ pub(super) struct Pending {
 pub(super) struct Scope {
     pub func_index: HashMap<String, FuncId>,
     pub struct_index: HashMap<String, StructId>,
+    pub layouts: HashMap<String, super::LayoutDef>,
     pub enum_index: HashMap<String, EnumId>,
     pub units: HashMap<String, crate::units::Unit>,
     pub type_spans: HashMap<String, Loc>,
@@ -1068,6 +1069,7 @@ impl<'a> Checker<'a> {
         Scope {
             func_index: self.func_index.clone(),
             struct_index: self.struct_index.clone(),
+            layouts: self.layouts.clone(),
             enum_index: self.enum_index.clone(),
             units: self.units.clone(),
             type_spans: self.type_spans.clone(),
@@ -1083,6 +1085,7 @@ impl<'a> Checker<'a> {
     fn load_scope(&mut self, s: Scope) {
         self.func_index = s.func_index;
         self.struct_index = s.struct_index;
+        self.layouts = s.layouts;
         self.enum_index = s.enum_index;
         self.units = s.units;
         self.type_spans = s.type_spans;

@@ -5844,6 +5844,9 @@ fn beyond_item(item: Node) -> Beyond {
     if k == "interface" {
         return Beyond { what: "an interface", at: item.start };
     }
+    if k == "layout" || k == "bits" {
+        return Beyond { what: "a layout", at: item.start };
+    }
     if k == "enum" && item.kids[1].kids.len() > 0 {
         return Beyond { what: "a generic", at: item.start };
     }

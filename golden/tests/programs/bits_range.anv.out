@@ -1,0 +1,4 @@
+exit: 101
+panic: Pte.with_frame of 1099511627776, which does not fit in 40 bits (0..=1099511627775), at tests/programs/bits_range.anv:9:11
+---
+4503599627366401

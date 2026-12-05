@@ -237,7 +237,18 @@ struct Exports {
     generic_fns: HashMap<String, usize>,
     generic_types: HashMap<String, usize>,
     interfaces: HashMap<String, usize>,
+    layouts: HashMap<String, LayoutDef>,
     public: HashSet<String>,
+}
+
+/// A `layout` or `bits` declaration, as calls on its name see it (SPEC, "Layouts").
+#[derive(Clone, Debug)]
+pub(crate) struct LayoutDef {
+    pub bits: bool,
+    /// (name, width in bits, offset: in bytes for a layout, in bits for bits).
+    pub fields: Vec<(String, u8, i64)>,
+    /// A layout's bytes: up to the end of its furthest field.
+    pub size: i64,
 }
 
 /// A constant: its value, which each use of it is, and where it is declared.
@@ -380,6 +391,8 @@ pub struct Checker<'a> {
     line_ids: HashMap<(usize, usize), usize>,
     structs: Vec<StructDef>,
     struct_index: HashMap<String, StructId>,
+    /// The layouts and bits the current module sees, by name.
+    layouts: HashMap<String, LayoutDef>,
     enums: Vec<EnumDef>,
     enum_index: HashMap<String, EnumId>,
     /// Instantiations of Option/Result, by their type arguments (names alone could clash
@@ -535,6 +548,7 @@ impl<'a> Checker<'a> {
             line_ids: HashMap::new(),
             structs: Vec::new(),
             struct_index: HashMap::new(),
+            layouts: HashMap::new(),
             enums: Vec::new(),
             enum_index: HashMap::new(),
             builtin_enums: HashMap::new(),
@@ -913,6 +927,7 @@ impl<'a> Checker<'a> {
         self.src = src;
         self.func_index.clear();
         self.struct_index.clear();
+        self.layouts.clear();
         self.enum_index.clear();
         self.units.clear();
         self.type_spans.clear();
@@ -1011,9 +1026,11 @@ impl<'a> Checker<'a> {
         let mut test_decls = Vec::new();
         let mut generic_decls = Vec::new();
         let mut interface_decls = Vec::new();
+        let mut layout_decls = Vec::new();
         for item in &file.items {
             match item {
                 ast::Item::Import(i) => import_decls.push(i),
+                ast::Item::Layout(l) => layout_decls.push(l),
                 ast::Item::Interface(i) => interface_decls.push(i),
                 ast::Item::Unit(u) => unit_decls.push(u),
                 ast::Item::Const(c) => {
@@ -1064,6 +1081,7 @@ impl<'a> Checker<'a> {
         let first_generic = self.generics.len();
         let generic_methods = self.declare_generics(&generic_decls);
         self.declare_types(&struct_decls, &enum_decls);
+        self.declare_layouts(&layout_decls);
         // Generic methods are recorded on their types once every type of the module is declared.
         for (d, g) in generic_methods {
             self.register_method(d, MethodFn::Generic(g));
@@ -1112,6 +1130,7 @@ impl<'a> Checker<'a> {
         ex.generic_fns = self.generic_fns.iter().filter(|(n, _)| own(n)).map(|(n, v)| (n.clone(), *v)).collect();
         ex.generic_types = self.generic_types.iter().filter(|(n, _)| own(n)).map(|(n, v)| (n.clone(), *v)).collect();
         ex.interfaces = self.interface_index.iter().filter(|(n, _)| own(n)).map(|(n, v)| (n.clone(), *v)).collect();
+        ex.layouts = self.layouts.iter().filter(|(n, _)| own(n)).map(|(n, v)| (n.clone(), v.clone())).collect();
         for item in &file.items {
             let name = match item {
                 ast::Item::Unit(d) if d.public => &d.name.name,
@@ -1120,6 +1139,7 @@ impl<'a> Checker<'a> {
                 ast::Item::Enum(d) if d.public => &d.name.name,
                 ast::Item::Fn(d) if d.public && d.receiver.is_none() => &d.name.name,
                 ast::Item::Interface(d) if d.public => &d.name.name,
+                ast::Item::Layout(d) if d.public => &d.name.name,
                 _ => continue,
             };
             ex.public.insert(name.clone());
@@ -1319,6 +1339,10 @@ impl<'a> Checker<'a> {
             }
             if let Some(i) = ex.interfaces.get(name) {
                 self.interface_index.insert(name.clone(), *i);
+                found = true;
+            }
+            if let Some(l) = ex.layouts.get(name) {
+                self.layouts.insert(name.clone(), l.clone());
                 found = true;
             }
             if !found {
@@ -2739,6 +2763,199 @@ impl<'a> Checker<'a> {
                 "",
             ));
         }
+    }
+
+    /// `layout` and `bits` declarations: their fields' widths and offsets, none overlapping (E0418),
+    /// and the names of their accessors (E0201).
+    fn declare_layouts(&mut self, decls: &[&ast::LayoutDecl]) {
+        let mut seen = HashMap::new();
+        for d in decls {
+            let name = &d.name.name;
+            let taken = TYPE_NAMES.contains(&name.as_str())
+                || self.struct_index.contains_key(name)
+                || self.enum_index.contains_key(name)
+                || self.generic_types.contains_key(name)
+                || self.interface_index.contains_key(name);
+            if taken {
+                self.err(Diagnostic::new("E0201", d.name.span, format!("`{name}` is already the name of a type")));
+                continue;
+            }
+            if !self.check_new_name(&d.name, "type", &mut seen) {
+                continue;
+            }
+            let kind = if d.bits { "bits" } else { "layout" };
+            let header = self.text(Span::new(d.span.start, d.name.span.end)).to_string();
+            self.def(d.name.span, name.clone(), kind, header);
+            // (name, width, offset, first bit, end bit): bits of the word, or of the memory.
+            let mut fields: Vec<(&ast::LayoutField, u8, i64, i64, i64)> = Vec::new();
+            for f in &d.fields {
+                if let Some(prev) = fields.iter().find(|p| p.0.name.name == f.name.name) {
+                    let prev = prev.0.name.span;
+                    self.err(
+                        Diagnostic::new("E0201", f.name.span, format!("field `{}` is declared twice", f.name.name))
+                            .note("first declared here", Some(prev)),
+                    );
+                    continue;
+                }
+                let (w, o) = (f.width, f.offset);
+                if d.bits {
+                    if !(1..=64).contains(&w) {
+                        self.err(Diagnostic::new(
+                            "E0418",
+                            f.width_span,
+                            format!("a bits field is 1 to 64 bits wide, not {w}"),
+                        ));
+                        continue;
+                    }
+                    if !(0..64).contains(&o) || o + w > 64 {
+                        self.err(Diagnostic::new(
+                            "E0418",
+                            f.offset_span,
+                            format!("`{}`, {w} bits from bit {o}, does not fit in the 64 bits of an i64", f.name.name),
+                        ));
+                        continue;
+                    }
+                    fields.push((f, w as u8, o, o, o + w));
+                } else {
+                    if ![8, 16, 32, 64].contains(&w) {
+                        self.err(
+                            Diagnostic::new(
+                                "E0418",
+                                f.width_span,
+                                format!("a layout field is 8, 16, 32 or 64 bits wide, not {w}"),
+                            )
+                            .note(
+                                "for narrower fields, read a whole one and take it apart with a `bits` declaration",
+                                None,
+                            ),
+                        );
+                        continue;
+                    }
+                    if !(0..=RAW_REGION_MOST).contains(&o) {
+                        self.err(Diagnostic::new(
+                            "E0418",
+                            f.offset_span,
+                            format!("an offset is a byte count from 0 to {RAW_REGION_MOST}, not {o}"),
+                        ));
+                        continue;
+                    }
+                    fields.push((f, w as u8, o, o * 8, o * 8 + w));
+                }
+            }
+            // Two fields never share a bit: written in any order, checked in the order they lie.
+            let mut order: Vec<usize> = (0..fields.len()).collect();
+            order.sort_by_key(|&i| (fields[i].3, i));
+            let mut overlapping = Vec::new();
+            for pair in order.windows(2) {
+                let (a, b) = (&fields[pair[0]], &fields[pair[1]]);
+                if b.3 < a.4 {
+                    overlapping.push((b.0.offset_span, b.0.name.name.clone(), a.0.name.name.clone(), a.0.name.span));
+                }
+            }
+            for (at, b, a, a_span) in overlapping {
+                self.err(
+                    Diagnostic::new("E0418", at, format!("`{b}` overlaps `{a}`: the fields of `{name}` share no bit"))
+                        .note(format!("`{a}` is here"), Some(a_span)),
+                );
+            }
+            // Each field gives its reader, and its writer: `set_` for a layout, `with_` for bits.
+            let writer = if d.bits { "with_" } else { "set_" };
+            for f in &fields {
+                let n = &f.0.name.name;
+                if !d.bits && n == "size" {
+                    self.err(Diagnostic::new(
+                        "E0201",
+                        f.0.name.span,
+                        format!("a layout's field cannot be named `size`: `{name}.size()` is the layout's size"),
+                    ));
+                } else if let Some(base) = n.strip_prefix(writer).filter(|b| fields.iter().any(|g| g.0.name.name == *b))
+                {
+                    self.err(Diagnostic::new(
+                        "E0201",
+                        f.0.name.span,
+                        format!("`{name}.{n}` would be both this field and the {writer} accessor of `{base}`"),
+                    ));
+                }
+            }
+            let size = if d.bits { 8 } else { fields.iter().map(|f| f.4).max().unwrap_or(0) / 8 };
+            let fields = fields.iter().map(|f| (f.0.name.name.clone(), f.1, f.2)).collect();
+            self.layouts.insert(name.clone(), LayoutDef { bits: d.bits, fields, size });
+        }
+    }
+
+    /// A call on a layout's or bits' name (SPEC, "Layouts"): `Desc.len(at)`, `Desc.set_len(at: a,
+    /// value: v)`, `Desc.size()`; `Pte.frame(e)`, `Pte.with_frame(word: e, value: f)`. A layout's
+    /// fields are raw memory, so its readers and writers use hw; bits are arithmetic on a value.
+    fn layout_call(
+        &mut self,
+        b: &mut Body,
+        e: &ast::Expr,
+        lname: &str,
+        def: &LayoutDef,
+        method: &ast::Ident,
+        args: &[ast::Arg],
+    ) -> Expr {
+        let m = method.name.as_str();
+        let call = format!("{lname}.{m}");
+        let kind = if def.bits { "bits" } else { "layout" };
+        let writer = if def.bits { "with_" } else { "set_" };
+        // `size()` is always the layout's size: a field of that name is an error of its declaration.
+        let size = !def.bits && m == "size";
+        let field = def.fields.iter().find(|f| f.0 == m && !size).map(|f| (f, false)).or_else(|| {
+            let base = m.strip_prefix(writer)?;
+            def.fields.iter().find(|f| f.0 == base).map(|f| (f, true))
+        });
+        if field.is_none() && !size {
+            let mut names: Vec<String> =
+                def.fields.iter().flat_map(|f| [f.0.clone(), format!("{writer}{}", f.0)]).collect();
+            if !def.bits {
+                names.push("size".into());
+            }
+            let mut d = Diagnostic::new("E0419", method.span, format!("{kind} `{lname}` has no field `{m}`"));
+            if let Some(s) = closest(m, names.iter()) {
+                d = d.fix1(FixKind::ChangesMeaning, format!("did you mean `{s}`?"), method.span, s);
+            }
+            self.err(d);
+            for a in args {
+                self.expr(b, &a.value);
+            }
+            return Self::err_expr();
+        }
+        if !def.bits && !size {
+            self.note_effect(b, Effect::Hw, method.span, &format!("`{call}`"));
+        }
+        let first = if def.bits { "word" } else { "at" };
+        let params: Vec<(String, Ty)> = match field {
+            None => Vec::new(),
+            Some((_, false)) => vec![(first.to_string(), Ty::I64)],
+            Some((_, true)) => vec![(first.to_string(), Ty::I64), ("value".to_string(), Ty::I64)],
+        };
+        let Some(ok) = self.check_args(&call, e.span, args, &params, None) else {
+            for a in args {
+                self.expr(b, &a.value);
+            }
+            return Self::err_expr();
+        };
+        let mut vals: Vec<Expr> = args.iter().map(|a| self.expect(b, &a.value, &Ty::I64)).collect();
+        if !ok || vals.iter().any(|v| v.ty == Ty::Error) {
+            return Self::err_expr();
+        }
+        let Some(((_, width, offset), with)) = field else {
+            return Expr { kind: ExprKind::Int(def.size), ty: Ty::I64 };
+        };
+        let site = self.site(e.span);
+        if def.bits {
+            let bf = Builtin::BitField { offset: *offset as u8, width: *width, with, call, site };
+            return Expr { kind: ExprKind::Builtin(bf, vals), ty: Ty::I64 };
+        }
+        // The field's address: the layout's plus the offset, wrapping as addresses do.
+        if *offset != 0 {
+            let at = vals.remove(0);
+            let off = Expr { kind: ExprKind::Int(*offset), ty: Ty::I64 };
+            vals.insert(0, Expr { kind: ExprKind::Builtin(Builtin::WrappingAdd, vec![at, off]), ty: Ty::I64 });
+        }
+        let (op, ty) = if with { (HwOp::Store(*width), Ty::Void) } else { (HwOp::Load(*width), Ty::I64) };
+        Expr { kind: ExprKind::Builtin(Builtin::Hw { op, call, site }, vals), ty }
     }
 
     /// `sealed fn`: it must touch hardware (E0335), and keep it inside rather than declare it (E0336).
@@ -5844,7 +6061,7 @@ impl<'a> Checker<'a> {
         }
         let site = self.site(e.span);
         let ty = if op.gives() { Ty::I64 } else { Ty::Void };
-        Expr { kind: ExprKind::Builtin(Builtin::Hw { op, site }, vals), ty }
+        Expr { kind: ExprKind::Builtin(Builtin::Hw { op, call: name.to_string(), site }, vals), ty }
     }
 
     /// `write_file(path: p, text: t)` and `write_bytes(path: p, data: d)`: two parameters, so
@@ -6133,6 +6350,14 @@ impl<'a> Checker<'a> {
         }
         if let Some(eid) = self.enum_name(b, receiver) {
             return self.variant_ctor(b, e, (eid, receiver.span), method, Some(args));
+        }
+        if let AK::Name(n) = &receiver.kind {
+            if !b.sees(&n.name) {
+                if let Some(def) = self.layouts.get(&n.name).cloned() {
+                    self.touch(&n.name);
+                    return self.layout_call(b, e, &n.name, &def, method, args);
+                }
+            }
         }
         let m = method.name.as_str();
         // The receiver's type says whose method this is. Built-in mutating methods need the

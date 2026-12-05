@@ -1,0 +1,10 @@
+// expect: E0418
+bits Pte {
+    present: 1 at 0,
+    frame: 40 at 12,
+    avail: 3 at 50,
+}
+
+fn main() uses io {
+    print(Pte.frame(4096));
+}

@@ -387,6 +387,12 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0417" => {
             "A sample fn that cannot make values. `sample fn` marks a function that makes valid values of a struct or enum of the program, called on generated arguments wherever values of that type are generated. So it returns such a type, it is pure, it is not generic or a method, its parameters hold no functions, and none holds the type it makes."
         }
+        "E0418" => {
+            "A layout or bits field that cannot be. A `layout` field is 8, 16, 32 or 64 bits wide at a byte offset from 0 to 4294967296; a `bits` field is 1 to 64 bits wide at a bit offset, and fits in the 64 bits of an i64. No two fields of one declaration share a bit: give each its own offset, or take a shared field apart with a `bits` declaration."
+        }
+        "E0419" => {
+            "A layout or bits has no such field. `Desc.len(at)` reads a layout's field `len` and `Desc.set_len(at: a, value: v)` writes it, `Desc.size()` is its size in bytes; `Pte.frame(e)` takes a bits field out of an i64 and `Pte.with_frame(word: e, value: f)` puts one in. Check the spelling against the declaration."
+        }
         "E0601" => {
             "Module not found. `import shapes.circle.{area};` reads shapes/circle.anv, a path relative to the directory of the file that imports it."
         }
@@ -546,7 +552,7 @@ pub const ALL_CODES: &[&str] = &[
     "E0323", "E0330", "E0331", "E0332", "E0333", "E0334", "E0335", "E0336", "E0340", "E0341", "E0350", "E0351",
     "E0352", "E0360", "E0370", "E0380", "E0390", "E0391", "E0392", "E0393", "E0394", "E0395", "E0400", "E0401",
     "E0402", "E0403", "E0404", "E0405", "E0406", "E0407", "E0408", "E0410", "E0411", "E0412", "E0413", "E0414",
-    "E0415", "E0416", "E0417", "E0500", "E0501", "E0502", "E0601", "E0602", "E0603", "E0604", "E0605", "E0606",
-    "E0607", "E0700", "E0701", "E0702", "E0703", "E0704", "E0800", "E0801", "E0802", "E0803", "E0804", "E0805",
-    "E0806", "E0807",
+    "E0415", "E0416", "E0417", "E0418", "E0419", "E0500", "E0501", "E0502", "E0601", "E0602", "E0603", "E0604",
+    "E0605", "E0606", "E0607", "E0700", "E0701", "E0702", "E0703", "E0704", "E0800", "E0801", "E0802", "E0803",
+    "E0804", "E0805", "E0806", "E0807",
 ];

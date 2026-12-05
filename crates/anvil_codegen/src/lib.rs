@@ -2272,7 +2272,7 @@ impl<'a, 'b> Gen<'a, 'b> {
     /// A hardware intrinsic: its arguments in order, their checks (`HwCheck`), then a call to the
     /// runtime. Cranelift cannot see into the call, so it never merges or drops an access; the
     /// release backend writes the memory ones inline as volatile and atomic C (anvil_hw.h).
-    fn hw(&mut self, op: HwOp, site: &str, bargs: &[Expr]) -> Vec<Value> {
+    fn hw(&mut self, op: HwOp, call: &str, site: &str, bargs: &[Expr]) -> Vec<Value> {
         let mut vals: Vec<Value> = bargs.iter().map(|a| self.expr(a)[0]).collect();
         for (i, check) in op.checks() {
             let v = vals[i];
@@ -2290,7 +2290,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                     self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, less, RAW_REGION_MOST)
                 }
             };
-            let (before, after) = check.message_parts(op, site);
+            let (before, after) = check.message_parts(call, site);
             self.panic_value_if(fail, &before, v, &after);
         }
         let name = match op {
@@ -2318,6 +2318,26 @@ impl<'a, 'b> Gen<'a, 'b> {
             vals.insert(1, bits);
         }
         self.call_rt(name, &vals).into_iter().collect()
+    }
+
+    /// A `bits` field: shifts and masks (`ir::bit_field`), or the word with the field replaced
+    /// once the value is checked to fit (`ir::with_bit_field`).
+    fn bit_field(&mut self, offset: u8, width: u8, with: bool, call: &str, site: &str, bargs: &[Expr]) -> Value {
+        let word = self.expr(&bargs[0])[0];
+        let mask = u64::MAX >> (64 - width as u32);
+        if !with {
+            let down = self.b.ins().ushr_imm_u(word, offset as i64);
+            return if width == 64 { down } else { self.b.ins().band_imm_u(down, mask as i64) };
+        }
+        let v = self.expr(&bargs[1])[0];
+        if width < 64 {
+            let fail = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, v, mask as i64);
+            let (before, after) = HwCheck::Fits(width).message_parts(call, site);
+            self.panic_value_if(fail, &before, v, &after);
+        }
+        let kept = self.b.ins().band_imm_u(word, !(mask << offset) as i64);
+        let moved = self.b.ins().ishl_imm_u(v, offset as i64);
+        self.b.ins().bor(kept, moved)
     }
 
     fn function(mut self, f: &Func) {
@@ -6940,7 +6960,10 @@ impl<'a, 'b> Gen<'a, 'b> {
                 return vec![out];
             }
             Builtin::ClockNs => return vec![self.call_rt("anvil_clock_ns", &[]).unwrap()],
-            Builtin::Hw { op, site } => return self.hw(*op, site, bargs),
+            Builtin::Hw { op, call, site } => return self.hw(*op, call, site, bargs),
+            Builtin::BitField { offset, width, with, call, site } => {
+                return vec![self.bit_field(*offset, *width, *with, call, site, bargs)]
+            }
             Builtin::RandomF64 => return vec![self.call_rt("anvil_random_f64", &[]).unwrap()],
             Builtin::Len => {
                 // str and arrays both keep their length at the same offset.
@@ -7025,7 +7048,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::Env
             | Builtin::ListDir
             | Builtin::ParallelMap
-            | Builtin::Hw { .. } => unreachable!(),
+            | Builtin::Hw { .. }
+            | Builtin::BitField { .. } => unreachable!(),
             Builtin::RandomBelow { site } => {
                 let site = self.str_obj(site);
                 vec![self.call_rt("anvil_random_below", &[x, site]).unwrap()]

@@ -307,6 +307,7 @@ const FREESTANDING_SAMPLE: &[&str] = &[
     "tests/programs/spec_contract.anv",
     "tests/programs/float_text.anv",
     "tests/programs/hw_memory.anv",
+    "tests/programs/layouts.anv",
 ];
 
 #[test]
@@ -956,6 +957,29 @@ fn hardware_code_runs_on_raw_memory_it_made_and_sealed_functions_are_listed() {
         text.contains("sealed: src/dev.anv:1:11 `status` uses hw behind a signature that does not say so"),
         "{text}"
     );
+}
+
+#[test]
+fn layouts_are_imported_like_types_and_outlined() {
+    let p = hello_project("layouts");
+    p.write(
+        "src/dev.anv",
+        "pub layout Desc {\n    addr: 64 at 0,\n    len: 32 at 8,\n}\n\npub bits Flags {\n    ready: 1 at 0,\n}\n\nbits Hidden {\n    x: 1 at 0,\n}\n",
+    );
+    p.write(
+        "src/main.anv",
+        "import dev.{Desc, Flags};\n\nfn main() uses io, hw {\n    let at: i64 = raw_region(Desc.size());\n    Desc.set_len(at: at, value: Flags.with_ready(word: 40, value: 1));\n    print(Desc.len(at));\n}\n",
+    );
+    let out = p.anvil(&["run", "src/main.anv"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "41\n", "{}", String::from_utf8_lossy(&out.stderr));
+    // A layout that is not pub stays in its module.
+    p.write("src/peek.anv", "import dev.{Hidden};\n\nfn main() uses io {\n    print(Hidden.x(1));\n}\n");
+    let (ok, v) = check_json(p.0.join("src/peek.anv").to_str().unwrap());
+    assert!(!ok && v["diagnostics"][0]["code"] == "E0603", "{v}");
+    let outline = p.json(&["outline", "src/dev.anv"]);
+    let items = outline["items"].as_array().unwrap();
+    assert_eq!((items[0]["kind"].as_str(), items[1]["kind"].as_str()), (Some("layout"), Some("bits")), "{outline}");
+    assert_eq!(items[0]["fields"][1], serde_json::json!({ "name": "len", "width": 32, "offset": 8 }));
 }
 
 #[test]
