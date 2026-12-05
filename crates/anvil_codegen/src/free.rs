@@ -5,6 +5,7 @@
 use crate::{c, compile, link, Compiled, Entry};
 use anvil_front::ir::{Program, Ty};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// The runtime as an embedder compiles it, the same bytes for every program; the header is
 /// written with the build's own settings first (see `header`).
@@ -53,6 +54,9 @@ pub struct Freestanding {
     pub files: Vec<(String, String)>,
     /// The C files that need compiling: the program's, the runtime's and its extern C files'.
     pub c_files: Vec<String>,
+    /// The program's extern files of assembly (`.S`, `.s`), under `c/` too: they need a gcc or a
+    /// clang, which assemble them with the same command.
+    pub asm_files: Vec<String>,
     /// The hooks the embedder must define (anvil_embed.h); anvil_embed_context is not needed
     /// with -DANVIL_ONE_CONTEXT.
     pub hooks: Vec<&'static str>,
@@ -82,22 +86,27 @@ pub fn freestanding(program: &Program) -> Result<Freestanding, String> {
         ("program.c".to_string(), c::freestanding(&source)?),
         ("anvil_core.c".to_string(), CORE.to_string()),
         ("anvil_free.c".to_string(), FREE.to_string()),
-        ("anvil_platform.h".to_string(), header(clock, ports)),
+        ("anvil_platform.h".to_string(), header(clock, ports, anvil_front::ir::uses_floats(program))),
         ("anvil_embed.h".to_string(), EMBED.to_string()),
         ("anvil_hw.h".to_string(), HW.to_string()),
     ];
     let mut c_files: Vec<String> = ["program.c", "anvil_core.c", "anvil_free.c"].map(String::from).to_vec();
+    let mut asm_files: Vec<String> = Vec::new();
     // The program's own C files, by their names alone, so none lands outside the directory.
     for f in &program.c_files {
         let base = f.name.rsplit(['/', '\\']).next().unwrap_or(&f.name);
         let name = format!("c/{base}");
-        if c_files.contains(&name) {
+        if c_files.contains(&name) || asm_files.contains(&name) {
             return Err(format!(
                 "two of the program's C files are named {base}; a freestanding build keeps them side by side"
             ));
         }
         files.push((name.clone(), f.text.clone()));
-        c_files.push(name);
+        if anvil_front::ir::is_assembly(&f.name) {
+            asm_files.push(name);
+        } else {
+            c_files.push(name);
+        }
     }
     let mut hooks =
         vec!["anvil_embed_alloc", "anvil_embed_free", "anvil_embed_write", "anvil_embed_halt", "anvil_embed_context"];
@@ -117,13 +126,13 @@ pub fn freestanding(program: &Program) -> Result<Freestanding, String> {
             (f.name.clone(), params, (f.ret != Ty::Void).then(|| c_type(&f.ret)))
         })
         .collect();
-    Ok(Freestanding { files, c_files, hooks, exports })
+    Ok(Freestanding { files, c_files, asm_files, hooks, exports })
 }
 
 /// anvil_platform.h as this build writes it: the settings first, so the embedder needs no -D of its
 /// own; ANVIL_NO_CLOCK leaves out the one function that needs the clock hook, ANVIL_NO_PORTS the two
-/// that need the port hooks.
-fn header(clock: bool, ports: bool) -> String {
+/// that need the port hooks, ANVIL_NO_FLOATS the runtime's floating point.
+fn header(clock: bool, ports: bool, floats: bool) -> String {
     let mut out =
         String::from("/* Written by anvil build --freestanding for this program. */\n#define ANVIL_FREESTANDING 1\n");
     if !clock {
@@ -132,9 +141,128 @@ fn header(clock: bool, ports: bool) -> String {
     if !ports {
         out.push_str("#define ANVIL_NO_PORTS 1 /* the program uses no I/O port: no port hooks needed */\n");
     }
+    if !floats {
+        out.push_str(
+            "#define ANVIL_NO_FLOATS 1 /* the program has no f64: no floating point, so -mgeneral-regs-only builds it */\n",
+        );
+    }
     out.push('\n');
     out.push_str(PLATFORM);
     out
+}
+
+/// How `anvil build --release --freestanding --target TRIPLE` compiles and links a build.
+pub struct Target<'a> {
+    /// The machine, as clang names it: `x86_64-unknown-none-elf`.
+    pub triple: &'a str,
+    /// More flags for every file, after the required ones: `-mcmodel=kernel -mno-red-zone`.
+    pub cflags: &'a [String],
+    /// A linker script: link a final ELF (program.elf) rather than one relocatable object (program.o).
+    pub script: Option<&'a Path>,
+}
+
+/// What a build for a target made: the linked file, the tools, and the symbols it still needs from
+/// outside (in a relocatable object, the hooks and whatever else the embedder defines).
+pub struct Linked {
+    pub output: PathBuf,
+    pub compiler: String,
+    pub linker: String,
+    pub undefined: Vec<String>,
+}
+
+/// Compiles the freestanding build `freestanding` wrote to `dir`, its C and its assembly, for
+/// `target` with `CC` (default clang, which takes `--target`; a gcc must build for that machine
+/// itself) and the required flags, not position-independent; then links the objects with `LD`
+/// (default ld.lld, else ld) into one relocatable object, or with the script into a final ELF.
+pub fn compile_and_link(dir: &Path, built: &Freestanding, target: &Target) -> Result<Linked, String> {
+    let triple = target.triple;
+    let cc = std::env::var("CC").unwrap_or_else(|_| "clang".to_string());
+    let version = Command::new(&cc).arg("--version").output().map_err(|e| {
+        format!("--target compiles with {cc}, which cannot be run ({e}): install clang, or set CC to a C compiler for {triple}")
+    })?;
+    let clang = String::from_utf8_lossy(&version.stdout).contains("clang");
+    if !clang {
+        let machine = Command::new(&cc).arg("-dumpmachine").output().map_err(|e| format!("cannot run {cc}: {e}"))?;
+        let host = String::from_utf8_lossy(&machine.stdout).trim().to_string();
+        let arch = |t: &str| t.split('-').next().unwrap_or("").to_string();
+        if arch(&host) != arch(triple) {
+            return Err(format!(
+                "{cc} compiles for {host}, not {triple}: use clang (CC=clang), or set CC to a compiler for {triple}"
+            ));
+        }
+    }
+    let objects_dir = dir.join("obj");
+    std::fs::create_dir_all(&objects_dir).map_err(|e| format!("cannot create {}: {e}", objects_dir.display()))?;
+    let mut objects = Vec::new();
+    for (i, f) in built.c_files.iter().chain(&built.asm_files).enumerate() {
+        let base = f.rsplit('/').next().unwrap_or(f);
+        let object = objects_dir.join(format!("{i}_{base}.o"));
+        let mut cmd = Command::new(&cc);
+        if clang {
+            cmd.arg(format!("--target={triple}"));
+        }
+        cmd.args(REQUIRED_FLAGS).args(["-fno-pic", "-fno-pie"]).args(target.cflags);
+        cmd.arg(format!("-I{}", dir.display())).arg("-c").arg(dir.join(f)).arg("-o").arg(&object);
+        link::run_compiler(&mut cmd, &cc, f)?;
+        objects.push(object);
+    }
+    let runs = |l: &str| Command::new(l).arg("--version").output().is_ok_and(|o| o.status.success());
+    let ld = match std::env::var("LD") {
+        Ok(l) => l,
+        Err(_) => ["ld.lld", "ld"].into_iter().find(|l| runs(l)).map(String::from).ok_or_else(|| {
+            "--target links with ld.lld or ld, and neither can be run: install lld, or set LD".to_string()
+        })?,
+    };
+    let output = dir.join(if target.script.is_some() { "program.elf" } else { "program.o" });
+    let mut cmd = Command::new(&ld);
+    match target.script {
+        Some(script) => cmd.arg("-T").arg(script).args(["-static", "-nostdlib"]),
+        None => cmd.arg("-r"),
+    };
+    cmd.args(&objects).arg("-o").arg(&output);
+    link::run_compiler(&mut cmd, &ld, "the link")?;
+    let bytes = std::fs::read(&output).map_err(|e| format!("cannot read {}: {e}", output.display()))?;
+    let undefined = undefined_symbols(&bytes)?;
+    Ok(Linked { output, compiler: cc, linker: ld, undefined })
+}
+
+/// The undefined global symbols of a 64-bit little-endian ELF file, sorted: what a relocatable
+/// object still needs from what it is linked with.
+pub fn undefined_symbols(elf: &[u8]) -> Result<Vec<String>, String> {
+    let bad = || "the linked file is not a 64-bit little-endian ELF file".to_string();
+    if elf.len() < 64 || &elf[..4] != b"\x7fELF" || elf[4] != 2 || elf[5] != 1 {
+        return Err(bad());
+    }
+    let word = |at: usize, n: usize| -> Result<u64, String> {
+        let b = elf.get(at..at + n).ok_or_else(bad)?;
+        Ok(b.iter().rev().fold(0u64, |v, x| (v << 8) | *x as u64))
+    };
+    let (shoff, shentsize, shnum) = (word(0x28, 8)? as usize, word(0x3a, 2)? as usize, word(0x3c, 2)? as usize);
+    let mut out = Vec::new();
+    for i in 0..shnum {
+        let sh = shoff + i * shentsize;
+        // SHT_SYMTAB, with its names in the string table its sh_link names.
+        if word(sh + 4, 4)? != 2 {
+            continue;
+        }
+        let (off, size, entsize) =
+            (word(sh + 0x18, 8)? as usize, word(sh + 0x20, 8)? as usize, word(sh + 0x38, 8)? as usize);
+        let strings = word(shoff + word(sh + 0x28, 4)? as usize * shentsize + 0x18, 8)? as usize;
+        for k in 1..size / entsize.max(1) {
+            let s = off + k * entsize;
+            let (name, info, shndx) = (word(s, 4)? as usize, word(s + 4, 1)?, word(s + 6, 2)?);
+            // Undefined (section 0), and global or weak.
+            if name == 0 || shndx != 0 || !matches!(info >> 4, 1 | 2) {
+                continue;
+            }
+            let from = strings + name;
+            let end = elf[from..].iter().position(|b| *b == 0).ok_or_else(bad)?;
+            out.push(String::from_utf8_lossy(&elf[from..from + end]).into_owned());
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 /// "a", "a and b", "a, b and c".

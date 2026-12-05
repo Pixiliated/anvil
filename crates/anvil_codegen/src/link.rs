@@ -173,7 +173,8 @@ pub fn cxx_compiler() -> Result<(Command, String), String> {
 /// directory keeps every path out of the object, so builds stay byte-identical.
 pub fn compile_c(files: &[anvil_front::ir::CFile], dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut objects = Vec::new();
-    for (i, f) in files.iter().enumerate() {
+    // Assembly is a freestanding build's alone: a hosted one calls none of it (`Program::hosted`).
+    for (i, f) in files.iter().enumerate().filter(|(_, f)| !anvil_front::ir::is_assembly(&f.name)) {
         let sub = dir.join(format!("c{i}"));
         std::fs::create_dir_all(&sub).map_err(|e| format!("cannot create {}: {e}", sub.display()))?;
         let base = Path::new(&f.name).file_name().and_then(|n| n.to_str()).unwrap_or("extern.c").to_string();

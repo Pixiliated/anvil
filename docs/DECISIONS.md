@@ -877,6 +877,34 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M111
+
+- **Assembly is an extern's file, not new syntax.** `extern "cpu.S" fn halt();` says what C says
+  of a symbol of the file, and the file goes where C files go. A function an extern names is the
+  only way the file joins a build: a kernel's entry code and hooks have functions Anvil calls too.
+- **Hosted runs panic at the call, not at the check.** A kernel's root reaches its assembly from
+  main, so an error wherever main or a test reaches assembly would stop `anvil test` on that very
+  file. The interpreter panics at the call; hosted builds compile a copy of the program whose
+  assembly externs are a failed assertion with the same message (`Program::hosted`), so no
+  symbol of the assembly is imported and the backends agree. The host embedding skips such
+  programs in `golden check --freestanding`: it compiles with the platform's compiler, which may
+  not read the assembly, and the assembly may be a kernel's.
+- **Anvil drives the compiler and the linker it is given.** `--target` takes clang's triple and
+  passes it when the compiler is clang; a gcc must build for that machine itself, checked by its
+  `-dumpmachine`, so the same build runs where only gcc is. Objects are not position-independent;
+  everything else a target wants (`-mcmodel=kernel -mno-red-zone -mgeneral-regs-only`) is the
+  caller's `--cflags`, so one option serves a kernel and its user-mode programs alike. Without a
+  linker script the output is one relocatable object, the embedder's link the rest; with one, a
+  final static ELF. The symbols left undefined are read from the ELF itself, not from `nm`.
+- **No floating point unless the program has an f64.** Kernels are compiled with
+  `-mgeneral-regs-only`, which rejects any floating point, and the runtime's random floats, sorting
+  of `[f64]` and floats as text have it: a freestanding build of a program with no f64 anywhere
+  sets ANVIL_NO_FLOATS, which leaves them out, as ANVIL_NO_CLOCK leaves the clock.
+- **Tested on Linux, where the tools are.** The end-to-end test builds a program with assembly and
+  an embedding of raw system calls, linked by a script into an ELF that runs, and an object built
+  with a kernel's flags whose only undefined symbols are the hooks; gcc and GNU ld stand in for
+  clang and ld.lld there, and ld.lld was checked by hand.
+
 ## M110
 
 - **Two declarations, not one.** Memory is reached by bytes and registers are split by bits, so

@@ -101,6 +101,13 @@ pub struct BuildArgs {
     /// With release, build for no C library and no operating system: out names a directory for
     /// the program's C, the runtime and build.json (see anvil_embed.h there).
     pub freestanding: Option<bool>,
+    /// With freestanding, also compile the build for this target (x86_64-unknown-none-elf) with
+    /// clang (or CC) and link it with ld.lld or ld (or LD): program.o in the directory.
+    pub target: Option<String>,
+    /// With target, link a final ELF, program.elf, with this linker script.
+    pub link: Option<String>,
+    /// With target, more flags for every file, space-separated: "-mcmodel=kernel -mno-red-zone".
+    pub cflags: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -496,7 +503,16 @@ impl AnvilServer {
     async fn build(&self, Parameters(a): Parameters<BuildArgs>) -> Result<CallToolResult, ErrorData> {
         self.op(move |root| {
             let flag = |f: Option<bool>| f.unwrap_or(false);
-            anvil_ops::build(root, &a.file, a.out.as_deref(), flag(a.asm), flag(a.release), flag(a.freestanding))
+            let options = anvil_ops::BuildOptions {
+                out: a.out.as_deref(),
+                asm: flag(a.asm),
+                release: flag(a.release),
+                freestanding: flag(a.freestanding),
+                target: a.target.as_deref(),
+                link: a.link.as_deref(),
+                cflags: a.cflags.as_deref(),
+            };
+            anvil_ops::build(root, &a.file, &options)
         })
         .await
     }

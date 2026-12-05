@@ -959,6 +959,55 @@ fn hardware_code_runs_on_raw_memory_it_made_and_sealed_functions_are_listed() {
     );
 }
 
+/// `--target` compiles a freestanding build, its assembly with it, and links it: with a linker script
+/// into an ELF that runs on Linux with no C library (the embedding is tests/freestanding's, one of the
+/// program's own C files); without one into a single object, with only the hooks undefined. gcc
+/// builds for its own machine, and GNU ld links, as clang and ld.lld would for another.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn freestanding_builds_compile_and_link_for_a_target() {
+    let p = hello_project("target");
+    let start = std::fs::read_to_string(root().join("tests/freestanding/no_libc_start.c")).unwrap();
+    p.write("src/start.c", &format!("{start}\nint64_t embed_ready(void) {{ return 1; }}\n"));
+    p.write("src/add.S", "    .text\n    .globl add3\nadd3:\n    lea (%rdi,%rsi), %rax\n    add %rdx, %rax\n    ret\n");
+    p.write(
+        "src/kernel.ld",
+        "ENTRY(_start)\nSECTIONS\n{\n    . = 0x400000;\n    .text : { *(.text .text.*) }\n    .rodata : { *(.rodata .rodata.*) }\n    \
+         .data : { *(.data .data.*) }\n    .bss : { *(.bss .bss.*) *(COMMON) }\n}\n",
+    );
+    let main = "extern \"add.S\" fn add3(a: i64, b: i64, c: i64) -> i64;\n\nfn main() uses io {\n    print(add3(a: 1, b: 2, c: 3));\n}\n";
+    p.write("src/k.anv", &format!("extern \"start.c\" fn embed_ready() -> i64;\n\n{main}"));
+    let build = |file: &str, out: &str, link: bool, cflags: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_anvil"));
+        cmd.current_dir(&p.0).env("CC", "cc").env("LD", "ld");
+        cmd.args(["build", file, "--release", "--freestanding", "--target", "x86_64-unknown-none-elf", "-o", out]);
+        cmd.args(["--cflags", cflags, "--json"]);
+        if link {
+            cmd.args(["--link", "src/kernel.ld"]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let v = build("src/k.anv", "out/k", true, "-mno-red-zone");
+    assert_eq!(v["linked"]["undefined"], serde_json::json!([]), "{v}");
+    let run = Command::new(p.0.join("out/k/program.elf")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "6\n");
+    assert_eq!(run.status.code(), Some(0));
+    // With no script, one object: what it needs from outside is the hooks. Built as a kernel is, with
+    // no floating point: a program with no f64 has a runtime with none (ANVIL_NO_FLOATS).
+    p.write("src/m.anv", main);
+    let v = build("src/m.anv", "out/m", false, "-mcmodel=kernel -mno-red-zone -mgeneral-regs-only");
+    assert!(std::fs::read_to_string(p.0.join("out/m/anvil_platform.h")).unwrap().contains("#define ANVIL_NO_FLOATS 1"));
+    assert!(p.0.join("out/m/program.o").is_file());
+    let hooks: Vec<&str> = v["build"]["hooks"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
+    let undefined: Vec<&str> =
+        v["linked"]["undefined"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
+    let mut want = hooks.clone();
+    want.sort();
+    assert_eq!(undefined, want, "{v}");
+}
+
 #[test]
 fn layouts_are_imported_like_types_and_outlined() {
     let p = hello_project("layouts");

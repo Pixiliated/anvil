@@ -1,0 +1,17 @@
+// A kernel's assembly, which a freestanding build links: a hosted run has none of it, and a call
+// of it panics there, after what came before.
+extern "c/cpu.S" fn halt();
+
+extern "c/cpu.S" fn cpu_id() -> i64;
+
+fn idle(spin: bool) {
+    if spin {
+        halt();
+    }
+}
+
+fn main() uses io {
+    idle(false);
+    print("ran without the assembly");
+    print(cpu_id());
+}

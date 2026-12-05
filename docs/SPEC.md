@@ -493,6 +493,13 @@ extern "c/geo.c" fn gcd(a: i64, b: i64) -> i64 noalloc;  // from a C file next t
   the same flags, so both backends call the same code; executables stay byte-identical. A C file
   that does not compile is an error with the compiler's message. `main` and names starting with
   `anvil_` are the runtime's (E0803).
+- **Assembly.** An extern's file may be assembly, `.S` (run through the C preprocessor) or `.s`:
+  `extern "boot/cpu.S" fn halt();`, the function a symbol of it called as C calls it. Only a
+  freestanding build links assembly (a kernel's halts, loads descriptor tables, switches stacks,
+  and could not run under an operating system): in `run`, tests, goldens and hosted builds a call
+  of it panics, `` `halt` is written in assembly, which only a freestanding build runs``, and a
+  program that never makes the call runs as if the file were not there. A freestanding build ships
+  the files under `c/` and lists them in build.json's `asm_files`.
 
 ### Exported functions
 
@@ -1982,6 +1989,16 @@ functions only tests reach, are not in the build. A use in a generic function is
 body with a note naming the instance and where it is used. `anvil check --freestanding` reports the
 same without building. Floats as text are in every build, with the same digits: the runtime works
 them out itself, exactly, with no C library.
+
+With `--target TRIPLE` (`x86_64-unknown-none-elf`), the freestanding build is also compiled and
+linked: every C and assembly file with the C compiler in `CC` (default `clang`, given
+`--target=TRIPLE`; a gcc must itself build for that machine), the required flags, not
+position-independent (`-fno-pic -fno-pie`), and the flags `--cflags` adds (`"-mcmodel=kernel
+-mno-red-zone -mgeneral-regs-only"` for a kernel); then the objects with the linker in `LD` (default
+`ld.lld`, else `ld`) into one relocatable object, `program.o`, for the embedder's own link. With
+`--link SCRIPT` they are linked by that linker script, static and with no C library, into a final
+ELF, `program.elf`; the embedder's hooks and entry code are then among the program's extern files.
+The result names the file, the tools and the symbols still undefined (in `program.o`, the hooks).
 `parallel_map` runs its elements in order on the calling core, with the same result.
 
 `golden check --freestanding` and `fuzz --freestanding` hold freestanding builds to the other

@@ -1,0 +1,4 @@
+exit: 101
+panic: `cpu_id` is written in assembly, which only a freestanding build runs
+---
+ran without the assembly

@@ -135,9 +135,17 @@ fn dispatch(p: &Parsed) -> Result<Report, String> {
         "check" => anvil_ops::check(root, file, p.options.contains_key("freestanding")),
         "run" => anvil_ops::run(root, file, steps, &input(true), (&mut std::io::stdout(), &mut std::io::stderr())),
         "build" => {
-            let out = p.options.get("out").and_then(|v| v.as_deref());
             let flag = |name: &str| p.options.contains_key(name);
-            anvil_ops::build(root, file, out, flag("asm"), flag("release"), flag("freestanding"))
+            let options = anvil_ops::BuildOptions {
+                out: text("out"),
+                asm: flag("asm"),
+                release: flag("release"),
+                freestanding: flag("freestanding"),
+                target: text("target"),
+                link: text("link"),
+                cflags: text("cflags"),
+            };
+            anvil_ops::build(root, file, &options)
         }
         "test" => anvil_ops::test(root, file, steps, native, count("cases")?, count("seed")?),
         "fmt" => anvil_ops::fmt(root, pos(0), p.options.contains_key("check")),

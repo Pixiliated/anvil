@@ -3,6 +3,16 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.112.0
+- Assembly: an extern's file may be `.S` or `.s`. Freestanding builds ship it (build.json's
+  `asm_files`); in `run`, tests and hosted builds a call of it panics, the same on every backend.
+- `anvil build --release --freestanding --target TRIPLE` also compiles the build (clang, or `CC`)
+  and links it (ld.lld or ld, or `LD`) into one relocatable `program.o`, listing what is left
+  undefined; `--link SCRIPT` links a final static ELF instead, and `--cflags` adds flags such as
+  `-mcmodel=kernel -mno-red-zone -mgeneral-regs-only`.
+- A freestanding build of a program with no f64 has no floating point in its runtime
+  (ANVIL_NO_FLOATS), so it compiles with `-mgeneral-regs-only`.
+
 ## 0.111.0
 - Layouts: `layout Desc { addr: 64 at 0, len: 32 at 8 }` names fields of raw memory, read and
   written through `Desc.len(at)` and `Desc.set_len(at: a, value: v)` (the loads and stores of

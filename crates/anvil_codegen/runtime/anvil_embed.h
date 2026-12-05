@@ -11,8 +11,9 @@
  *     -fno-stack-protector -O2
  * With MSVC (for tests on Windows): /O2 /GS- /fp:precise. The build's anvil_platform.h already
  * defines what it needs (ANVIL_FREESTANDING, ANVIL_NO_CLOCK for a program that never reads the
- * clock, ANVIL_NO_PORTS for one that uses no I/O port); add -DANVIL_ONE_CONTEXT or
- * -DANVIL_CONTEXT()=... here if you want them.
+ * clock, ANVIL_NO_PORTS for one that uses no I/O port, ANVIL_NO_FLOATS for one with no f64, which
+ * then builds with -mgeneral-regs-only); add -DANVIL_ONE_CONTEXT or -DANVIL_CONTEXT()=... here if
+ * you want them. `anvil build --target` compiles and links them itself.
  *
  * The runtime's state is per core: each core that runs Anvil code has a context of its own, and
  * Anvil values never pass from one core to another. */

@@ -3159,9 +3159,10 @@ impl<'a> Checker<'a> {
         }
         let file = match &x.source {
             None => None,
-            Some((written, span)) if !written.ends_with(".c") => {
-                self.err(Diagnostic::new("E0801", *span, format!("`{written}` is not a C file")).note(
-                    "an extern names a .c file, relative to this file's directory, or nothing for the C runtime",
+            Some((written, span)) if !written.ends_with(".c") && !is_assembly(written) => {
+                self.err(Diagnostic::new("E0801", *span, format!("`{written}` is not a C or assembly file")).note(
+                    "an extern names a .c file, or a .S or .s file of assembly, relative to this file's directory, \
+                     or nothing for the C runtime",
                     None,
                 ));
                 None

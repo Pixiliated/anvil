@@ -31,7 +31,8 @@ mod tidy;
 mod unique;
 
 pub use free::{
-    build_exe_freestanding, freestanding, link_embedded, Freestanding, HOST_ONLY, REQUIRED_FLAGS, REQUIRED_FLAGS_MSVC,
+    build_exe_freestanding, compile_and_link, freestanding, link_embedded, undefined_symbols, Freestanding, Linked,
+    Target, HOST_ONLY, REQUIRED_FLAGS, REQUIRED_FLAGS_MSVC,
 };
 
 use anvil_front::ir::*;
@@ -402,6 +403,10 @@ struct Compiled {
 
 /// With `lines`, each statement stores its line for sampling.
 fn compile(program: &Program, asm: bool, entry: Entry, release: bool, lines: bool) -> Result<Compiled, String> {
+    // A hosted build links no assembly: a call of an extern written in it panics, as in the
+    // interpreter; only a freestanding build calls it.
+    let hosted = if matches!(entry, Entry::Freestanding) { None } else { program.hosted() };
+    let program = hosted.as_ref().unwrap_or(program);
     let mut listing = String::new();
     let mut flags = settings::builder();
     let set = |f: &mut settings::Builder, k: &str, v: &str| f.set(k, v).map_err(|e| format!("cranelift flag {k}: {e}"));

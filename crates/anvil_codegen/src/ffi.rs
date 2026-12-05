@@ -53,6 +53,10 @@ pub fn shim(program: &Program) -> String {
     let mut cases = String::new();
     for (id, f) in program.funcs.iter().enumerate() {
         let Some(x) = &f.external else { continue };
+        // The interpreter panics at a call of assembly (anvil_front::ir::assembly_message).
+        if program.in_assembly(f) {
+            continue;
+        }
         let params: Vec<&str> = f.params.iter().map(|p| c_type(&f.locals[*p].ty)).collect();
         let list = if params.is_empty() { "void".to_string() } else { params.join(", ") };
         let proto = format!("{} {}({list});", c_type(&f.ret), x.symbol);
@@ -88,7 +92,7 @@ pub fn shim(program: &Program) -> String {
 /// Builds and loads the library in a new directory under `dir`; None for a program without
 /// extern functions. A C file that does not compile is an error with the compiler's message.
 pub fn load(program: &Program, dir: &Path) -> Result<Option<CLibrary>, String> {
-    if program.funcs.iter().all(|f| f.external.is_none()) {
+    if program.funcs.iter().all(|f| f.external.is_none() || program.in_assembly(f)) {
         return Ok(None);
     }
     crate::link::supported()?;

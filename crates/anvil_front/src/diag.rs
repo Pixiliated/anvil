@@ -430,9 +430,9 @@ pub fn explain(code: &str) -> Option<&'static str> {
                     as numbers, or keep that work in Anvil."
         }
         "E0801" => {
-            "The C file of an extern cannot be used. extern \"lib/x.c\" fn ... names a .c file \
-                    relative to the Anvil file's directory, as imports do; without a file the function \
-                    comes from the C runtime (libm's cos, say)."
+            "The C file of an extern cannot be used. extern \"lib/x.c\" fn ... names a .c file, or \
+                    a .S or .s file of assembly, relative to the Anvil file's directory, as imports do; \
+                    without a file the function comes from the C runtime (libm's cos, say)."
         }
         "E0802" => {
             "An extern function declared to perform io or use files. C writes past Anvil's output, \

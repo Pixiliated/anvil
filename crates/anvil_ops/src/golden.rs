@@ -1288,6 +1288,11 @@ fn check_golden(
 /// What a freestanding build of `program` lacks, as `golden check` and `fuzz` say it when they
 /// skip it (E0807 says where); None when it builds freestanding.
 pub(crate) fn lacks_freestanding(program: &Program) -> Option<String> {
+    // The host embedding compiles with the platform's C compiler, and a program's assembly may be a
+    // kernel's: what links assembly is built (`anvil build --release --freestanding`), not run here.
+    if program.funcs.iter().any(|f| program.in_assembly(f)) {
+        return Some("links assembly, which the host embedding does not run".to_string());
+    }
     let used: Vec<&str> = anvil_front::freestanding_uses(program).iter().map(|h| h.feature).collect();
     // In one order, so the same lack always reads the same.
     let features: Vec<&str> = ["args", "env", "stdin", "files"].into_iter().filter(|f| used.contains(f)).collect();

@@ -96,6 +96,9 @@ pub const COMMANDS: &[Command] = &[
             ("asm", "", "print each function's machine code (with --release, the C) on stdout; --out still names the executable"),
             ("release", "", "through C and the platform's optimizing C compiler: slower to build, faster to run"),
             ("freestanding", "", "with --release, for no C library and no operating system: --out names a directory for the program's C, the runtime and build.json (see anvil_embed.h there)"),
+            ("target", "TRIPLE", "with --freestanding, also compile the build for TRIPLE (x86_64-unknown-none-elf) with clang (or CC) and link it with ld.lld or ld (or LD): program.o in the directory"),
+            ("link", "SCRIPT", "with --target, link a final ELF, program.elf, with this linker script"),
+            ("cflags", "FLAGS", "with --target, more flags for every file, space-separated: \"-mcmodel=kernel -mno-red-zone\""),
         ],
         summary: "compile main to a native executable",
     },
@@ -722,9 +725,30 @@ fn run_program(
     }
 }
 
-pub fn build(root: &Path, file: &str, out: Option<&str>, asm: bool, release: bool, freestanding: bool) -> Report {
-    if freestanding {
-        return build_freestanding(root, file, out, asm, release);
+/// What `build` may be asked besides the file: see the `build` command's options.
+#[derive(Default)]
+pub struct BuildOptions<'a> {
+    pub out: Option<&'a str>,
+    pub asm: bool,
+    pub release: bool,
+    pub freestanding: bool,
+    pub target: Option<&'a str>,
+    pub link: Option<&'a str>,
+    pub cflags: Option<&'a str>,
+}
+
+pub fn build(root: &Path, file: &str, o: &BuildOptions) -> Report {
+    let (out, asm, release) = (o.out, o.asm, o.release);
+    if !o.freestanding && (o.target.is_some() || o.link.is_some() || o.cflags.is_some()) {
+        return Report::usage(
+            "--target, --link and --cflags are for freestanding builds: add --release --freestanding",
+        );
+    }
+    if o.target.is_none() && (o.link.is_some() || o.cflags.is_some()) {
+        return Report::usage("--link and --cflags say how --target compiles and links: add --target TRIPLE");
+    }
+    if o.freestanding {
+        return build_freestanding(root, file, o);
     }
     let (_, program) = try_report!(with_main(root, file));
     // `-o` always names the executable: a name for code is a mistake that would overwrite it with one.
@@ -777,7 +801,8 @@ pub fn build(root: &Path, file: &str, out: Option<&str>, asm: bool, release: boo
 
 /// `build --release --freestanding`: the program's C, the runtime and build.json in a directory, for
 /// an embedder to compile and link with its hooks (runtime/anvil_embed.h). Nothing is compiled here.
-fn build_freestanding(root: &Path, file: &str, out: Option<&str>, asm: bool, release: bool) -> Report {
+fn build_freestanding(root: &Path, file: &str, o: &BuildOptions) -> Report {
+    let (out, asm, release) = (o.out, o.asm, o.release);
     // Freestanding chooses the runtime; --release, the backend: only the C one can be freestanding.
     if !release {
         return Report::usage(format!(
@@ -809,9 +834,10 @@ fn build_freestanding(root: &Path, file: &str, out: Option<&str>, asm: bool, rel
         Ok(b) => b,
         Err(e) => return failed(e),
     };
-    let manifest = json!({
+    let mut manifest = json!({
         "entry": "anvil_run_main",
         "c_files": built.c_files,
+        "asm_files": built.asm_files,
         "hooks": built.hooks,
         "exports": built
             .exports
@@ -821,7 +847,10 @@ fn build_freestanding(root: &Path, file: &str, out: Option<&str>, asm: bool, rel
         "required_flags": anvil_codegen::REQUIRED_FLAGS,
         "required_flags_msvc": anvil_codegen::REQUIRED_FLAGS_MSVC,
     });
-    let mut files = built.files;
+    if let Some(t) = o.target {
+        manifest["target"] = json!(t);
+    }
+    let mut files = built.files.clone();
     files.push(("build.json".into(), format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap())));
     for (name, text) in &files {
         let path = dir.join(name);
@@ -831,10 +860,31 @@ fn build_freestanding(root: &Path, file: &str, out: Option<&str>, asm: bool, rel
         }
     }
     let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
-    Report::ok(
-        json!({ "ok": true, "output": dir.display().to_string(), "files": names, "build": manifest }),
-        String::new(),
-    )
+    let mut v = json!({ "ok": true, "output": dir.display().to_string(), "files": names, "build": manifest });
+    let Some(triple) = o.target else {
+        return Report::ok(v, String::new());
+    };
+    // Compiled for the target and linked: one object for the embedder's link, or a final ELF.
+    let cflags: Vec<String> = o.cflags.unwrap_or("").split_whitespace().map(String::from).collect();
+    let script = o.link.map(|s| root.join(s));
+    if let Some(s) = script.as_ref().filter(|s| !s.is_file()) {
+        return failed(format!("--link names a linker script, and {} is not a file", s.display()));
+    }
+    let target = anvil_codegen::Target { triple, cflags: &cflags, script: script.as_deref() };
+    let linked = match anvil_codegen::compile_and_link(&dir, &built, &target) {
+        Ok(l) => l,
+        Err(e) => return failed(e),
+    };
+    let output = linked.output.display().to_string();
+    let mut text = format!("{output}: built for {triple} with {} and {}\n", linked.compiler, linked.linker);
+    if !linked.undefined.is_empty() {
+        text.push_str(&format!("undefined, for the embedder to define: {}\n", linked.undefined.join(", ")));
+    }
+    v["linked"] = json!({
+        "output": output, "target": triple, "compiler": linked.compiler, "linker": linked.linker,
+        "undefined": linked.undefined,
+    });
+    Report::ok(v, text)
 }
 
 /// The C functions of a program's extern declarations, built and loaded for the interpreter.

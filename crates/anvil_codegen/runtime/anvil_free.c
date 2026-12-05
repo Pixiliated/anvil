@@ -174,13 +174,16 @@ void anvil_print_i64(int64_t v, int64_t stream) {
 
 void anvil_print_bool(int64_t v, int64_t stream) { put(stream, v ? "true\n" : "false\n", v ? 5 : 6); }
 
-/* `unit` is the text after the digits: "" or " m/s". */
+/* `unit` is the text after the digits: "" or " m/s". Left out with the runtime's other floating
+ * point (ANVIL_NO_FLOATS). */
+#ifndef ANVIL_NO_FLOATS
 void anvil_print_f64(double v, const AnvStr *unit, int64_t stream) {
     char buf[32];
     put(stream, buf, (size_t)format_f64(v, buf));
     put(stream, unit->bytes, (size_t)unit->len);
     put(stream, "\n", 1);
 }
+#endif
 
 /* ---- what the core asks of the system (anvil_platform.h) ---- */
 

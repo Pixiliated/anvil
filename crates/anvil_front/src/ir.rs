@@ -1272,6 +1272,81 @@ pub fn reachable(program: &Program, roots: impl IntoIterator<Item = FuncId>) -> 
     seen
 }
 
+/// Whether an extern's file is assembly (`.S`, run through the C preprocessor, or `.s`): only a
+/// freestanding build links it (SPEC, "Assembly").
+pub fn is_assembly(file: &str) -> bool {
+    file.ends_with(".S") || file.ends_with(".s")
+}
+
+/// The panic of a call, in a hosted run, of an extern written in assembly: the interpreter's, and
+/// the body hosted builds give such a function (`Program::hosted`).
+pub fn assembly_message(name: &str) -> String {
+    format!("`{name}` is written in assembly, which only a freestanding build runs")
+}
+
+impl Program {
+    /// Whether `f` is an extern whose file is assembly.
+    pub fn in_assembly(&self, f: &Func) -> bool {
+        matches!(&f.external, Some(ExternFn { file: Some(i), .. }) if is_assembly(&self.c_files[*i].name))
+    }
+
+    /// The program a hosted build compiles: each extern written in assembly becomes a function that
+    /// panics as the interpreter does when it is called (`assembly_message`), so nothing links the
+    /// assembly, which may be a kernel's and cannot run under an operating system. None when there
+    /// is no such extern.
+    pub fn hosted(&self) -> Option<Program> {
+        if !self.funcs.iter().any(|f| self.in_assembly(f)) {
+            return None;
+        }
+        let mut p = self.clone();
+        for f in &mut p.funcs {
+            if !self.in_assembly(f) {
+                continue;
+            }
+            f.external = None;
+            let message = assembly_message(&f.name);
+            let fail = Expr { kind: ExprKind::Bool(false), ty: Ty::Bool };
+            f.body = vec![Stmt::Expr(Expr {
+                kind: ExprKind::Builtin(Builtin::Assert { message }, vec![fail]),
+                ty: Ty::Void,
+            })];
+            let zero = match f.ret {
+                Ty::I64 => Some(ExprKind::Int(0)),
+                Ty::F64(_) => Some(ExprKind::Float(0.0)),
+                _ => None,
+            };
+            if let Some(kind) = zero {
+                f.body.push(Stmt::Return(Some(Expr { kind, ty: f.ret.clone() })));
+            }
+        }
+        Some(p)
+    }
+}
+
+/// Whether `program` holds an f64 anywhere: a value, a local, a field, a variant's field or a
+/// function's type. A freestanding build of one that does not leaves floating point out of its
+/// runtime (ANVIL_NO_FLOATS), so it compiles where the C compiler may use none
+/// (`-mgeneral-regs-only`, as a kernel is built).
+pub fn uses_floats(program: &Program) -> bool {
+    fn has(t: &Ty) -> bool {
+        match t {
+            Ty::F64(_) => true,
+            Ty::Array(e) => has(e),
+            Ty::Map(k, v) => has(k) || has(v),
+            Ty::Fn(f) => f.params.iter().any(has) || has(&f.ret),
+            _ => false,
+        }
+    }
+    let in_body = |f: &Func| {
+        let mut found = false;
+        each_expr(f, &mut |e| found |= has(&e.ty));
+        found
+    };
+    program.structs.iter().any(|s| s.fields.iter().any(|(_, t)| has(t)))
+        || program.enums.iter().any(|e| e.variants.iter().any(|v| v.fields.iter().any(|(_, t)| has(t))))
+        || program.funcs.iter().any(|f| has(&f.ret) || f.locals.iter().any(|l| has(&l.ty)) || in_body(f))
+}
+
 /// Every expression of `func` (its body and contracts), each before its parts.
 fn each_expr(func: &Func, visit: &mut dyn FnMut(&Expr)) {
     fn expr(e: &Expr, visit: &mut dyn FnMut(&Expr)) {

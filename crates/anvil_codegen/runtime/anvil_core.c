@@ -1449,7 +1449,11 @@ int64_t anvil_random_below(int64_t n, const AnvStr *site) {
     }
 }
 
+/* Floating point, here and below, is left out of a freestanding build of a program with no f64
+ * (ANVIL_NO_FLOATS, which the build sets), so it compiles with -mgeneral-regs-only. */
+#ifndef ANVIL_NO_FLOATS
 double anvil_random_f64(void) { return (double)(random_next() >> 11) * (1.0 / 9007199254740992.0); }
+#endif
 
 /* Whether `s` is UTF-8 as Rust's from_utf8 accepts it: no overlong forms, no surrogates,
  * nothing above U+10FFFF. */
@@ -1694,7 +1698,9 @@ enum { SORT_I64 = 0, SORT_F64 = 1, SORT_STR = 2 };
 static int sort_before(const char *x, const char *y, int64_t kind) {
     switch (kind) {
     case SORT_I64: return *(const int64_t *)x < *(const int64_t *)y;
+#ifndef ANVIL_NO_FLOATS
     case SORT_F64: return *(const double *)x < *(const double *)y;
+#endif
     default: return anvil_str_cmp(*(AnvStr *const *)x, *(AnvStr *const *)y) < 0;
     }
 }
@@ -1811,9 +1817,13 @@ static void radix_sort(char *data, char *tmp, int64_t n, int64_t kind) {
 
 /* `sorted` on numbers and text; takes the array's reference (see `taken`). */
 AnvArr *anvil_arr_sorted(AnvArr *a, int64_t kind, const AnvStr *message) {
+#ifndef ANVIL_NO_FLOATS
     if (kind == SORT_F64)
         for (int64_t i = 0; i < a->len; i++)
             if (isnan(*(const double *)(a->data + i * 8))) anvil_panic(message);
+#else
+    (void)message;
+#endif
     AnvArr *b = taken(a);
     char *tmp = xmalloc((size_t)(b->len * 8 + 8));
     /* Numbers by their bits, which beats comparing from about a thousand on; text by comparison. */
@@ -1961,6 +1971,7 @@ int64_t anvil_str_parse_i64_range(const AnvStr *s, int64_t from, int64_t to) {
     return parse_i64_bytes(s->bytes + from, to - from);
 }
 
+#ifndef ANVIL_NO_FLOATS
 /* ---- floats as text, exactly and with no C library (docs/SPEC.md, "Text of values") ----
  * What the interpreter's ir::format_f64, ir::fixed_text and ir::parse_f64_text say, worked out
  * with whole numbers: a double is f * 2^e exactly, so every decision (which digits, which way a
@@ -2477,3 +2488,4 @@ double anvil_str_parse_f64(const AnvStr *s) {
     parse_ok = 1;
     return neg ? -v : v;
 }
+#endif /* ANVIL_NO_FLOATS */

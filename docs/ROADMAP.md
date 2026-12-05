@@ -431,6 +431,17 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M111: Assembly and builds for a target (v0.112)
+A freestanding program's own assembly beside its C, and the build compiled and linked for another
+machine, so an embedder links one object, or gets a finished ELF.
+- [x] `extern "cpu.S" fn ...`: assembly externs, shipped by freestanding builds (`asm_files`); in
+  hosted runs and builds a call of one panics, the same on every backend
+- [x] `--target TRIPLE`: the build compiled with clang (or CC) and linked with ld.lld or ld (or LD)
+  into program.o, not position-independent, with `--cflags`; the symbols left undefined reported
+- [x] `--link SCRIPT`: a final ELF by a linker script, static and with no C library; on Linux it runs
+- [x] A program with no f64 has a runtime with no floating point (ANVIL_NO_FLOATS), so it builds
+  with `-mgeneral-regs-only`
+
 ## M110: Layouts (v0.111)
 Named fields at fixed places, so code that reads descriptors, registers and page-table entries says
 which field it means instead of which shift and mask.

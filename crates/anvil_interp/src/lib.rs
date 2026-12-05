@@ -1933,6 +1933,9 @@ impl<'p, 'h> Interp<'p, 'h> {
             }
         }
         let f = &self.program.funcs[fid];
+        if self.program.in_assembly(f) {
+            return panic(assembly_message(&f.name));
+        }
         if f.external.is_some() {
             let bits: Vec<u64> = args
                 .iter()
