@@ -1,0 +1,10 @@
+// expect: E0343
+fn zero(var xs: [i64]) -> [i64] {
+    xs[0] = 0;
+    return xs;
+}
+
+fn main() uses io {
+    let f: fn([i64]) -> [i64] = zero;
+    print(f([1])[0]);
+}

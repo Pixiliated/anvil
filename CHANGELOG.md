@@ -3,6 +3,20 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.114.0
+- Owned parameters: `fn step(var s: State) -> State noalloc` takes `s` handed over, unshared (the
+  call copies in the caller what is shared), so `s.items[i] = v` writes in place, and noalloc code
+  may do it: the compiler proves, after moves, that each such write and each hand-over to another
+  var parameter copies nothing, or reports E0333. New errors E0342 (a parameter that cannot be var)
+  and E0343 (a function with var parameters used as a value).
+
+## 0.113.0
+- Kernel lints in `anvil verify`, for a project whose anvil.toml has `[kernel] files` (and,
+  optionally, `[kernel] hardware`): `recursion` (a kernel function that can call itself, with the
+  chain of calls), `float` (one that uses f64), `allocating` (a pub or exported one without
+  `noalloc`) and `hardware` (a raw intrinsic in a file the hardware list leaves out). Each is
+  allowed per function with a reason; a stale allow is a finding.
+
 ## 0.112.0
 - Assembly: an extern's file may be `.S` or `.s`. Freestanding builds ship it (build.json's
   `asm_files`); in `run`, tests and hosted builds a call of it panics, the same on every backend.

@@ -576,7 +576,8 @@ impl Printer<'_> {
                 if p.name.name == "self" {
                     "self".to_string()
                 } else {
-                    format!("{}: {}", p.name.name, self.ty(&p.ty))
+                    let var = if p.var.is_some() { "var " } else { "" };
+                    format!("{var}{}: {}", p.name.name, self.ty(&p.ty))
                 }
             })
             .collect();

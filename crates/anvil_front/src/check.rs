@@ -201,6 +201,8 @@ fn compound(ty: &Ty) -> bool {
 
 struct FuncSig {
     params: Vec<(String, Ty)>,
+    /// Which parameters are `var` (owned), by position; empty when none is.
+    owned: Vec<bool>,
     ret: Ty,
     effects: Effects,
     noalloc: bool,
@@ -326,6 +328,10 @@ pub struct Checker<'a> {
     exported: Vec<FuncId>,
     /// What only a hosted build has, where it is used (`note_host`).
     host_only: Vec<HostUse>,
+    /// Each function's `var` parameters, and the places noalloc code needs a value owned
+    /// (`ir::Program::owned_params`, `owned_sites`).
+    owned_params: Vec<(FuncId, Vec<LocalId>)>,
+    owned_sites: Vec<OwnedSite>,
     /// The function whose body is being checked; None in a test.
     current_fn: Option<FuncId>,
     /// Names the current module imports: (where the import names it, which import item).
@@ -467,6 +473,8 @@ struct Body {
     captures: Vec<LocalId>,
     /// The name of the declared function whose branches these are; None in a test.
     owner: Option<Span>,
+    /// The declared function this is the body of; None in a test or a function literal.
+    func: Option<FuncId>,
     /// Statements the statement being checked needs before it (a reversed range's ends).
     before: Vec<Stmt>,
 }
@@ -505,6 +513,8 @@ impl<'a> Checker<'a> {
             exports: vec![None; modules.len()],
             exported: Vec::new(),
             host_only: Vec::new(),
+            owned_params: Vec::new(),
+            owned_sites: Vec::new(),
             current_fn: None,
             imported: HashMap::new(),
             touched: RefCell::new(HashSet::new()),
@@ -781,9 +791,30 @@ pub fn analyze_modules(modules: &[Module<'_>], order: &[usize], keep_lines: bool
         handed: Default::default(),
         lines: c.lines.clone(),
         dead_inits: Vec::new(),
+        owned_params: c.owned_params.clone(),
+        owned_sites: c.owned_sites.clone(),
     };
     if c.diags.is_empty() {
         crate::moves::mark(&mut program);
+        for i in crate::owned::unowned(&program) {
+            let s = &program.owned_sites[i];
+            let message = match &s.what {
+                OwnedUse::Write(name) => {
+                    format!("assigning to an element of `{name}` may copy it, as it may be shared here, but this function is noalloc")
+                }
+                OwnedUse::Hand { callee, param, .. } => format!(
+                    "handing this to `{callee}`'s var parameter `{param}` may copy it, as it may be shared here, but this \
+                     function is noalloc"
+                ),
+            };
+            let mut d = Diagnostic::new("E0333", s.span, message).note(
+                "a var parameter is owned: write through it, and pass it on by its last read only to var parameters \
+                 (`state = step(state: state)`)",
+                None,
+            );
+            d.file = s.file;
+            c.diags.push(d);
+        }
     }
     // Kept when layout is all that is wrong: `test` and `run` go on and report it (see
     // compile_unlaid); everything else still takes the diagnostics as errors.
@@ -2049,6 +2080,7 @@ impl<'a> Checker<'a> {
                 self.def(d.name.span, format!("{}.{}", r.ty.name, d.name.name), "method", header);
                 let id = self.sigs.len();
                 self.sigs.push(FuncSig {
+                    owned: d.params.iter().map(|p| p.var.is_some()).collect(),
                     params,
                     ret,
                     effects,
@@ -2082,6 +2114,7 @@ impl<'a> Checker<'a> {
             self.def(d.name.span, d.name.name.clone(), "fn", header);
             // Duplicates still get a slot so FuncIds line up with fn_decls order.
             self.sigs.push(FuncSig {
+                owned: d.params.iter().map(|p| p.var.is_some()).collect(),
                 params,
                 ret,
                 effects,
@@ -2128,6 +2161,7 @@ impl<'a> Checker<'a> {
             enclosing: None,
             captures: Vec::new(),
             owner: None,
+            func: None,
             before: Vec::new(),
         }
     }
@@ -2729,6 +2763,18 @@ impl<'a> Checker<'a> {
                     d = d.fix1(kind, format!("rename to `_{name}` if unused on purpose"), m.span, format!("_{name}"));
                 }
                 self.err(d);
+            } else if m.mutable && !m.assigned && m.is_param {
+                let mut d =
+                    Diagnostic::new("E0341", m.span, format!("`{name}` is a var parameter but is never written"));
+                if let Some(kw) = m.kw_span {
+                    d = d.fix1(
+                        FixKind::Mechanical,
+                        "take it as a plain parameter",
+                        Span::new(kw.start, m.span.start),
+                        "",
+                    );
+                }
+                self.err(d);
             } else if m.mutable && !m.assigned && !m.is_loop_var {
                 let mut d = Diagnostic::new("E0341", m.span, format!("`{name}` is declared var but never reassigned"));
                 if let Some(kw) = m.kw_span {
@@ -2762,6 +2808,109 @@ impl<'a> Checker<'a> {
                 span,
                 "",
             ));
+        }
+    }
+
+    /// A function's `var` parameters (SPEC, "Owned parameters"): each must be an array or a
+    /// struct of arrays, numbers and such structs, in a function that is not generic or exported
+    /// (E0342). Its contracts have read the value as it came, under the parameter; the body gets
+    /// a local of the same name that takes it over, owned on entry. The statements doing that.
+    fn owned_params(&mut self, b: &mut Body, d: &ast::FnDecl, id: FuncId, params: &[LocalId]) -> Vec<Stmt> {
+        let mut prefix = Vec::new();
+        let mut owned = Vec::new();
+        let once = d.type_params.is_empty() || self.abstract_body;
+        for (p, &hidden) in d.params.iter().zip(params) {
+            let Some(kw) = p.var else { continue };
+            let ty = b.locals[hidden].ty.clone();
+            let why = if !d.type_params.is_empty() || d.receiver.as_ref().is_some_and(|r| !r.type_params.is_empty()) {
+                Some("a generic function's parameters cannot be var".to_string())
+            } else if d.export.is_some() {
+                Some("an exported function's parameters cannot be var: C cannot hand over the only reference".into())
+            } else if ty != Ty::Error && !self.ownable(&ty) {
+                Some(format!(
+                    "a var parameter holds an array, or a struct of arrays, numbers and such structs; `{}` is {}",
+                    p.name.name,
+                    self.show(&ty)
+                ))
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                if once {
+                    self.err(Diagnostic::new("E0342", kw, why));
+                }
+                // Written as the body means it, so that is the one error.
+                b.meta[hidden].mutable = true;
+                b.meta[hidden].assigned = true;
+                continue;
+            }
+            // The parameter is read where it is handed over, and by contracts; the local is the one
+            // the body reads and writes.
+            b.meta[hidden].used = true;
+            let local = b.locals.len();
+            b.locals.push(Local { name: p.name.name.clone(), ty: ty.clone() });
+            b.meta.push(LocalMeta {
+                span: p.name.span,
+                kw_span: Some(kw),
+                mutable: true,
+                is_param: true,
+                is_loop_var: false,
+                used: false,
+                assigned: false,
+                rename_fix: None,
+            });
+            b.scopes[0].insert(p.name.name.clone(), local);
+            prefix.push(Stmt::Let(local, Expr { kind: ExprKind::Local(hidden), ty }));
+            owned.push(hidden);
+        }
+        if !owned.is_empty() {
+            self.owned_params.push((id, owned));
+        }
+        prefix
+    }
+
+    /// Whether a value of type `t` can be a `var` parameter: an array, or a struct whose fields
+    /// are numbers, booleans and such values, so handing it over makes each array in it unique.
+    fn ownable(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Array(_) => true,
+            Ty::Struct(id) => self.structs[*id]
+                .fields
+                .iter()
+                .all(|(_, f)| matches!(f, Ty::I64 | Ty::F64(_) | Ty::Bool) || self.ownable(f)),
+            _ => false,
+        }
+    }
+
+    /// The arguments of a call for the callee's `var` parameters, made owned (`Builtin::Owned`);
+    /// in a declared noalloc function each is a place `owned::unowned` must prove copies nothing.
+    fn hand_over(&mut self, b: &Body, fid: FuncId, name: &str, vals: &mut [Expr], spans: &[Span], site: &str) {
+        let owned = self.sigs[fid].owned.clone();
+        for (i, v) in vals.iter_mut().enumerate() {
+            if owned.get(i) != Some(&true) {
+                continue;
+            }
+            let x = std::mem::replace(v, Self::err_expr());
+            *v = Expr { ty: x.ty.clone(), kind: ExprKind::Builtin(Builtin::Owned { site: site.to_string() }, vec![x]) };
+            let param = self.sigs[fid].params[i].0.clone();
+            match (b.noalloc, b.func) {
+                (Some(_), Some(func)) => self.owned_sites.push(OwnedSite {
+                    func,
+                    site: site.to_string(),
+                    what: OwnedUse::Hand { callee: name.to_string(), param, index: i },
+                    file: self.module,
+                    span: spans[i],
+                }),
+                (Some(kw), None) => self.err(
+                    Diagnostic::new(
+                        "E0333",
+                        spans[i],
+                        format!("handing this to `{name}`'s var parameter `{param}` may copy it, but this function is noalloc"),
+                    )
+                    .note("promised here", Some(kw)),
+                ),
+                _ => {}
+            }
         }
     }
 
@@ -3226,6 +3375,7 @@ impl<'a> Checker<'a> {
         }
         let mut b = self.new_body(ret.clone(), inside, &d.uses, d.uses_span, d.uses_insert, d.noalloc);
         b.owner = Some(d.name.span);
+        b.func = Some(id);
         b.name = match &d.receiver {
             Some(r) => format!("{}.{}", r.ty.name, d.name.name),
             None => d.name.name.clone(),
@@ -3287,7 +3437,9 @@ impl<'a> Checker<'a> {
             Check { expr: x, message: format!("its allocs bound at {}: {}", self.site(e.span), self.text(e.span)) }
         });
         b.in_contract = false;
+        let prefix = self.owned_params(&mut b, d, id, &params);
         let body = self.block(&mut b, &d.body);
+        let body = if prefix.is_empty() { body } else { [prefix, body].concat() };
         self.close_scope(&mut b, d.body.span.end);
         if ret != Ty::Void && ret != Ty::Error && !always_returns(&d.body.stmts) {
             self.err(
@@ -3353,6 +3505,7 @@ impl<'a> Checker<'a> {
         };
         let id = self.sigs.len();
         self.sigs.push(FuncSig {
+            owned: Vec::new(),
             params: params.clone(),
             ret: ret.clone(),
             effects,
@@ -3453,6 +3606,17 @@ impl<'a> Checker<'a> {
 
     /// A declared function used as a value.
     fn fn_value(&mut self, id: &ast::Ident, fid: FuncId) -> Expr {
+        if self.sigs[fid].owned.contains(&true) {
+            self.err(Diagnostic::new(
+                "E0343",
+                id.span,
+                format!(
+                    "`{}` has var parameters, so it cannot be a value: a call through a value could not hand them over",
+                    id.name
+                ),
+            ));
+            return Self::err_expr();
+        }
         let sig = &self.sigs[fid];
         let ty = FnTy {
             params: sig.params.iter().map(|(_, t)| t.clone()).collect(),
@@ -3801,8 +3965,18 @@ impl<'a> Checker<'a> {
             StmtKind::Assign { target, value, otherwise: None } => {
                 let (local, path, ty) = self.place(b, target)?;
                 if path.iter().any(|s| matches!(s, Step::Index { .. })) {
-                    // The array is copied first if anything else shares it.
-                    self.note_alloc(b, target.span, "assigning to an array element");
+                    // The array is copied first if anything else shares it: in a declared noalloc
+                    // function, unless it is owned there (`owned::unowned` says, once moves are known).
+                    match (b.noalloc, b.func) {
+                        (Some(_), Some(func)) => self.owned_sites.push(OwnedSite {
+                            func,
+                            site: self.site(s.span),
+                            what: OwnedUse::Write(b.locals[local].name.clone()),
+                            file: self.module,
+                            span: target.span,
+                        }),
+                        _ => self.note_alloc(b, target.span, "assigning to an array element"),
+                    }
                 }
                 let v = self.value(b, value, &ty);
                 Stmt::Assign(local, path, v, self.site(s.span))
@@ -5586,7 +5760,10 @@ impl<'a> Checker<'a> {
         if !ok {
             return Self::err_expr();
         }
-        Expr { kind: ExprKind::Call(fid, vals, self.site(e.span)), ty: ret }
+        let site = self.site(e.span);
+        let spans: Vec<Span> = args.iter().map(|a| a.value.span).collect();
+        self.hand_over(b, fid, name, &mut vals, &spans, &site);
+        Expr { kind: ExprKind::Call(fid, vals, site), ty: ret }
     }
 
     /// Argument count and naming rules shared by functions and enum variants. None when the

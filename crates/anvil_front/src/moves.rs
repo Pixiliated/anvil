@@ -333,6 +333,10 @@ struct OccWalk {
 /// The locals `e` names and the places in them, in evaluation-independent walk order (the
 /// order `apply` visits them in).
 fn occs(e: &Expr, out: &mut Vec<Occ>, call: Option<&str>, arg_of: Option<usize>, walk: &mut OccWalk) {
+    // A value handed to a `var` parameter is the argument as written: it moves as one would.
+    if let ExprKind::Builtin(Builtin::Owned { .. }, inner) = &e.kind {
+        return occs(&inner[0], out, call, arg_of, walk);
+    }
     if let Some((local, path)) = place(e) {
         let call = call.filter(|_| costly(&e.ty)).map(str::to_string);
         out.push(Occ { local, path, read: true, call, arg_of, within: walk.within.clone() });

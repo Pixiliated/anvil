@@ -334,7 +334,10 @@ impl<'a> Checker<'a> {
         if !ok || vals.iter().any(|v| v.ty == Ty::Error) {
             return Self::err_expr();
         }
-        Expr { kind: ExprKind::Call(fid, vals, self.site(e.span)), ty: ret }
+        let site = self.site(e.span);
+        let spans: Vec<Span> = std::iter::once(receiver.span).chain(args.iter().map(|a| a.value.span)).collect();
+        self.hand_over(b, fid, full, &mut vals, &spans, &site);
+        Expr { kind: ExprKind::Call(fid, vals, site), ty: ret }
     }
 
     /// `x.m(args)` on a value of type parameter `n` in a generic body: a method of one of its

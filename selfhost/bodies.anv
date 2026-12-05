@@ -5228,7 +5228,17 @@ pub struct Std {
 fn allowed(decls: [Node]) -> [X] {
     var out: [X] = [];
     var seen: [str] = [];
-    let lints: [str] = ["untested", "unreached", "contract", "undocumented", "mutants"];
+    let lints: [str] = [
+        "untested",
+        "unreached",
+        "contract",
+        "undocumented",
+        "mutants",
+        "recursion",
+        "float",
+        "allocating",
+        "hardware",
+    ];
     for a in decls {
         let lint: str = a.kids[0].text;
         if holds(names: lints, name: lint) && !blank_text(a.text) && !holds(names: seen, name: lint) {
@@ -5869,6 +5879,11 @@ fn beyond_item(item: Node) -> Beyond {
         }
         if item.kids[18].kind != "none" {
             return Beyond { what: "a sealed function", at: item.start };
+        }
+        for p in item.kids[2].kids {
+            if p.kids[2].kind != "none" {
+                return Beyond { what: "a var parameter", at: item.start };
+            }
         }
         var contracts: [Node] = [];
         for e in item.kids[9].kids {

@@ -1840,6 +1840,24 @@ impl<'p, 'h> Interp<'p, 'h> {
         v
     }
 
+    /// A value handed to a `var` parameter made one nothing else holds: each array in it (it is an
+    /// array, or a struct of numbers, arrays and such structs) copied first if it is shared, as a
+    /// write would copy it, and counted at `at`.
+    fn make_owned(&mut self, v: &mut Value, at: &str) {
+        match v {
+            Value::Array(items) => {
+                self.allocated += self.copy_of(items, 8, at);
+                Rc::make_mut(items);
+            }
+            Value::Struct(fields) => {
+                for f in fields.make_mut().iter_mut() {
+                    self.make_owned(f, at);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// `copy_bytes`, counted as copied at site `at` too.
     fn copy_of<T>(&mut self, items: &Rc<Vec<T>>, per: u64, at: &str) -> u64 {
         let c = copy_bytes(items, per);
@@ -2607,6 +2625,11 @@ impl<'p, 'h> Interp<'p, 'h> {
             }
             Builtin::ReadLine { message } => return self.read_line(message),
             Builtin::Hw { op, call, site } => return self.hw(*op, call, site, args, frame),
+            Builtin::Owned { site } => {
+                let mut v = self.eval(&args[0], frame)?;
+                self.make_owned(&mut v, site);
+                return Ok(v);
+            }
             Builtin::BitField { offset, width, with, call, site } => {
                 let word = self.int(&args[0], frame)?;
                 if !with {
@@ -2636,7 +2659,8 @@ impl<'p, 'h> Interp<'p, 'h> {
             | Builtin::ReadLine { .. }
             | Builtin::ReadStdin
             | Builtin::Hw { .. }
-            | Builtin::BitField { .. } => {
+            | Builtin::BitField { .. }
+            | Builtin::Owned { .. } => {
                 unreachable!()
             }
             Builtin::ReadFile => {

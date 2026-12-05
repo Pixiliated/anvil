@@ -431,6 +431,24 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M113: Owned parameters (v0.114)
+Hot state in Anvil arrays: a function that owns an array may change it in `noalloc` code, and the
+compiler proves no write copies it.
+- [x] `var` parameters: the call hands the value over unshared (copying in the caller if it must);
+  E0342 for what cannot be one, E0343 for such a function used as a value
+- [x] noalloc element writes and hand-overs proven owned on the IR after moves (`owned.rs`),
+  following calls of functions that give back what they own; E0333 where they are not
+- [x] Every backend, profile showing the noalloc functions copying nothing; the selfhost parser
+  and formatter read `var` parameters
+
+## M112: Kernel lints (v0.113)
+What a kernel asks of its own code, held by verify: small fixed stacks, no floating point, no
+allocation at its entries, and raw hardware access in a few named modules.
+- [x] `[kernel] files` and `[kernel] hardware` in anvil.toml, checked against the project's files
+- [x] `recursion` (named with its chain of calls), `float` and `allocating` in kernel modules
+- [x] `hardware`: raw intrinsics only in the listed files; layouts and `raw_region` anywhere
+- [x] Each allowed per function, stale allows reported; the selfhost knows the new lint names
+
 ## M111: Assembly and builds for a target (v0.112)
 A freestanding program's own assembly beside its C, and the build compiled and linked for another
 machine, so an embedder links one object, or gets a finished ELF.

@@ -938,6 +938,7 @@ impl<'a> Checker<'a> {
         let GenericKind::Fn(d) = self.generics[g].kind else { unreachable!() };
         let id = self.sigs.len();
         self.sigs.push(FuncSig {
+            owned: Vec::new(),
             params,
             ret,
             effects,
@@ -962,6 +963,7 @@ impl<'a> Checker<'a> {
         let (params, ret, effects) = self.generics[g].sig.clone();
         let id = self.sigs.len();
         self.sigs.push(FuncSig {
+            owned: Vec::new(),
             params,
             ret,
             effects,

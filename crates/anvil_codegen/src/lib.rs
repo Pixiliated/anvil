@@ -6966,6 +6966,16 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             Builtin::ClockNs => return vec![self.call_rt("anvil_clock_ns", &[]).unwrap()],
             Builtin::Hw { op, call, site } => return self.hw(*op, call, site, bargs),
+            // Each array of a value handed to a `var` parameter given one owner (copied if shared).
+            Builtin::Owned { .. } => {
+                let vals = self.expr(&bargs[0]);
+                let slots = layout(self.program, &bargs[0].ty);
+                return vals
+                    .into_iter()
+                    .zip(slots)
+                    .map(|(v, s)| if s.heap { self.call_rt("anvil_arr_unique", &[v]).unwrap() } else { v })
+                    .collect();
+            }
             Builtin::BitField { offset, width, with, call, site } => {
                 return vec![self.bit_field(*offset, *width, *with, call, site, bargs)]
             }
@@ -7054,7 +7064,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::ListDir
             | Builtin::ParallelMap
             | Builtin::Hw { .. }
-            | Builtin::BitField { .. } => unreachable!(),
+            | Builtin::BitField { .. }
+            | Builtin::Owned { .. } => unreachable!(),
             Builtin::RandomBelow { site } => {
                 let site = self.str_obj(site);
                 vec![self.call_rt("anvil_random_below", &[x, site]).unwrap()]

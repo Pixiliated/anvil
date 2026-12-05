@@ -271,6 +271,37 @@ Keep a copy of `xs` (or read it after the call) and each call copies it, as valu
 require. Moves change no result, only what is copied: `profile` shows the bytes copied per
 function, and the byte model counts what both backends do.
 
+### Owned parameters
+
+```
+struct Counters { hits: [i64], total: i64, }
+
+fn bump(var c: Counters, i: i64) -> Counters noalloc {
+    c.hits[i] = c.hits[i] + 1;   // in place: no copy, so noalloc allows it
+    c.total = c.total + 1;
+    return c;
+}
+
+c = bump(c: c, i: 3);            // c handed over, and given back
+```
+
+- **A `var` parameter** is handed over: the call gives the function a value nothing else holds,
+  copying each array in it first if it is shared (as a write would), so the function may change
+  it in place, and the caller pays for any copy. Its type is an array, or a struct of arrays,
+  numbers and such structs (E0342); the function is not generic or exported (E0342), and cannot
+  be a value (E0343). In the body the parameter is a `var`; its contracts read it as it came. One
+  that is never written is E0341, fixed by taking it plainly.
+- **noalloc** code may write an element of a value it **owns** (`c.hits[i] = v`, one index in the
+  place), and hand an owned value to another function's var parameter, where neither copies.
+  It owns its var parameters when it starts; a local takes over an owned value from the last read
+  of an owned one (see Moves), from a field of one read for the last time, from a call of a
+  function that gives back what it owns (each `return` an owned value), or a struct of owned
+  values. A read that keeps the value elsewhere (`let before = c.hits;`, storing it, returning it
+  while still read) shares it, and a write after it is E0333; reading an element, a length, or
+  passing it to a function whose result holds no array keeps nothing. Paths through branches and
+  loops must all own it. So hot state can be Anvil arrays: `state = step(state: state)` in a loop
+  copies nothing.
+
 ## Functions
 
 ```
@@ -369,7 +400,7 @@ joining strings or bytes, array and map literals, slices, `split`, `trim`, `keys
 `push`, `pop`, `set`, `remove`, `args`, `read_line`, `read_file`, `read_bytes`, `bytes_of`,
 `to_bytes`, `to_str`, `hex`, `to_array`, `replace`, `to_upper`, `to_lower`, `chars`, `join`,
 `fixed`, `sorted`, `reversed`, `parallel_map`, `env`, `list_dir`, `raw_region` and assigning to an
-array element may allocate;
+array element may allocate (an element of an owned value does not: see Owned parameters);
 arithmetic, bit operations, comparisons, struct fields, indexing, `len`, the str searches,
 `parse_i64`, `parse_f64`, `get`, `has`, `print`, `write_file`, `write_bytes` and the other
 built-ins (`eprint` and `exit` among them) never do. A
@@ -1585,6 +1616,10 @@ files = ["src/*.anv", "tools/report.anv"]   # `*` matches within one directory
 [golden]
 dir = "golden"                              # optional; this is the default
 
+[kernel]                                    # optional; the kernel lints (see Lints)
+files = ["src/core/*.anv"]                  # kernel modules
+hardware = ["src/core/mmio.anv"]            # the only files that may use raw intrinsics
+
 [[bench]]                                   # for `anvil bench`; one per program timed
 file = "bench/nbody.anv"                    # a project file; its versions in other languages beside it
 args = ["1000000"]                          # its arguments when timed
@@ -1846,10 +1881,29 @@ covered by the files that import it):
 - **`undocumented`**: a `pub` function, method, struct, enum, interface, unit or constant with no
   doc comment (one doc above a run of constants, one per line with no blank line between, covers
   each of them).
+- **Kernel lints**, for a project whose `anvil.toml` has a `[kernel]` section, over the functions
+  each file declares (its own, not what it imports; not externs or function literals):
+  - **`recursion`**: a function of a kernel module (`[kernel] files`) that can call itself,
+    directly or through others, named with the chain of calls (`depth -> depth`): a kernel's
+    stacks are small and fixed. Calls of function values are not followed.
+  - **`float`**: a function of a kernel module that uses f64 anywhere (its result, a parameter, a
+    local, any value it works out): a kernel is built with no floating point
+    (`-mgeneral-regs-only`), and a freestanding build of a program with no f64 has none in its
+    runtime either.
+  - **`allocating`**: a `pub` or exported function of a kernel module that does not promise
+    `noalloc`.
+  - **`hardware`**: when `[kernel] hardware` is given, a function in any project file it does not
+    list that calls a raw intrinsic itself (a load, store, atomic, `fence`, `pause` or port), so
+    raw access stays in the few modules made for it. A layout's accessors and `raw_region` are
+    not raw access: logic over layouts runs anywhere, and its tests make memory where they are.
+  The lists name project files (patterns as in `[project] files`); a name that matches none, or a
+  file not in the project, is an error.
 
 Fix a finding with a test, for `contract` in the function or its contract, and for
 `undocumented` with a doc; where that cannot be, write `allow untested "reason"` (or
-`unreached`, `contract`, `undocumented`) on its own line before the `fn`. The reason is required, an unknown
+`unreached`, `contract`, `undocumented`, `recursion`, `float`, `allocating`, `hardware`) on its own
+line before the `fn`. An allow of a kernel lint is stale, too, on a function the lint does not
+apply to. The reason is required, an unknown
 lint or a repeated allow is an error, and an allow that switches nothing off is reported as
 stale. `verify --json` gives each file's `untested` functions, `unreached` branches,
 `branches` (`total` and `taken`) and `contracts` (each function's status: `held` with the

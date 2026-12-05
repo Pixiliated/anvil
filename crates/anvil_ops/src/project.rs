@@ -8,6 +8,10 @@
 //! [golden]
 //! dir = "golden"                              # optional; this is the default
 //!
+//! [kernel]                                    # optional: the kernel lints (`anvil verify`)
+//! files = ["src/core/*.anv"]                  # kernel modules: no recursion, no f64, pub noalloc
+//! hardware = ["src/core/mmio.anv"]            # the only files that may use raw intrinsics
+//!
 //! [[bench]]                                   # one per benchmark, for `anvil bench`
 //! file = "bench/nbody.anv"                    # a project file; nbody.rs, .cpp, .py, .java beside it
 //! args = ["5000000"]                          # its arguments when timed
@@ -25,7 +29,16 @@ pub const FILE: &str = "anvil.toml";
 struct Toml {
     project: ProjectToml,
     golden: Option<GoldenToml>,
+    kernel: Option<KernelToml>,
     bench: Option<Vec<BenchToml>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KernelToml {
+    #[serde(default)]
+    files: Vec<String>,
+    hardware: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +79,11 @@ pub struct Project {
     pub golden_dir: String,
     /// `[[bench]]` entries, in the order written.
     pub benches: Vec<Bench>,
+    /// `[kernel] files`: the kernel modules, held to the kernel lints.
+    pub kernel_files: Vec<String>,
+    /// `[kernel] hardware`: the only files whose functions may use raw intrinsics; None when not
+    /// given, and then any may.
+    pub hardware_files: Option<Vec<String>>,
 }
 
 impl Project {
@@ -121,7 +139,43 @@ impl Project {
             }
             benches.push(Bench { file: b.file, args: b.args });
         }
-        Ok(Project { root: root.to_path_buf(), name: t.project.name, files, golden_dir, benches })
+        // The kernel's lists name project files, each once.
+        let listed = |key: &str, patterns: &[String]| -> Result<Vec<String>, String> {
+            let mut out: Vec<String> = Vec::new();
+            for pattern in patterns {
+                let matched = expand(root, pattern)?;
+                if matched.is_empty() {
+                    return Err(format!("{}: [kernel] {key} `{pattern}` matches no file", path.display()));
+                }
+                for f in matched {
+                    if !files.contains(&f) {
+                        return Err(format!(
+                            "{}: [kernel] {key} `{f}` is not a project file; list it in [project] files",
+                            path.display()
+                        ));
+                    }
+                    if out.contains(&f) {
+                        return Err(format!("{}: [kernel] {key} lists `{f}` twice", path.display()));
+                    }
+                    out.push(f);
+                }
+            }
+            out.sort();
+            Ok(out)
+        };
+        let (kernel_files, hardware_files) = match &t.kernel {
+            Some(k) => (listed("files", &k.files)?, k.hardware.as_deref().map(|h| listed("hardware", h)).transpose()?),
+            None => (Vec::new(), None),
+        };
+        Ok(Project {
+            root: root.to_path_buf(),
+            name: t.project.name,
+            files,
+            golden_dir,
+            benches,
+            kernel_files,
+            hardware_files,
+        })
     }
 
     pub fn contains(&self, file: &str) -> bool {

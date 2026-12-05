@@ -1,0 +1,39 @@
+// Owned parameters: a caller hands over the only reference to an array, so noalloc code may
+// change it in place, and passes it on the same way.
+struct Counters {
+    hits: [i64],
+    last: [i64],
+    total: i64,
+}
+
+fn bump(var c: Counters, i: i64) -> Counters noalloc {
+    c.hits[i] = c.hits[i] + 1;
+    c.total = c.total + 1;
+    return c;
+}
+
+fn handle(var c: Counters, irq: i64) -> Counters noalloc {
+    let slot: i64 = irq % c.hits.len();
+    c = bump(c: c, i: slot);
+    c.last[0] = irq;
+    return c;
+}
+
+fn fill(var xs: [i64], v: i64) -> [i64] noalloc {
+    for i in 0..xs.len() {
+        xs[i] = v + i;
+    }
+    return xs;
+}
+
+fn main() uses io {
+    var c: Counters = Counters { hits: [0, 0, 0, 0], last: [0], total: 0 };
+    for irq in [5, 6, 9, 5, 13] {
+        c = handle(c: c, irq: irq);
+    }
+    print("{c.hits[0]} {c.hits[1]} {c.hits[2]} {c.hits[3]} {c.last[0]} {c.total}");
+    // A value still read later is copied for the callee, and keeps its own.
+    let base: [i64] = [1, 2, 3];
+    let filled: [i64] = fill(xs: base, v: 10);
+    print("{base[0]} {filled[0]} {filled[2]}");
+}

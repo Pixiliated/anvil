@@ -877,6 +877,44 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M113
+
+- **Ownership is a parameter's, proven where it is used.** A write in `noalloc` code copies only
+  when the array is shared, and nothing inside one function can rule out a caller keeping a copy,
+  so `var` says the caller hands the value over, and every call makes it so (`Builtin::Owned`: each
+  array copied if shared, in the caller, which pays for it). Inside, which locals still own their
+  values is a forward walk over the IR once moves are marked, so the last reads are known: a read
+  that keeps the value elsewhere loses it, a move or a call of a function that gives back what it
+  owns passes it on, and every path must agree.
+- **A static check, not a runtime one.** A write that would copy could instead have panicked, but
+  that leans on the interpreter and native code sharing arrays identically, which holds only as a
+  cost model; here nothing at run time changes: a proven write is one that never copied anyway.
+- **Lowered to what is there.** The parameter is hidden and its value moved into a local of the
+  same name as the body starts, so the backends' assumptions about parameters (never written, some
+  borrowed without a count) stay true, and contracts read the value as it came. A wrapped argument
+  is still evaluated last when it moves (`arg_comes_last`), as `xs = add(xs: xs, x: xs.len())`
+  needs.
+- **Kept small.** Only one index per write is proven (an element's own arrays are not tracked), a
+  var parameter is an array or a struct of arrays and numbers, and functions with one are called
+  by name only. These cover state passed down a kernel's hot path and back.
+
+## M112
+
+- **Lints, not errors.** A kernel's rules are a project's, not the language's: the same function
+  may recurse in a tool and not in the kernel. So they are verify's findings, named in anvil.toml,
+  each excused by `allow LINT "why"` where a person judged it (a recursion bounded by a tree's
+  height), and an allow that excuses nothing, or a lint that does not apply, is stale as with the
+  other lints.
+- **Per file, from its own functions.** Each project file reports the functions it declares, so a
+  kernel module imported by many programs is reported once. `allocating` reads the declarations,
+  where `noalloc` is; the others read the program: recursion from the calls by name (a call through
+  a function value is not followed: kernel code passes few, and following them would flag every
+  callback), floats from every type a function holds.
+- **Raw access is walled, layouts are not.** The intrinsics themselves (loads, stores, atomics,
+  fences, ports) belong in the few modules listed as hardware; a layout's accessors are typed and
+  checked, so the logic built on them (tables in raw memory) can live anywhere and be tested in the
+  interpreter, and `raw_region` makes memory for tests, not hardware access.
+
 ## M111
 
 - **Assembly is an extern's file, not new syntax.** `extern "cpu.S" fn halt();` says what C says

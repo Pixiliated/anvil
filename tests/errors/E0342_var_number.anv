@@ -1,0 +1,9 @@
+// expect: E0342
+fn grow(var n: i64) -> i64 {
+    n = n + 1;
+    return n;
+}
+
+fn main() uses io {
+    print(grow(1));
+}

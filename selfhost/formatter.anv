@@ -617,7 +617,11 @@ fn Printer.signature_parts(self, f: Node) -> Sig {
         } else {
             let t: Said = p.ty(param.kids[1]);
             p = t.p;
-            params.push(param.kids[0].text + ": " + t.text);
+            var owned: str = "";
+            if param.kids[2].kind != "none" {
+                owned = "var ";
+            }
+            params.push(owned + param.kids[0].text + ": " + t.text);
         }
     }
     var owner: str = "";

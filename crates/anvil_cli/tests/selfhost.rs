@@ -166,7 +166,7 @@ fn fields(v: &[(Ident, TypeExpr)]) -> N {
 }
 
 fn param(p: &Param) -> N {
-    bare("param", vec![id(&p.name), ty(&p.ty)])
+    bare("param", vec![id(&p.name), ty(&p.ty), osp(p.var)])
 }
 
 fn allow(a: &AllowDecl) -> N {
@@ -1743,6 +1743,9 @@ fn beyond(sources: &[SourceFile], order: &[(String, String)]) -> Option<(&'stati
                 }
                 if d.sealed.is_some() {
                     return Some(("a sealed function", d.span.start));
+                }
+                if d.params.iter().any(|p| p.var.is_some()) {
+                    return Some(("a var parameter", d.span.start));
                 }
                 let mut contracts = d.requires.iter().chain(&d.ensures).chain(&d.steps).chain(&d.allocs);
                 contracts.find_map(in_expr).or_else(|| in_block(&d.body))

@@ -1009,6 +1009,68 @@ fn freestanding_builds_compile_and_link_for_a_target() {
 }
 
 #[test]
+fn kernel_lints_hold_kernel_modules_and_hardware_files() {
+    let p = Scratch::new("kernel_lints");
+    p.write(
+        "anvil.toml",
+        "[project]\nname = \"k\"\nfiles = [\"src/*.anv\"]\n\n[kernel]\nfiles = [\"src/core.anv\"]\nhardware = [\"src/mmio.anv\"]\n",
+    );
+    p.write(
+        "src/mmio.anv",
+        "pub fn status(regs: i64) -> i64 uses hw noalloc {\n    return load32(regs + 16);\n}\n\ntest \"status\" uses hw {\n    assert(status(raw_region(32)) == 0);\n}\n",
+    );
+    p.write(
+        "src/core.anv",
+        "pub fn depth(n: i64) -> i64 noalloc {\n    if n == 0 {\n        return 0;\n    }\n    return depth(n - 1) + 1;\n}\n\n\
+         pub fn half(a: i64) -> i64 noalloc {\n    return to_i64(to_f64(a) * 0.5);\n}\n\n\
+         pub fn grown(xs: [i64]) -> [i64] {\n    return xs + [1];\n}\n\n\
+         fn peek(at: i64) -> i64 uses hw noalloc {\n    return load64(at);\n}\n\n\
+         allow recursion \"a tree three levels deep\"\nfn walk(n: i64) -> i64 noalloc {\n    if n > 2 {\n        return n;\n    }\n    return walk(n + 1);\n}\n\n\
+         allow float \"none here\"\nfn plain(n: i64) -> i64 noalloc {\n    return n;\n}\n\n\
+         test \"all\" uses hw {\n    assert(depth(2) == 2 && half(4) == 2 && grown([]).len() == 1);\n    \
+         assert(peek(raw_region(8)) == 0 && walk(0) == 3 && plain(1) == 1);\n}\n",
+    );
+    // Not a kernel module: recursion is fine here, raw access is not.
+    p.write(
+        "src/app.anv",
+        "fn count(n: i64) -> i64 {\n    if n == 0 {\n        return 0;\n    }\n    return count(n - 1) + 1;\n}\n\n\
+         fn byte(at: i64) -> i64 uses hw {\n    return load8(at);\n}\n\n\
+         test \"app\" uses hw {\n    assert(count(3) == 3 && byte(raw_region(1)) == 0);\n}\n",
+    );
+    let v = json_of(&p.anvil(&["verify", "--json"]));
+    let open: Vec<(String, String, String, String)> = v["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let s = |k: &str| f[k].as_str().unwrap_or("").to_string();
+            (s("check"), s("file"), s("at"), s("message"))
+        })
+        // The kernel lints and stale allows; the fresh project's usage, API and docs are its own.
+        .filter(|f| ["recursion", "float", "allocating", "hardware", "allow"].contains(&f.0.as_str()))
+        .collect();
+    let has = |check: &str, file: &str, at: &str, words: &str| {
+        open.iter().any(|(c, f, a, m)| c == check && f == file && a == at && m.contains(words))
+    };
+    assert!(has("recursion", "src/core.anv", "1:8", "(depth -> depth)"), "{open:?}");
+    assert!(has("float", "src/core.anv", "8:8", "`half` uses f64"), "{open:?}");
+    assert!(has("allocating", "src/core.anv", "12:8", "`grown` is pub and does not promise noalloc"), "{open:?}");
+    assert!(has("hardware", "src/core.anv", "16:4", "`peek` calls `load64`"), "{open:?}");
+    assert!(has("allow", "src/core.anv", "29:4", "`allow float`"), "{open:?}");
+    assert!(has("hardware", "src/app.anv", "8:4", "`byte` calls `load8`"), "{open:?}");
+    // What the lints leave alone: an allowed recursion, recursion outside the kernel, the hardware file.
+    assert!(
+        !open.iter().any(|o| o.3.contains("`walk`") || o.3.contains("`count`") || o.1 == "src/mmio.anv"),
+        "{open:?}"
+    );
+    assert_eq!(open.len(), 6, "{open:?}");
+    // The lists name project files.
+    p.write("anvil.toml", "[project]\nname = \"k\"\nfiles = [\"src/*.anv\"]\n\n[kernel]\nfiles = [\"lib/core.anv\"]\n");
+    let out = p.anvil(&["verify"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("[kernel] files `lib/core.anv` matches no file"), "{out:?}");
+}
+
+#[test]
 fn layouts_are_imported_like_types_and_outlined() {
     let p = hello_project("layouts");
     p.write(

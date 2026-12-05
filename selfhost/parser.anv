@@ -1677,7 +1677,7 @@ fn param_list(t: Toks, at: i64, self_ty: Node) -> Result[Got, Fail] {
         let e: i64 = t.end(i);
         out.push(bare(
             kind: "param",
-            kids: [leaf(kind: "ident", start: s, end: e, text: "self"), self_ty.spanned(start: s, end: e)],
+            kids: [leaf(kind: "ident", start: s, end: e, text: "self"), self_ty.spanned(start: s, end: e), none()],
         ));
         i = i + 1;
         if t.code(i) != COMMA {
@@ -1692,10 +1692,16 @@ fn param_list(t: Toks, at: i64, self_ty: Node) -> Result[Got, Fail] {
         );
     }
     while t.code(i) != RPAREN {
+        // `var name: T`: the caller hands the value over.
+        var owned: Node = none();
+        if t.code(i) == K_VAR {
+            owned = t.span(i);
+            i = i + 1;
+        }
         let name: Got = ident(t: t, at: i, what: "parameter name")?;
         let colon: Got = expect(t: t, at: name.pos, tok: COLON)?;
         let ty: Got = type_of(t: t, at: colon.pos, effects: true)?;
-        out.push(bare(kind: "param", kids: [name.node, ty.node]));
+        out.push(bare(kind: "param", kids: [name.node, ty.node, owned]));
         i = ty.pos;
         if t.code(i) != COMMA {
             break;
@@ -2047,7 +2053,7 @@ fn test_decl(t: Toks, at: i64) -> Result[Got, Fail] {
             let pname: Got = ident(t: t, at: i, what: "an input name")?;
             let colon: Got = expect(t: t, at: pname.pos, tok: COLON)?;
             let ty: Got = type_of(t: t, at: colon.pos, effects: true)?;
-            inputs.push(bare(kind: "param", kids: [pname.node, ty.node]));
+            inputs.push(bare(kind: "param", kids: [pname.node, ty.node, none()]));
             i = ty.pos;
             if t.code(i) == K_IN {
                 let low: Got = bit_or(t: t, at: i + 1, s: false)?;
@@ -2910,7 +2916,7 @@ fn lambda(t: Toks, at: i64) -> Result[Got, Fail] {
         )?;
         let colon: Got = expect(t: t, at: name.pos, tok: COLON)?;
         let ty: Got = type_of(t: t, at: colon.pos, effects: true)?;
-        ps.push(bare(kind: "param", kids: [name.node, ty.node]));
+        ps.push(bare(kind: "param", kids: [name.node, ty.node, none()]));
         i = ty.pos;
         if t.code(i) != COMMA {
             break;

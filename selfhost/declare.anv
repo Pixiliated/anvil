@@ -412,7 +412,17 @@ pub fn effect_names() -> [str] {
 }
 
 fn lint_names() -> [str] {
-    return ["untested", "unreached", "contract", "undocumented", "mutants"];
+    return [
+        "untested",
+        "unreached",
+        "contract",
+        "undocumented",
+        "mutants",
+        "recursion",
+        "float",
+        "allocating",
+        "hardware",
+    ];
 }
 
 pub fn holds(names: [str], name: str) -> bool {

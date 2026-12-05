@@ -1,0 +1,9 @@
+// expect: E0341
+// resolve: mechanical
+fn first(var xs: [i64]) -> i64 {
+    return xs[0];
+}
+
+fn main() uses io {
+    print(first([4, 5]));
+}

@@ -465,6 +465,7 @@ fn verify_file(
     if !is_test_kit(file) {
         undocumented(&src, &mut add);
     }
+    kernel_findings(project, file, &program, &src, &mut add);
     let g = golden::check_file(project, &src, program, native, false, max_steps);
     if g.failed() {
         add("golden", format!("{}: {}", g.status, g.detail.clone().unwrap_or_default()), String::new());
@@ -724,6 +725,102 @@ fn undocumented(src: &anvil_front::span::SourceFile, add: &mut impl FnMut(&str, 
             ),
             _ => {}
         }
+    }
+}
+
+/// The kernel lints of project file `file`, from the project's `[kernel]` section (SPEC,
+/// "Kernel lints"), over the functions it declares itself: in a kernel module `recursion`,
+/// `float` and `allocating`, and in any file the `hardware` list leaves out, `hardware`. An
+/// allow of a lint that does not apply to the function, or does not fire, is stale.
+fn kernel_findings(
+    project: &Project,
+    file: &str,
+    program: &anvil_front::ir::Program,
+    src: &anvil_front::span::SourceFile,
+    add: &mut impl FnMut(&str, String, String),
+) {
+    use anvil_front::ast::Item;
+    let kernel = project.kernel_files.iter().any(|f| f == file);
+    let walled = project.hardware_files.as_ref().is_some_and(|h| !h.iter().any(|f| f == file));
+    let callees = anvil_front::ir::callees(program);
+    // One verdict per lint, per function: whether it applies, whether it fires and the message.
+    let mut judge = |name: &str, allows: &[String], at: String, verdicts: &[(&str, bool, Option<String>)]| {
+        for (lint, applies, fires) in verdicts {
+            let allowed = allows.iter().any(|a| a == lint);
+            match (fires, allowed) {
+                (Some(message), false) if *applies => add(lint, message.clone(), at.clone()),
+                (None, true) if *applies => add(
+                    "allow",
+                    format!("`{name}` does not do what `allow {lint}` excuses, so the allow is stale: remove it"),
+                    at.clone(),
+                ),
+                (_, true) if !*applies => add(
+                    "allow",
+                    format!("the `{lint}` lint does not apply to `{name}` (see [kernel] in anvil.toml), so its `allow {lint}` is stale: remove it"),
+                    at.clone(),
+                ),
+                _ => {}
+            }
+        }
+    };
+    let mut done = HashSet::new();
+    for (id, f) in program.funcs.iter().enumerate() {
+        // The file's own functions, each once (a generic's instances share its place), not
+        // externs and not function literals, which have no allows of their own.
+        if f.module != 0 || f.external.is_some() || f.captures.is_some() || !done.insert(f.span.start) {
+            continue;
+        }
+        let name = f.name.split('[').next().unwrap_or(&f.name).to_string();
+        let (l, c) = src.line_col(f.span.start);
+        let allows: Vec<String> = f.allows.iter().map(|(l, _)| l.clone()).collect();
+        let recursion = anvil_front::ir::cycle_through(&callees, id).map(|chain| {
+            let names: Vec<&str> =
+                chain.iter().map(|g| program.funcs[*g].name.split('[').next().unwrap_or("")).collect();
+            format!(
+                "`{name}` calls itself ({}), and a kernel's stacks are small and fixed: write it as a loop, \
+                 or write `allow recursion \"why\"` before it",
+                names.join(" -> ")
+            )
+        });
+        let float = anvil_front::ir::func_uses_floats(f).then(|| {
+            format!(
+                "`{name}` uses f64, and a kernel module is built with no floating point \
+                 (-mgeneral-regs-only): use i64, fixed-point if it must, or write `allow float \"why\"` before it"
+            )
+        });
+        let hardware = anvil_front::ir::raw_intrinsic(f).map(|op| {
+            format!(
+                "`{name}` calls `{op}`, and only the files of [kernel] hardware may use raw memory, atomics \
+                 and ports: move it to one, reach the memory through a layout, or write `allow hardware \"why\"` \
+                 before it"
+            )
+        });
+        let verdicts = [("recursion", kernel, recursion), ("float", kernel, float), ("hardware", walled, hardware)];
+        judge(&name, &allows, format!("{l}:{c}"), &verdicts);
+    }
+    // `allocating` reads the declarations: noalloc is a promise of the signature.
+    let Ok(ast) = anvil_front::parse(src) else { return };
+    for item in &ast.items {
+        let Item::Fn(f) = item else { continue };
+        if f.external.is_some() {
+            continue;
+        }
+        let name = match &f.receiver {
+            Some(r) => format!("{}.{}", r.ty.name, f.name.name),
+            None => f.name.name.clone(),
+        };
+        let entry = f.public || f.export.is_some();
+        let fires = (entry && f.noalloc.is_none()).then(|| {
+            format!(
+                "`{name}` is {} and does not promise noalloc, and a kernel module's entry points run where \
+                 allocation must not happen: add `noalloc` after its signature (the checker then holds it \
+                 to that), or write `allow allocating \"why\"` before it",
+                if f.public { "pub" } else { "exported" }
+            )
+        });
+        let allows: Vec<String> = f.allows.iter().map(|a| a.lint.name.clone()).collect();
+        let (l, c) = src.line_col(f.name.span.start);
+        judge(&name, &allows, format!("{l}:{c}"), &[("allocating", kernel && entry, fires)]);
     }
 }
 

@@ -283,6 +283,32 @@ pub struct Program {
     /// `lines`): every path writes the local before reading it. Found only with `lines`;
     /// `mutate` leaves such a value alone, as changing it changes nothing.
     pub dead_inits: Vec<(String, usize)>,
+    /// Each function's `var` parameters, as the locals that hold them in its body: what it owns
+    /// when it starts (see `owned`).
+    pub owned_params: Vec<(FuncId, Vec<LocalId>)>,
+    /// What `noalloc` code may do only where a value is owned, to be proven by `owned::unowned`.
+    pub owned_sites: Vec<OwnedSite>,
+}
+
+/// A place in a `noalloc` function that must not copy: a write to an element, or a value handed
+/// to a `var` parameter, each needing the value to be owned there (SPEC, "Owned parameters").
+#[derive(Clone, Debug)]
+pub struct OwnedSite {
+    pub func: FuncId,
+    /// The statement's site (`Stmt::Assign`'s), or the call's (`ExprKind::Call`'s).
+    pub site: String,
+    pub what: OwnedUse,
+    /// Where to report it: a file of the program and a span in it.
+    pub file: usize,
+    pub span: crate::span::Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum OwnedUse {
+    /// `local[...] = v`, by the local's name.
+    Write(String),
+    /// The `index`-th argument of the call, for the callee's parameter of that name.
+    Hand { callee: String, param: String, index: usize },
 }
 
 /// A use of something only a hosted build has: command-line arguments, environment variables,
@@ -697,6 +723,12 @@ pub enum Builtin {
     /// `xs.parallel_map(f)`: the same as calling the pure `f` on each element in order, computed
     /// on worker threads; args: the array and the function value.
     ParallelMap,
+    /// The value of an argument for a `var` parameter, made one nothing else holds: each array in
+    /// it (it is an array, or a struct of arrays, numbers and such structs) copied first if it is
+    /// shared, as a write to it would be, counted at `site` (the call's). Args: the value.
+    Owned {
+        site: String,
+    },
     /// A hardware intrinsic: raw memory, atomics or an I/O port (SPEC, "Hardware"); args as
     /// `op.params()`, every one an i64. Arguments out of range panic naming `call` (the intrinsic,
     /// or the layout accessor it is, `Desc.set_len`) and `site` (`HwCheck`).
@@ -1328,23 +1360,90 @@ impl Program {
 /// runtime (ANVIL_NO_FLOATS), so it compiles where the C compiler may use none
 /// (`-mgeneral-regs-only`, as a kernel is built).
 pub fn uses_floats(program: &Program) -> bool {
-    fn has(t: &Ty) -> bool {
-        match t {
-            Ty::F64(_) => true,
-            Ty::Array(e) => has(e),
-            Ty::Map(k, v) => has(k) || has(v),
-            Ty::Fn(f) => f.params.iter().any(has) || has(&f.ret),
-            _ => false,
+    program.structs.iter().any(|s| s.fields.iter().any(|(_, t)| has_f64(t)))
+        || program.enums.iter().any(|e| e.variants.iter().any(|v| v.fields.iter().any(|(_, t)| has_f64(t))))
+        || program.funcs.iter().any(func_uses_floats)
+}
+
+/// Whether `t` is an f64, or an array, map or function type that holds one.
+fn has_f64(t: &Ty) -> bool {
+    match t {
+        Ty::F64(_) => true,
+        Ty::Array(e) => has_f64(e),
+        Ty::Map(k, v) => has_f64(k) || has_f64(v),
+        Ty::Fn(f) => f.params.iter().any(has_f64) || has_f64(&f.ret),
+        _ => false,
+    }
+}
+
+/// Whether `f` holds an f64: its result, a parameter or local, or any value it works out (the
+/// `float` lint of kernel modules).
+pub fn func_uses_floats(f: &Func) -> bool {
+    let mut found = has_f64(&f.ret) || f.locals.iter().any(|l| has_f64(&l.ty));
+    each_expr(f, &mut |e| found |= has_f64(&e.ty));
+    found
+}
+
+/// The first raw hardware intrinsic `f` calls itself, by name: a load, store, atomic, fence,
+/// pause or port, not a layout's accessor and not `raw_region` (the `hardware` lint).
+pub fn raw_intrinsic(f: &Func) -> Option<&'static str> {
+    let mut found = None;
+    each_expr(f, &mut |e| {
+        if let ExprKind::Builtin(Builtin::Hw { op, call, .. }, _) = &e.kind {
+            if found.is_none() && *op != HwOp::RawRegion && call == op.name() {
+                found = Some(op.name());
+            }
+        }
+    });
+    found
+}
+
+/// The functions each function calls by name, once each, in the order first called.
+pub fn callees(program: &Program) -> Vec<Vec<FuncId>> {
+    program
+        .funcs
+        .iter()
+        .map(|f| {
+            let mut out: Vec<FuncId> = Vec::new();
+            each_expr(f, &mut |e| {
+                if let ExprKind::Call(g, ..) = &e.kind {
+                    if !out.contains(g) {
+                        out.push(*g);
+                    }
+                }
+            });
+            out
+        })
+        .collect()
+}
+
+/// A shortest chain of calls from `f` back to itself (`[f, g, f]`), when there is one (the
+/// `recursion` lint): calls of function values are not followed.
+pub fn cycle_through(callees: &[Vec<FuncId>], f: FuncId) -> Option<Vec<FuncId>> {
+    let mut from: Vec<Option<FuncId>> = vec![None; callees.len()];
+    let mut queue = std::collections::VecDeque::from([f]);
+    let mut seen = vec![false; callees.len()];
+    seen[f] = true;
+    while let Some(g) = queue.pop_front() {
+        for &h in &callees[g] {
+            if h == f {
+                let mut chain = vec![g];
+                let mut at = g;
+                while at != f {
+                    at = from[at].expect("a chain back to the start");
+                    chain.push(at);
+                }
+                chain.reverse();
+                chain.push(f);
+                return Some(chain);
+            }
+            if !std::mem::replace(&mut seen[h], true) {
+                from[h] = Some(g);
+                queue.push_back(h);
+            }
         }
     }
-    let in_body = |f: &Func| {
-        let mut found = false;
-        each_expr(f, &mut |e| found |= has(&e.ty));
-        found
-    };
-    program.structs.iter().any(|s| s.fields.iter().any(|(_, t)| has(t)))
-        || program.enums.iter().any(|e| e.variants.iter().any(|v| v.fields.iter().any(|(_, t)| has(t))))
-        || program.funcs.iter().any(|f| has(&f.ret) || f.locals.iter().any(|l| has(&l.ty)) || in_body(f))
+    None
 }
 
 /// Every expression of `func` (its body and contracts), each before its parts.
@@ -1492,6 +1591,8 @@ pub fn arg_comes_last(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Move(_) => true,
         ExprKind::Take { path, .. } => path.iter().all(|s| matches!(s, Step::Field(_))),
+        // Handed to a `var` parameter: what is moved comes last as it would unwrapped.
+        ExprKind::Builtin(Builtin::Owned { .. }, inner) => arg_comes_last(&inner[0]),
         _ => false,
     }
 }

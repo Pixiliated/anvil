@@ -633,7 +633,7 @@ impl Parser {
                 return Err(self.unexpected("`self`: a method's first parameter is `self`"));
             }
             let span = self.bump().span;
-            params.push(Param { name: Ident { name: "self".into(), span }, ty: TypeExpr { span, ..ty } });
+            params.push(Param { name: Ident { name: "self".into(), span }, ty: TypeExpr { span, ..ty }, var: None });
             if !self.eat(&Tok::Comma) {
                 self.expect(Tok::RParen)?;
                 return Ok(params);
@@ -644,10 +644,11 @@ impl Parser {
                 .note("`self` is the first parameter of a method: fn Type.name(self)", None));
         }
         while self.peek() != &Tok::RParen {
+            let var = if self.peek() == &Tok::Var { Some(self.bump().span) } else { None };
             let pname = self.ident("parameter name")?;
             self.expect(Tok::Colon)?;
             let ty = self.type_expr()?;
-            params.push(Param { name: pname, ty });
+            params.push(Param { name: pname, ty, var });
             if !self.eat(&Tok::Comma) {
                 break;
             }
@@ -946,7 +947,7 @@ impl Parser {
                 let pname = self.ident("an input name")?;
                 self.expect(Tok::Colon)?;
                 let ty = self.type_expr()?;
-                inputs.push(Param { name: pname, ty });
+                inputs.push(Param { name: pname, ty, var: None });
                 ranges.push(if self.eat(&Tok::In) {
                     let lo = self.bit_or(false)?;
                     self.expect(Tok::DotDot)?;
@@ -1549,7 +1550,7 @@ impl Parser {
             let pname = self.ident("parameter name: a function literal names and types its parameters")?;
             self.expect(Tok::Colon)?;
             let ty = self.type_expr()?;
-            params.push(Param { name: pname, ty });
+            params.push(Param { name: pname, ty, var: None });
             if !self.eat(&Tok::Comma) {
                 break;
             }

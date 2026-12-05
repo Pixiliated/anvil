@@ -275,7 +275,11 @@ pub fn explain(code: &str) -> Option<&'static str> {
                     args, read_line, read_file and assigning to an array element may allocate; \
                     arithmetic, comparisons, fields, indexing, len, the str searches, parse_i64, \
                     parse_f64, get, has, print, write_file and the other built-ins never do. \
-                    Move the allocation out (build the array before, pass it in), or drop the promise."
+                    Move the allocation out (build the array before, pass it in), or drop the promise. \
+                    Assigning to an element copies the array only when it is shared: a noalloc function \
+                    may write through a `var` parameter, which its caller hands over unshared, and pass it \
+                    on by its last read to other var parameters (`state = step(state: state)`); a read that \
+                    keeps the value elsewhere (`let before = xs;`) shares it, and a write after is this error."
         }
         "E0335" => {
             "A sealed function that never touches hardware. `sealed fn` lets a function use raw \
@@ -295,7 +299,21 @@ pub fn explain(code: &str) -> Option<&'static str> {
                     callee (it is then checked in turn), or drop the promise."
         }
         "E0340" => "Unused variable or parameter. Remove it, or prefix it with _ if it is unused on purpose.",
-        "E0341" => "var never reassigned. Use let; var is reserved for bindings that change.",
+        "E0341" => {
+            "var never reassigned. Use let; var is reserved for bindings that change. A var parameter \
+                    that is never written is taken as a plain one: its caller need not hand it over."
+        }
+        "E0342" => {
+            "A parameter that cannot be var. A var parameter is handed over unshared, so the function \
+                    may change it in place: it holds an array, or a struct of arrays, numbers and such \
+                    structs (a number is passed by value already), in a function that is not generic \
+                    and not exported (C cannot hand over the only reference)."
+        }
+        "E0343" => {
+            "A function with var parameters used as a value. A call hands each var parameter's \
+                    argument over unshared, and a call through a function value cannot know to: call the \
+                    function by name, or wrap it in a function literal that does."
+        }
         "E0350" => "Invalid main. main takes no parameters and returns nothing or i64 (the exit code, 0..=255).",
         "E0351" => "Not a constant. A constant is an i64, f64, bool or str, made of literals, other constants and operators, and worked out when the program is checked: it cannot overflow, divide by zero or depend on itself. A value that needs a call, or an array or a map, is a function that returns it.",
         "E0352" => "A let with an else unwraps: `let x: T = e else { ... };` takes an Option[T] or a Result[T, E], `else why { ... }` naming a Result's error, and its else block must leave by return, break, continue, exit or panic, as nothing would be bound after it.",
@@ -540,6 +558,35 @@ pub const LINTS: &[(&str, &str)] = &[
          same answer), write `allow mutants \"why\"` before the function's `fn`. An allow on a \
          function none of whose mutants survive is reported as stale.",
     ),
+    (
+        "recursion",
+        "A function of a kernel module (`[kernel] files` in anvil.toml) that can call itself, \
+         directly or through others: a kernel's stacks are small and fixed, and a recursion's depth \
+         is its input's. The finding names the chain of calls. Write it as a loop with a stack of \
+         its own, or `allow recursion \"why\"` before its `fn` where the depth is bounded.",
+    ),
+    (
+        "float",
+        "A function of a kernel module that uses f64: its result, a parameter, a local or any value \
+         it works out. A kernel is built with no floating point (-mgeneral-regs-only), so its entries \
+         never save the FPU's state. Use i64, fixed-point where fractions are needed, or write \
+         `allow float \"why\"` before its `fn`.",
+    ),
+    (
+        "allocating",
+        "A pub or exported function of a kernel module that does not promise noalloc: the kernel's \
+         entry points run where allocation is too slow or must not fail. Add `noalloc` after the \
+         signature (the checker then holds the function and everything it calls to it), or write \
+         `allow allocating \"why\"` before its `fn`.",
+    ),
+    (
+        "hardware",
+        "A function that calls a raw hardware intrinsic (a load, store, atomic, fence, pause or port) \
+         in a project file `[kernel] hardware` in anvil.toml does not list: raw access stays in the \
+         few modules made for it. A layout's accessors and `raw_region` are not raw access. Move the \
+         function to a hardware module, read the memory through a layout, or write \
+         `allow hardware \"why\"` before its `fn`.",
+    ),
 ];
 
 pub fn lint(name: &str) -> Option<&'static str> {
@@ -549,10 +596,10 @@ pub fn lint(name: &str) -> Option<&'static str> {
 pub const ALL_CODES: &[&str] = &[
     "E0001", "E0002", "E0003", "E0004", "E0100", "E0110", "E0111", "E0200", "E0201", "E0202", "E0300", "E0301",
     "E0302", "E0303", "E0304", "E0305", "E0306", "E0307", "E0308", "E0310", "E0311", "E0320", "E0321", "E0322",
-    "E0323", "E0330", "E0331", "E0332", "E0333", "E0334", "E0335", "E0336", "E0340", "E0341", "E0350", "E0351",
-    "E0352", "E0360", "E0370", "E0380", "E0390", "E0391", "E0392", "E0393", "E0394", "E0395", "E0400", "E0401",
-    "E0402", "E0403", "E0404", "E0405", "E0406", "E0407", "E0408", "E0410", "E0411", "E0412", "E0413", "E0414",
-    "E0415", "E0416", "E0417", "E0418", "E0419", "E0500", "E0501", "E0502", "E0601", "E0602", "E0603", "E0604",
-    "E0605", "E0606", "E0607", "E0700", "E0701", "E0702", "E0703", "E0704", "E0800", "E0801", "E0802", "E0803",
-    "E0804", "E0805", "E0806", "E0807",
+    "E0323", "E0330", "E0331", "E0332", "E0333", "E0334", "E0335", "E0336", "E0340", "E0341", "E0342", "E0343",
+    "E0350", "E0351", "E0352", "E0360", "E0370", "E0380", "E0390", "E0391", "E0392", "E0393", "E0394", "E0395",
+    "E0400", "E0401", "E0402", "E0403", "E0404", "E0405", "E0406", "E0407", "E0408", "E0410", "E0411", "E0412",
+    "E0413", "E0414", "E0415", "E0416", "E0417", "E0418", "E0419", "E0500", "E0501", "E0502", "E0601", "E0602",
+    "E0603", "E0604", "E0605", "E0606", "E0607", "E0700", "E0701", "E0702", "E0703", "E0704", "E0800", "E0801",
+    "E0802", "E0803", "E0804", "E0805", "E0806", "E0807",
 ];

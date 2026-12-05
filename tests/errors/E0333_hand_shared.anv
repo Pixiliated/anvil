@@ -1,0 +1,13 @@
+// expect: E0333
+fn zero(var xs: [i64]) -> [i64] noalloc {
+    xs[0] = 0;
+    return xs;
+}
+
+fn cleared(xs: [i64]) -> [i64] noalloc {
+    return zero(xs);
+}
+
+fn main() uses io {
+    print(cleared([1, 2])[0]);
+}

@@ -169,6 +169,9 @@ pub struct VariantDecl {
 pub struct Param {
     pub name: Ident,
     pub ty: TypeExpr,
+    /// `var name: T`: the `var` keyword. The caller hands over the only reference to the value, so
+    /// the function may change it in place, in `noalloc` code too (SPEC, "Owned parameters").
+    pub var: Option<Span>,
 }
 
 #[derive(Clone, Debug)]

@@ -1,0 +1,10 @@
+// expect: E0333
+fn reset(var xs: [i64]) -> [i64] noalloc {
+    let before: [i64] = xs;
+    xs[0] = 0;
+    return before;
+}
+
+fn main() uses io {
+    print(reset([1, 2])[0]);
+}
