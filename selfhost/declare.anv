@@ -376,6 +376,27 @@ pub fn builtin_names() -> [str] {
         "exit",
         "env",
         "list_dir",
+        "load8",
+        "load16",
+        "load32",
+        "load64",
+        "store8",
+        "store16",
+        "store32",
+        "store64",
+        "atomic_load",
+        "atomic_store",
+        "cas",
+        "fetch_add",
+        "fence",
+        "pause",
+        "port_in8",
+        "port_in16",
+        "port_in32",
+        "port_out8",
+        "port_out16",
+        "port_out32",
+        "raw_region",
         "Some",
         "None",
         "Ok",
@@ -384,7 +405,7 @@ pub fn builtin_names() -> [str] {
 }
 
 pub fn effect_names() -> [str] {
-    return ["io", "fs", "clock", "random"];
+    return ["io", "fs", "clock", "random", "hw"];
 }
 
 fn lint_names() -> [str] {
@@ -1094,7 +1115,7 @@ pub fn Ck.effects(self, listed: [Node]) -> Fx {
             code: "E0332",
             start: u.start,
             end: u.end,
-            message: "unknown effect `{u.text}`; the effects are io, fs, clock and random",
+            message: "unknown effect `{u.text}`; the effects are io, fs, clock, random and hw",
         );
         if u.text == "alloc" || u.text == "noalloc" {
             d = d.note("allocation is not an effect: write `noalloc` after the signature to promise none");

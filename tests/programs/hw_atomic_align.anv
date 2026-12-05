@@ -1,0 +1,7 @@
+// The atomics take 8 aligned bytes: an address that is not a multiple of 8 panics, before any
+// memory is touched (so this one need not be memory at all).
+fn main() uses io, hw {
+    let base: i64 = raw_region(64);
+    print(cas(at: base + 8, expected: 0, new: 1));
+    print(fetch_add(at: 4100, delta: 1));
+}

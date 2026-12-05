@@ -431,6 +431,20 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M109: Hardware intrinsics (v0.110)
+Raw memory, atomics and I/O ports for kernels and drivers, with the same meaning in the interpreter
+(on simulated memory) as on hardware, and a way to keep their effect inside a function.
+- [x] The effect `hw`; loads and stores of 8 to 64 bits (volatile, little-endian, unaligned allowed),
+  `atomic_load`, `atomic_store`, `cas`, `fetch_add`, `fence`, `pause`, `port_in*`, `port_out*`, and
+  `raw_region` for memory to test with; arguments checked before the access on every backend
+- [x] `sealed fn` (E0335, E0336), listed by `verify` and `review`; summing, `cost` and the contract
+  lint treat a function that reaches one as touching hardware
+- [x] The interpreter's raw memory: regions at fixed addresses, any other address a panic; ports
+  simulated alike in the interpreter, hosted builds and the host embedding
+- [x] Native builds call the intrinsics (Cranelift cannot merge them); release builds write them
+  inline as volatile and atomic C; freestanding builds reach ports through two hooks
+- [x] The corpus on every backend, and the selfhost parser and formatter reading `sealed fn`
+
 ## M108: Floats as text without libc (v0.109)
 - [x] Shortest round-trip printing and correctly rounded parsing in anvil_core.c, every backend
   agreeing with the interpreter; floats as text allowed in freestanding builds

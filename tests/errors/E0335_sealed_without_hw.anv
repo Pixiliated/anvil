@@ -1,0 +1,9 @@
+// expect: E0335
+// resolve: mechanical
+sealed fn twice(x: i64) -> i64 {
+    return x * 2;
+}
+
+fn main() uses io {
+    print(twice(21));
+}

@@ -8,6 +8,7 @@ fn main() {
         "runtime/anvil_free.c",
         "runtime/anvil_platform.h",
         "runtime/anvil_embed.h",
+        "runtime/anvil_hw.h",
     ] {
         println!("cargo:rerun-if-changed={file}");
     }

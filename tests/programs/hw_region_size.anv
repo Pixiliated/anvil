@@ -1,0 +1,5 @@
+// A raw region holds 1 to 4294967296 bytes.
+fn main() uses io, hw {
+    print(raw_region(1) % 4096);
+    print(raw_region(0));
+}

@@ -962,10 +962,15 @@ fn at_sample(t: Toks, at: i64) -> bool {
     return t.code(at) == IDENT && t.name(at) == "sample" && t.code(at + 1) == K_FN;
 }
 
+// `sealed fn`: `sealed` is a name everywhere else.
+fn at_sealed(t: Toks, at: i64) -> bool {
+    return t.code(at) == IDENT && t.name(at) == "sealed" && t.code(at + 1) == K_FN;
+}
+
 // Where recovery stops skipping: a token that starts an item.
 fn stops(t: Toks, at: i64) -> bool {
     let k: i64 = t.code(at);
-    return k == EOF || k == K_STRUCT || k == K_ENUM || k == K_UNIT || k == K_CONST || k == K_TEST || k == K_ALLOW || k == K_IMPORT || k == K_PUB || k == K_EXTERN || k == K_EXPORT || k == K_INTERFACE || (k == K_FN && t.code(at + 1) != LPAREN) || at_sample(
+    return k == EOF || k == K_STRUCT || k == K_ENUM || k == K_UNIT || k == K_CONST || k == K_TEST || k == K_ALLOW || k == K_IMPORT || k == K_PUB || k == K_EXTERN || k == K_EXPORT || k == K_INTERFACE || (k == K_FN && t.code(at + 1) != LPAREN) || at_sample(t: t, at: at) || at_sealed(
         t: t,
         at: at,
     );
@@ -1058,9 +1063,21 @@ fn sample_fn(t: Toks, at: i64, allows: [Node]) -> Result[Got, Fail] {
     );
 }
 
+fn sealed_fn(t: Toks, at: i64, allows: [Node]) -> Result[Got, Fail] {
+    let f: Got = fn_decl(t: t, at: at + 1, allows: allows, external: false)?;
+    let n: Node = f.node.set(at: 18, kid: t.span(at));
+    return got(
+        n: n.spanned(start: lo(a: t.start(at), b: n.start), end: hi(a: t.end(at), b: n.end)),
+        pos: f.pos,
+    );
+}
+
 fn item(t: Toks, at: i64) -> Result[Got, Fail] {
     if at_sample(t: t, at: at) {
         return sample_fn(t: t, at: at, allows: []);
+    }
+    if at_sealed(t: t, at: at) {
+        return sealed_fn(t: t, at: at, allows: []);
     }
     let k: i64 = t.code(at);
     if k == K_IMPORT {
@@ -1072,6 +1089,8 @@ fn item(t: Toks, at: i64) -> Result[Got, Fail] {
         let w: i64 = t.code(i);
         if at_sample(t: t, at: i) {
             g = sample_fn(t: t, at: i, allows: [])?;
+        } else if at_sealed(t: t, at: i) {
+            g = sealed_fn(t: t, at: i, allows: [])?;
         } else if w == K_UNIT {
             g = unit_decl(t: t, at: i)?;
         } else if w == K_CONST {
@@ -1088,7 +1107,7 @@ fn item(t: Toks, at: i64) -> Result[Got, Fail] {
             g = interface_decl(t: t, at: i)?;
         } else {
             return failed(
-                d: unexpected(t: t, at: i, expected: "`fn`, `sample fn`, `extern`, `struct`, `enum`, `interface`, `unit` or `const` after `pub`"),
+                d: unexpected(t: t, at: i, expected: "`fn`, `sample fn`, `sealed fn`, `extern`, `struct`, `enum`, `interface`, `unit` or `const` after `pub`"),
                 pos: i,
             );
         }
@@ -1125,7 +1144,7 @@ fn item(t: Toks, at: i64) -> Result[Got, Fail] {
         return test_decl(t: t, at: at);
     }
     return failed(
-        d: unexpected(t: t, at: at, expected: "`fn`, `sample fn`, `extern`, `export`, `struct`, `enum`, `interface`, `unit`, `test`, `allow`, `import` or `pub`"),
+        d: unexpected(t: t, at: at, expected: "`fn`, `sample fn`, `sealed fn`, `extern`, `export`, `struct`, `enum`, `interface`, `unit`, `test`, `allow`, `import` or `pub`"),
         pos: at,
     );
 }
@@ -1178,6 +1197,8 @@ fn allowed_item(t: Toks, at: i64) -> Result[Got, Fail] {
         g.node = g.node.set(at: 3, kid: list(allows));
     } else if at_sample(t: t, at: i) {
         g = sample_fn(t: t, at: i, allows: allows)?;
+    } else if at_sealed(t: t, at: i) {
+        g = sealed_fn(t: t, at: i, allows: allows)?;
     } else if t.code(i) == K_FN {
         g = fn_decl(t: t, at: i, allows: allows, external: false)?;
     } else if t.code(i) == K_EXTERN {
@@ -1441,7 +1462,7 @@ fn fn_type(t: Toks, at: i64, effects: bool) -> Result[Got, Fail] {
 }
 
 fn is_effect(name: str) -> bool {
-    return name == "io" || name == "fs" || name == "clock" || name == "random";
+    return name == "io" || name == "fs" || name == "clock" || name == "random" || name == "hw";
 }
 
 // `uses io, fs` inside a type, where a comma may also end the type: after a comma, only an effect
@@ -1500,9 +1521,10 @@ fn type_param_list(t: Toks, at: i64) -> Result[Got, Fail] {
     return got(n: list(out), pos: i);
 }
 
-// A function's node, its parts in the order the test prints the compiler's.
+// A function's node, its parts in the order the test prints the compiler's; `sealed` last, none
+// until sealed_fn sets it.
 fn fn_node(start: i64, end: i64, parts: [Node]) -> Node {
-    return node(kind: "fn", start: start, end: end, text: "", kids: parts);
+    return node(kind: "fn", start: start, end: end, text: "", kids: parts + [none()]);
 }
 
 // `interface Name { fn m(self, ...) -> R uses ...; ... }`

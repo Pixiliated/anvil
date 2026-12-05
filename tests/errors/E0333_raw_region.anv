@@ -1,0 +1,8 @@
+// expect: E0333
+fn scratch() -> i64 uses hw noalloc {
+    return raw_region(4096);
+}
+
+fn main() uses io, hw {
+    print(scratch() % 4096);
+}

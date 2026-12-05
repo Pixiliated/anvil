@@ -89,6 +89,16 @@ int64_t anvil_embed_clock_ns(void) {
     return n < 0 ? 0 : n * 1000000;
 }
 
+/* Ports as the interpreter and a hosted build simulate them: each holds the last value written. */
+static uint64_t ports[65536];
+
+uint64_t anvil_embed_port_in(uint16_t port, int bits) { return ports[port] & (UINT64_MAX >> (64 - bits)); }
+
+void anvil_embed_port_out(uint16_t port, int bits, uint64_t value) {
+    (void)bits;
+    ports[port] = value;
+}
+
 /* ---- running out of stack: the fault reaches a handler with room of its own, which ends the
  * program with the spec's panic. */
 #define THREAD_STACK ((size_t)64 << 20)

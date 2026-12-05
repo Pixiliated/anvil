@@ -332,7 +332,7 @@ let b: i64 = apply(f: adder(1), x: 41);        // a closure made by a function l
 ### Effects
 
 Functions are pure unless they declare their effects, so a signature says everything a call can
-do. There are four:
+do. There are five:
 
 | Effect | Performed by |
 |---|---|
@@ -340,10 +340,12 @@ do. There are four:
 | `fs` | `read_file`, `write_file`, `read_bytes`, `write_bytes`, `list_dir` |
 | `clock` | `clock_ns` |
 | `random` | `random_below`, `random_f64`, `random_seed` |
+| `hw` | the hardware intrinsics: raw memory, atomics and I/O ports (see Hardware) |
 
 `fn main() uses io, random { ... }`: calling a function that has an effect needs the effect on
 the caller too. Declaring an effect a function never uses is an error, so a function without
-effects gives the same result for the same arguments. `uses` lists them in the order above.
+effects gives the same result for the same arguments. `uses` lists them in the order above. A
+`sealed fn` is the one way to keep an effect inside: hw (see Hardware).
 
 - **The clock** is monotonic: `clock_ns()` is nanoseconds since the program started, never the
   date. `anvil run` and built executables read the real clock. Tests, goldens, `trace`,
@@ -362,8 +364,8 @@ allocation is too slow or must not fail. The checker holds it to that (E0333): i
 joining strings or bytes, array and map literals, slices, `split`, `trim`, `keys`, `values`,
 `push`, `pop`, `set`, `remove`, `args`, `read_line`, `read_file`, `read_bytes`, `bytes_of`,
 `to_bytes`, `to_str`, `hex`, `to_array`, `replace`, `to_upper`, `to_lower`, `chars`, `join`,
-`fixed`, `sorted`, `reversed`, `parallel_map`, `env`, `list_dir` and assigning to an array
-element may allocate;
+`fixed`, `sorted`, `reversed`, `parallel_map`, `env`, `list_dir`, `raw_region` and assigning to an
+array element may allocate;
 arithmetic, bit operations, comparisons, struct fields, indexing, `len`, the str searches,
 `parse_i64`, `parse_f64`, `get`, `has`, `print`, `write_file`, `write_bytes` and the other
 built-ins (`eprint` and `exit` among them) never do. A
@@ -513,6 +515,59 @@ export fn syscall_entry(number: i64, a: i64, b: i64) -> i64 noalloc {
   exporting `write`, say, would take the C library's place). build.json lists each export with its
   C signature; the embedder calls one after `anvil_init` and `anvil_context_init` on its core,
   before `main` runs or without it.
+
+### Hardware
+
+```
+// A device's status register, read by callers that need not declare hw.
+sealed fn status(regs: i64) -> i64 {
+    return load32(regs + 0x10);
+}
+```
+
+The **hardware intrinsics** reach raw memory, atomics and I/O ports, for kernels and drivers. Each
+needs `uses hw` (E0330); every argument is an `i64`, and as in any call of two or more parameters,
+theirs are named:
+
+| Call | Meaning |
+|---|---|
+| `load8(at)`, `load16`, `load32`, `load64` | the 1, 2, 4 or 8 bytes at address `at`, little-endian, zero-extended |
+| `store8(at: a, value: v)`, `store16`, `store32`, `store64` | writes them; `v` must fit in the width taken as unsigned (`store8` 0..=255, `store32` 0..=4294967295, `store64` any `i64`), else a panic |
+| `atomic_load(at)` | the 8 bytes at `at`, an acquire |
+| `atomic_store(at: a, value: v)` | writes them, a release |
+| `cas(at: a, expected: e, new: n)` | writes `n` if the 8 bytes hold `e`; gives the value before either way, so it swapped when that is `e`; sequentially consistent |
+| `fetch_add(at: a, delta: d)` | adds `d`, wrapping; gives the value before; sequentially consistent |
+| `fence()` | a sequentially consistent fence |
+| `pause()` | the spin-wait hint |
+| `port_in8(port)`, `port_in16`, `port_in32` | reads an I/O port (0..=65535), zero-extended |
+| `port_out8(port: p, value: v)`, `port_out16`, `port_out32` | writes one; `v` must fit in the width |
+| `raw_region(bytes)` | zeroed raw memory of its own, 1 to 4294967296 bytes, aligned to 4096, kept until the program ends: its address. It allocates, so not in a `noalloc` function |
+
+- Loads and stores are **volatile**: each happens, at its width and in program order, and none is
+  merged, split or left out, so they can drive device registers. They may be unaligned. The atomics
+  take an address that is a multiple of 8. Every check (a value's width, a port, an atomic's
+  alignment, a region's size) runs before the access, the same on every backend:
+  `store16 of 65536, which does not fit in 16 bits (0..=65535), at FILE:LINE:COL`.
+- **Where raw memory is.** In the interpreter the only raw memory is what `raw_region` made, at the
+  same addresses every run with an unused page after each region; any other address panics
+  (`load64 at 0x..., which is not raw memory`). Native code reads and writes whatever is at the
+  address. So code under test takes its memory from `raw_region` and its addresses from its
+  callers, and the same code runs in a kernel on memory the kernel names. Addresses differ between
+  backends: a program whose output should agree does not print them.
+- **Ports.** `anvil run`, tests and hosted builds simulate them: each port holds the last value
+  written to it (0 before), read back to the width read. A freestanding build calls the
+  embedder's hooks `anvil_embed_port_in` and `anvil_embed_port_out` (build.json lists them when the
+  program uses a port), which a kernel writes with `in` and `out`.
+- **Sealed functions.** A `sealed fn` (or `pub sealed fn`) uses hw without declaring it: its callers
+  do not get the effect, so the code above a driver's register layer stays free of hw, as safe code
+  calls Rust's `unsafe` blocks. One that touches no hardware is an error (E0335), as is one that
+  declares `uses hw` (E0336). `anvil verify` lists every sealed function, and `anvil review` gives
+  them a section, to be read: a seal says no argument can make the function touch what it should
+  not. What runs a function again or on made-up arguments (the contract lint, `cost`, a release
+  build summing calls into a loop) counts a function that reaches a sealed one as touching
+  hardware, whatever its signature says.
+- Raw memory holds numbers, never Anvil values: an array, map or text cannot be stored there.
+  Memory shared with other code is read with loads and checked before it is trusted.
 
 ## Statements
 
@@ -1035,8 +1090,8 @@ target's bounds are checked.
 | `read_file(path)` | `Result[str, FileError]`: the whole file; needs `uses fs` |
 | `write_file(path: p, text: t)` | `Result[i64, FileError]`: replaces the file's contents with `t`, creating it, `Ok` of the bytes written; needs `uses fs` |
 
-Built-ins take positional arguments, except `write_file`: it has two parameters, so its
-arguments are named like any call's. To print several values, interpolate:
+Built-ins take positional arguments, except `write_file`, `write_bytes` and the hardware
+intrinsics of two or more parameters (see Hardware): their arguments are named like any call's. To print several values, interpolate:
 `print("{a} and {b}")`.
 
 ### Text of values
@@ -1870,10 +1925,11 @@ to look when a loop is slower than it should be.
 `anvil build --release --freestanding -o DIR` is for programs with no operating system or C library
 beneath them: a kernel, firmware, anything that embeds the program and gives it what it needs. It
 compiles nothing. It writes the release build's C (`program.c`, its prelude including no C library
-header), the runtime as source (`anvil_core.c`, `anvil_free.c`, `anvil_platform.h`), `anvil_embed.h`,
-which declares the hooks the embedder defines (memory, output, the end of the program, the calling
-core's runtime state, and the clock for a program that reads it) and the functions it calls
-(`anvil_run_main` among them), the program's own C files under `c/`, and `build.json`: the C files
+header), the runtime as source (`anvil_core.c`, `anvil_free.c`, `anvil_platform.h`, `anvil_hw.h`),
+`anvil_embed.h`, which declares the hooks the embedder defines (memory, output, the end of the
+program, the calling core's runtime state, the clock for a program that reads it, and I/O ports for
+one that uses them) and the functions it calls (`anvil_run_main` among them), the program's own C
+files under `c/`, and `build.json`: the C files
 to compile, the hooks needed, and the C flags the generated code's meaning depends on (wrapping
 integers, no type-based alias assumptions, no fused multiply-adds) or that keep it from calling a C
 library (no stack protector). A freestanding build has no

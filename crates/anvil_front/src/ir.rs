@@ -66,10 +66,13 @@ pub enum Effect {
     Fs,
     Clock,
     Random,
+    /// Raw memory, atomics and I/O ports (SPEC, "Hardware"). A `sealed fn` uses it inside a
+    /// signature that does not carry it.
+    Hw,
 }
 
 /// Every effect, in the order `uses` lists them.
-pub const ALL_EFFECTS: [Effect; 4] = [Effect::Io, Effect::Fs, Effect::Clock, Effect::Random];
+pub const ALL_EFFECTS: [Effect; 5] = [Effect::Io, Effect::Fs, Effect::Clock, Effect::Random, Effect::Hw];
 
 impl Effect {
     pub fn name(self) -> &'static str {
@@ -78,6 +81,7 @@ impl Effect {
             Effect::Fs => "fs",
             Effect::Clock => "clock",
             Effect::Random => "random",
+            Effect::Hw => "hw",
         }
     }
     pub fn from_name(name: &str) -> Option<Effect> {
@@ -90,6 +94,7 @@ impl Effect {
             Effect::Fs => "reads or writes files",
             Effect::Clock => "reads the clock",
             Effect::Random => "draws random numbers",
+            Effect::Hw => "touches hardware",
         }
     }
 }
@@ -692,6 +697,194 @@ pub enum Builtin {
     /// `xs.parallel_map(f)`: the same as calling the pure `f` on each element in order, computed
     /// on worker threads; args: the array and the function value.
     ParallelMap,
+    /// A hardware intrinsic: raw memory, atomics or an I/O port (SPEC, "Hardware"); args as
+    /// `op.params()`, every one an i64. Arguments out of range panic naming `site` (`HwCheck`).
+    Hw {
+        op: HwOp,
+        site: String,
+    },
+}
+
+/// The hardware intrinsics. Widths are in bits. Loads give the value zero-extended; stores and
+/// port writes take a value that fits in the width taken as unsigned. Memory is little-endian and
+/// plain loads and stores may be unaligned; the atomics work on 8 aligned bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HwOp {
+    Load(u8),
+    Store(u8),
+    /// Acquire.
+    AtomicLoad,
+    /// Release.
+    AtomicStore,
+    /// Compare and swap, sequentially consistent: the value before; it was swapped when that
+    /// equals `expected`.
+    Cas,
+    /// Wrapping add, sequentially consistent: the value before.
+    FetchAdd,
+    /// A sequentially consistent fence.
+    Fence,
+    /// The spin-wait hint.
+    Pause,
+    PortIn(u8),
+    PortOut(u8),
+    /// Zeroed raw memory of its own, page-aligned, that lives until the program ends: memory to
+    /// test hardware code with, in the interpreter (where it is the only raw memory) and natively.
+    RawRegion,
+}
+
+/// What an intrinsic's argument must be, checked before it runs, the same in every backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HwCheck {
+    /// Fits in this many bits, taken as unsigned.
+    Fits(u8),
+    /// An I/O port: 0..=65535.
+    Port,
+    /// A multiple of 8.
+    Aligned,
+    /// A raw region's size: 1..=RAW_REGION_MOST.
+    Size,
+}
+
+/// The largest raw region, in bytes (4 GiB).
+pub const RAW_REGION_MOST: i64 = 1 << 32;
+
+impl HwOp {
+    pub const ALL: [HwOp; 21] = [
+        HwOp::Load(8),
+        HwOp::Load(16),
+        HwOp::Load(32),
+        HwOp::Load(64),
+        HwOp::Store(8),
+        HwOp::Store(16),
+        HwOp::Store(32),
+        HwOp::Store(64),
+        HwOp::AtomicLoad,
+        HwOp::AtomicStore,
+        HwOp::Cas,
+        HwOp::FetchAdd,
+        HwOp::Fence,
+        HwOp::Pause,
+        HwOp::PortIn(8),
+        HwOp::PortIn(16),
+        HwOp::PortIn(32),
+        HwOp::PortOut(8),
+        HwOp::PortOut(16),
+        HwOp::PortOut(32),
+        HwOp::RawRegion,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            HwOp::Load(8) => "load8",
+            HwOp::Load(16) => "load16",
+            HwOp::Load(32) => "load32",
+            HwOp::Load(_) => "load64",
+            HwOp::Store(8) => "store8",
+            HwOp::Store(16) => "store16",
+            HwOp::Store(32) => "store32",
+            HwOp::Store(_) => "store64",
+            HwOp::AtomicLoad => "atomic_load",
+            HwOp::AtomicStore => "atomic_store",
+            HwOp::Cas => "cas",
+            HwOp::FetchAdd => "fetch_add",
+            HwOp::Fence => "fence",
+            HwOp::Pause => "pause",
+            HwOp::PortIn(8) => "port_in8",
+            HwOp::PortIn(16) => "port_in16",
+            HwOp::PortIn(_) => "port_in32",
+            HwOp::PortOut(8) => "port_out8",
+            HwOp::PortOut(16) => "port_out16",
+            HwOp::PortOut(_) => "port_out32",
+            HwOp::RawRegion => "raw_region",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<HwOp> {
+        HwOp::ALL.into_iter().find(|op| op.name() == name)
+    }
+
+    /// Its parameters' names: one is positional, more are named, as with any call.
+    pub fn params(self) -> &'static [&'static str] {
+        match self {
+            HwOp::Load(_) | HwOp::AtomicLoad => &["at"],
+            HwOp::Store(_) | HwOp::AtomicStore => &["at", "value"],
+            HwOp::Cas => &["at", "expected", "new"],
+            HwOp::FetchAdd => &["at", "delta"],
+            HwOp::Fence | HwOp::Pause => &[],
+            HwOp::PortIn(_) => &["port"],
+            HwOp::PortOut(_) => &["port", "value"],
+            HwOp::RawRegion => &["bytes"],
+        }
+    }
+
+    /// Whether it gives an i64 (the others give nothing).
+    pub fn gives(self) -> bool {
+        matches!(
+            self,
+            HwOp::Load(_) | HwOp::AtomicLoad | HwOp::Cas | HwOp::FetchAdd | HwOp::PortIn(_) | HwOp::RawRegion
+        )
+    }
+
+    /// What each argument must be, by its index.
+    pub fn checks(self) -> Vec<(usize, HwCheck)> {
+        match self {
+            HwOp::Store(w) if w < 64 => vec![(1, HwCheck::Fits(w))],
+            HwOp::AtomicLoad | HwOp::AtomicStore | HwOp::Cas | HwOp::FetchAdd => vec![(0, HwCheck::Aligned)],
+            HwOp::PortIn(_) => vec![(0, HwCheck::Port)],
+            HwOp::PortOut(w) => vec![(0, HwCheck::Port), (1, HwCheck::Fits(w))],
+            HwOp::RawRegion => vec![(0, HwCheck::Size)],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The bytes it reads or writes at its address, for the interpreter's raw memory.
+    pub fn bytes(self) -> u64 {
+        match self {
+            HwOp::Load(w) | HwOp::Store(w) => w as u64 / 8,
+            HwOp::AtomicLoad | HwOp::AtomicStore | HwOp::Cas | HwOp::FetchAdd => 8,
+            _ => 0,
+        }
+    }
+}
+
+impl HwCheck {
+    /// Whether `v` passes.
+    pub fn passes(self, v: i64) -> bool {
+        match self {
+            HwCheck::Fits(w) => (v as u64) >> w == 0,
+            HwCheck::Port => (0..=65535).contains(&v),
+            HwCheck::Aligned => v & 7 == 0,
+            HwCheck::Size => (1..=RAW_REGION_MOST).contains(&v),
+        }
+    }
+
+    /// The panic of `op` on a value that fails, as the text before the value and the text after:
+    /// the native backends pass both to the runtime, which writes the value between them.
+    pub fn message_parts(self, op: HwOp, site: &str) -> (String, String) {
+        let name = op.name();
+        match self {
+            HwCheck::Fits(w) => (
+                format!("{name} of "),
+                format!(", which does not fit in {w} bits (0..={}), at {site}", u64::MAX >> (64 - w as u32)),
+            ),
+            HwCheck::Port => (format!("{name} of port "), format!(", which is not a port (0..=65535), at {site}")),
+            HwCheck::Aligned => (format!("{name} at "), format!(", which is not a multiple of 8, at {site}")),
+            HwCheck::Size => {
+                (format!("{name} of "), format!(" bytes, which is not in 1..={RAW_REGION_MOST}, at {site}"))
+            }
+        }
+    }
+
+    pub fn message(self, op: HwOp, v: i64, site: &str) -> String {
+        let (before, after) = self.message_parts(op, site);
+        format!("{before}{v}{after}")
+    }
+}
+
+/// The interpreter's panic at an address no raw region holds (natively, whatever the hardware
+/// does there).
+pub fn raw_memory_message(op: HwOp, at: i64, site: &str) -> String {
+    format!("{} at {:#x}, which is not raw memory (raw_region makes it), at {site}", op.name(), at as u64)
 }
 
 #[derive(Clone, Debug)]
@@ -1053,6 +1246,104 @@ pub fn reachable(program: &Program, roots: impl IntoIterator<Item = FuncId>) -> 
         todo.extend(out.into_iter().filter(|g| !seen[*g]));
     }
     seen
+}
+
+/// Every expression of `func` (its body and contracts), each before its parts.
+fn each_expr(func: &Func, visit: &mut dyn FnMut(&Expr)) {
+    fn expr(e: &Expr, visit: &mut dyn FnMut(&Expr)) {
+        visit(e);
+        for c in children(e) {
+            expr(c, visit);
+        }
+    }
+    fn stmts(body: &[Stmt], visit: &mut dyn FnMut(&Expr)) {
+        for s in body {
+            match s {
+                Stmt::Let(_, e) | Stmt::Expr(e) | Stmt::Return(Some(e)) => expr(e, visit),
+                Stmt::Assign(_, path, e, _) => {
+                    for step in path {
+                        if let Step::Index { index, .. } = step {
+                            expr(index, visit);
+                        }
+                    }
+                    expr(e, visit);
+                }
+                Stmt::If(c, a, b) => {
+                    expr(c, visit);
+                    stmts(a, visit);
+                    stmts(b, visit);
+                }
+                Stmt::While(c, body) => {
+                    expr(c, visit);
+                    stmts(body, visit);
+                }
+                Stmt::For(_, from, to, body) => {
+                    expr(from, visit);
+                    expr(to, visit);
+                    stmts(body, visit);
+                }
+                Stmt::ForEach { iter, body, .. } => {
+                    expr(iter, visit);
+                    stmts(body, visit);
+                }
+                Stmt::Match { scrutinee, arms, .. } => {
+                    expr(scrutinee, visit);
+                    for a in arms {
+                        stmts(&a.body, visit);
+                    }
+                }
+                Stmt::Return(None)
+                | Stmt::Break
+                | Stmt::Continue
+                | Stmt::Reached(_)
+                | Stmt::Drop(_)
+                | Stmt::Line(_) => {}
+            }
+        }
+    }
+    stmts(&func.body, visit);
+    for c in func.requires.iter().chain(&func.ensures) {
+        expr(&c.expr, visit);
+    }
+}
+
+/// Which functions touch hardware, themselves or through what they call: those that declare or
+/// use `hw`, so every `sealed fn`, whose signature does not say so, and its callers. A function
+/// that calls a function value counts with them when a function that touches hardware is used as
+/// a value anywhere. Whatever runs a function again, or on made-up arguments (summing calls into
+/// a loop, `cost`, the contract lint), asks this, not the signature: a sealed function's looks pure.
+pub fn touching_hw(program: &Program) -> Vec<bool> {
+    let n = program.funcs.len();
+    let mut touch = vec![false; n];
+    let mut callees: Vec<Vec<FuncId>> = vec![Vec::new(); n];
+    let mut as_values: Vec<FuncId> = Vec::new();
+    let mut calls_values = vec![false; n];
+    for (id, f) in program.funcs.iter().enumerate() {
+        touch[id] = f.effects.has(Effect::Hw);
+        each_expr(f, &mut |e| match &e.kind {
+            ExprKind::Builtin(Builtin::Hw { .. }, _) => touch[id] = true,
+            ExprKind::Builtin(Builtin::ParallelMap, _) | ExprKind::CallValue(..) => calls_values[id] = true,
+            ExprKind::Call(g, ..) => callees[id].push(*g),
+            ExprKind::FnRef(g) | ExprKind::Closure { func: g, .. } => {
+                callees[id].push(*g);
+                as_values.push(*g);
+            }
+            _ => {}
+        });
+    }
+    loop {
+        let mut changed = false;
+        let valued = as_values.iter().any(|g| touch[*g]);
+        for id in 0..n {
+            if !touch[id] && (callees[id].iter().any(|g| touch[*g]) || (valued && calls_values[id])) {
+                touch[id] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            return touch;
+        }
+    }
 }
 
 /// `l = l + a + b + ...` on a str or bytes local, where no part reads `l`: the parts to append,

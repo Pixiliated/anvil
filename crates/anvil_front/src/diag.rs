@@ -256,15 +256,16 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0330" => {
             "Effect not declared. Functions are pure unless they declare their effects: uses io for \
                     print, uses clock for clock_ns, uses random for random_below, random_f64 and \
-                    random_seed. Calling a function that has an effect needs it on the caller too, so a \
-                    signature always says everything a call can do."
+                    random_seed, uses hw for raw memory, atomics and I/O ports. Calling a function that \
+                    has an effect needs it on the caller too, so a signature always says everything a call \
+                    can do; a `sealed fn` is the one way to keep hw inside."
         }
         "E0331" => {
             "Effect declared but never used. Remove it, so callers can see what the function really \
                     does (a function that never reads the clock gives the same answer every time)."
         }
         "E0332" => {
-            "Unknown effect. The effects are io, fs, clock and random. Allocation is not an effect: \
+            "Unknown effect. The effects are io, fs, clock, random and hw. Allocation is not an effect: \
                     write noalloc after the signature to promise that a function never allocates."
         }
         "E0333" => {
@@ -275,6 +276,18 @@ pub fn explain(code: &str) -> Option<&'static str> {
                     arithmetic, comparisons, fields, indexing, len, the str searches, parse_i64, \
                     parse_f64, get, has, print, write_file and the other built-ins never do. \
                     Move the allocation out (build the array before, pass it in), or drop the promise."
+        }
+        "E0335" => {
+            "A sealed function that never touches hardware. `sealed fn` lets a function use raw \
+                    memory, atomics and I/O ports (the effect hw) behind a signature that does not carry \
+                    it, so its callers stay free of hw; `anvil verify` lists every one for review. One \
+                    that uses none has nothing to seal: remove `sealed`."
+        }
+        "E0336" => {
+            "A sealed function that declares uses hw. Sealing keeps the hardware inside the \
+                    function, so callers need not declare hw; declaring it would make every caller \
+                    declare it after all. Remove `hw` from the clause, or remove `sealed` to pass the \
+                    effect on."
         }
         "E0334" => {
             "A noalloc function calls a function that does not promise noalloc. The promise covers \
@@ -530,9 +543,10 @@ pub fn lint(name: &str) -> Option<&'static str> {
 pub const ALL_CODES: &[&str] = &[
     "E0001", "E0002", "E0003", "E0004", "E0100", "E0110", "E0111", "E0200", "E0201", "E0202", "E0300", "E0301",
     "E0302", "E0303", "E0304", "E0305", "E0306", "E0307", "E0308", "E0310", "E0311", "E0320", "E0321", "E0322",
-    "E0323", "E0330", "E0331", "E0332", "E0333", "E0334", "E0340", "E0341", "E0350", "E0351", "E0352", "E0360",
-    "E0370", "E0380", "E0390", "E0391", "E0392", "E0393", "E0394", "E0395", "E0400", "E0401", "E0402", "E0403",
-    "E0404", "E0405", "E0406", "E0407", "E0408", "E0410", "E0411", "E0412", "E0413", "E0414", "E0415", "E0416",
-    "E0417", "E0500", "E0501", "E0502", "E0601", "E0602", "E0603", "E0604", "E0605", "E0606", "E0607", "E0700",
-    "E0701", "E0702", "E0703", "E0704", "E0800", "E0801", "E0802", "E0803", "E0804", "E0805", "E0806", "E0807",
+    "E0323", "E0330", "E0331", "E0332", "E0333", "E0334", "E0335", "E0336", "E0340", "E0341", "E0350", "E0351",
+    "E0352", "E0360", "E0370", "E0380", "E0390", "E0391", "E0392", "E0393", "E0394", "E0395", "E0400", "E0401",
+    "E0402", "E0403", "E0404", "E0405", "E0406", "E0407", "E0408", "E0410", "E0411", "E0412", "E0413", "E0414",
+    "E0415", "E0416", "E0417", "E0500", "E0501", "E0502", "E0601", "E0602", "E0603", "E0604", "E0605", "E0606",
+    "E0607", "E0700", "E0701", "E0702", "E0703", "E0704", "E0800", "E0801", "E0802", "E0803", "E0804", "E0805",
+    "E0806", "E0807",
 ];

@@ -32,17 +32,27 @@ struct Summary {
     main: bool,
     functions: Vec<String>,
     tests: usize,
+    /// Sealed functions, as (line:col, name).
+    sealed: Vec<(String, String)>,
 }
 
 fn summarize(project: &Project, file: &str) -> Result<Summary, String> {
     use anvil_front::ast::Item;
     let src = load(&project.root, file).map_err(|r| r.json["error"].as_str().unwrap_or("").to_string())?;
     let ast = anvil_front::parse(&src).map_err(|d| format!("{}: {}", src.site(d[0].span), d[0].message))?;
-    let mut s = Summary { main: false, functions: Vec::new(), tests: 0 };
+    let mut s = Summary { main: false, functions: Vec::new(), tests: 0, sealed: Vec::new() };
     for item in &ast.items {
         match item {
             Item::Fn(f) => {
                 s.main |= f.name.name == "main";
+                if f.sealed.is_some() {
+                    let (line, col) = src.line_col(f.name.span.start);
+                    let name = match &f.receiver {
+                        Some(r) => format!("{}.{}", r.ty.name, f.name.name),
+                        None => f.name.name.clone(),
+                    };
+                    s.sealed.push((format!("{line}:{col}"), name));
+                }
                 let sig = src.slice(anvil_front::span::Span::new(f.span.start, f.body.span.start));
                 s.functions.push(sig.split_whitespace().collect::<Vec<_>>().join(" "));
             }
@@ -898,6 +908,13 @@ fn run_verify(root: &Path, native: bool, max_steps: Option<u64>, approve_usage: 
         unreached(&coverage, &mut files, &mut seen);
     }
     api_findings(&project, &coverage, &mut files, &mut seen);
+    // Each sealed function hides its use of hardware from its callers: listed, to be read.
+    let mut sealed = Vec::new();
+    for f in &project.files {
+        for (at, name) in summarize(&project, f).map(|s| s.sealed).unwrap_or_default() {
+            sealed.push(json!({ "file": f, "at": at, "function": name }));
+        }
+    }
     for message in golden::orphans(&project) {
         seen.push(Seen { file: project.golden_dir.clone(), check: "golden".into(), message, at: String::new() });
     }
@@ -927,7 +944,7 @@ fn run_verify(root: &Path, native: bool, max_steps: Option<u64>, approve_usage: 
     let open = record.findings(true)?;
     let json = json!({
         "ok": seen.is_empty(), "project": project.name, "native": native, "run": run, "files": files,
-        "coverage_judged": judged,
+        "coverage_judged": judged, "sealed": sealed,
         "findings": { "open": open.len(), "opened": sync.opened, "resolved": sync.resolved },
         "open": open, "record": record.path().display().to_string(),
     });
@@ -955,6 +972,14 @@ pub fn verify(root: &Path, native: bool, max_steps: Option<u64>, approve_usage: 
             },
             f["check"].as_str().unwrap(),
             f["message"].as_str().unwrap()
+        ));
+    }
+    for s in v.json["sealed"].as_array().unwrap() {
+        text.push_str(&format!(
+            "sealed: {}:{} `{}` uses hw behind a signature that does not say so\n",
+            s["file"].as_str().unwrap(),
+            s["at"].as_str().unwrap(),
+            s["function"].as_str().unwrap()
         ));
     }
     let o = &v.json["findings"];
@@ -1021,6 +1046,22 @@ pub fn review(root: &Path, native: bool, max_steps: Option<u64>) -> Report {
             f["message"].as_str().unwrap(),
             f["first_seen"].as_str().unwrap()
         ));
+    }
+    let sealed = v.json["sealed"].as_array().unwrap();
+    if !sealed.is_empty() {
+        md.push_str(
+            "\n## Sealed functions\n\nEach uses hardware (raw memory, atomics, I/O ports) behind a signature \
+             that does not say so, so its callers do not declare hw: check that no argument can make it touch \
+             what it should not.\n\n",
+        );
+        for s in sealed {
+            md.push_str(&format!(
+                "- `{}` at {}:{}\n",
+                s["function"].as_str().unwrap(),
+                s["file"].as_str().unwrap(),
+                s["at"].as_str().unwrap()
+            ));
+        }
     }
     md.push_str("\n## Files\n");
     for f in &v.files {

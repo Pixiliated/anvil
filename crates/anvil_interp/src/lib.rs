@@ -109,6 +109,52 @@ enum Unwind {
     Exit(i32),
 }
 
+/// The raw memory and I/O ports of the hardware intrinsics (SPEC, "Hardware"), simulated: the
+/// regions `raw_region` made, each zeroed and page-aligned with an unused page after it, at the
+/// same addresses every run; and each port's last value written. An address no region holds
+/// panics, where native code does whatever the hardware does.
+#[derive(Default)]
+struct Raw {
+    /// (base, bytes), in the order made, so by base.
+    regions: Vec<(u64, Vec<u8>)>,
+    ports: HashMap<i64, u64>,
+}
+
+/// Where the interpreter puts the first raw region.
+const RAW_BASE: u64 = 0x1000_0000;
+const PAGE: u64 = 4096;
+
+impl Raw {
+    fn region(&mut self, bytes: u64) -> u64 {
+        let base = match self.regions.last() {
+            Some((b, m)) => (b + m.len() as u64).div_ceil(PAGE) * PAGE + PAGE,
+            None => RAW_BASE,
+        };
+        self.regions.push((base, vec![0; bytes as usize]));
+        base
+    }
+
+    /// The `n` bytes at `at`, when one region holds them all.
+    fn at(&mut self, at: u64, n: u64) -> Option<&mut [u8]> {
+        let i = self.regions.partition_point(|(b, _)| *b <= at).checked_sub(1)?;
+        let (base, mem) = &mut self.regions[i];
+        let from = at - *base;
+        let to = from.checked_add(n)?;
+        mem.get_mut(from as usize..to as usize)
+    }
+
+    fn read(&mut self, at: u64, n: u64) -> Option<u64> {
+        let mut word = [0u8; 8];
+        word[..n as usize].copy_from_slice(self.at(at, n)?);
+        Some(u64::from_le_bytes(word))
+    }
+
+    fn write(&mut self, at: u64, n: u64, v: u64) -> Option<()> {
+        self.at(at, n)?.copy_from_slice(&v.to_le_bytes()[..n as usize]);
+        Some(())
+    }
+}
+
 /// Boxed, so a result fits in registers: most evaluation never fails.
 type R<T> = Result<T, Box<Unwind>>;
 
@@ -347,6 +393,8 @@ pub struct Interp<'p, 'h> {
     clock_reads: i64,
     started: std::time::Instant,
     random: Random,
+    /// The raw memory and I/O ports the hardware intrinsics reach.
+    raw: Raw,
     /// Files written in this run when writes are kept in memory, by `memory_file_key`.
     written: HashMap<String, Rc<Vec<u8>>>,
     /// Running a test, where `exit` is a failure.
@@ -744,6 +792,7 @@ impl<'p, 'h> Interp<'p, 'h> {
             clock_reads: 0,
             started: std::time::Instant::now(),
             random: Random::default(),
+            raw: Raw::default(),
             written: HashMap::new(),
             in_test: false,
             test_call: None,
@@ -2483,6 +2532,55 @@ impl<'p, 'h> Interp<'p, 'h> {
         Ok(())
     }
 
+    /// A hardware intrinsic on the simulated raw memory and ports: its arguments in order, then
+    /// their checks, then the access.
+    fn hw(&mut self, op: HwOp, site: &str, args: &[Expr], frame: &mut [Value]) -> R<Value> {
+        let mut v = [0i64; 3];
+        for (i, a) in args.iter().enumerate() {
+            v[i] = self.int(a, frame)?;
+        }
+        for (i, check) in op.checks() {
+            if !check.passes(v[i]) {
+                return panic(check.message(op, v[i], site));
+            }
+        }
+        let (at, n) = (v[0] as u64, op.bytes());
+        let missing = || raw_memory_message(op, v[0], site);
+        let raw = &mut self.raw;
+        Ok(match op {
+            HwOp::Load(_) | HwOp::AtomicLoad => {
+                Value::I64(raw.read(at, n).ok_or_else(|| Box::new(Unwind::Panic(missing())))? as i64)
+            }
+            HwOp::Store(_) | HwOp::AtomicStore => {
+                raw.write(at, n, v[1] as u64).ok_or_else(|| Box::new(Unwind::Panic(missing())))?;
+                Value::Void
+            }
+            HwOp::Cas | HwOp::FetchAdd => {
+                let Some(old) = raw.read(at, 8) else { return panic(missing()) };
+                let new = if op == HwOp::Cas {
+                    if old == v[1] as u64 {
+                        v[2] as u64
+                    } else {
+                        old
+                    }
+                } else {
+                    old.wrapping_add(v[1] as u64)
+                };
+                raw.write(at, 8, new);
+                Value::I64(old as i64)
+            }
+            HwOp::Fence | HwOp::Pause => Value::Void,
+            HwOp::PortIn(w) => {
+                Value::I64((raw.ports.get(&v[0]).copied().unwrap_or(0) & (u64::MAX >> (64 - w as u32))) as i64)
+            }
+            HwOp::PortOut(_) => {
+                raw.ports.insert(v[0], v[1] as u64);
+                Value::Void
+            }
+            HwOp::RawRegion => Value::I64(raw.region(v[0] as u64) as i64),
+        })
+    }
+
     #[inline(never)]
     fn builtin(&mut self, b: &Builtin, args: &[Expr], frame: &mut [Value]) -> R<Value> {
         match b {
@@ -2505,6 +2603,7 @@ impl<'p, 'h> Interp<'p, 'h> {
                 return Ok(Value::Array(Rc::new(all)));
             }
             Builtin::ReadLine { message } => return self.read_line(message),
+            Builtin::Hw { op, site } => return self.hw(*op, site, args, frame),
             Builtin::ReadStdin => {
                 let mut all = Vec::new();
                 if let Some(input) = self.host.stdin.as_deref_mut() {
@@ -2516,7 +2615,12 @@ impl<'p, 'h> Interp<'p, 'h> {
         }
         let x = self.eval(&args[0], frame)?;
         Ok(match b {
-            Builtin::ClockNs | Builtin::RandomF64 | Builtin::Args | Builtin::ReadLine { .. } | Builtin::ReadStdin => {
+            Builtin::ClockNs
+            | Builtin::RandomF64
+            | Builtin::Args
+            | Builtin::ReadLine { .. }
+            | Builtin::ReadStdin
+            | Builtin::Hw { .. } => {
                 unreachable!()
             }
             Builtin::ReadFile => {

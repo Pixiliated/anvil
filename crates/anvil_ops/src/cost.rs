@@ -418,6 +418,7 @@ fn measure_all(
     root: &Path,
 ) -> (Vec<Measured>, Vec<(String, String)>) {
     let mut measured = Vec::new();
+    let hw = anvil_front::ir::touching_hw(program);
     let mut skipped = Vec::new();
     for (id, f) in program.funcs.iter().enumerate() {
         if f.module != 0 || f.captures.is_some() || f.external.is_some() || program.main == Some(id) {
@@ -428,6 +429,8 @@ fn measure_all(
         }
         let why = if !f.effects.is_pure() {
             Some("it has effects")
+        } else if hw[id] {
+            Some("it touches hardware, through a sealed function")
         } else if f.params.is_empty() {
             Some("it has no parameters, so nothing to grow")
         } else if !f.params.iter().all(|p| anvil_interp::generatable(&f.locals[*p].ty, program)) {

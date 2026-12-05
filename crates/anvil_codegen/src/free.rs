@@ -12,6 +12,7 @@ const CORE: &str = include_str!("../runtime/anvil_core.c");
 const FREE: &str = include_str!("../runtime/anvil_free.c");
 const PLATFORM: &str = include_str!("../runtime/anvil_platform.h");
 const EMBED: &str = include_str!("../runtime/anvil_embed.h");
+const HW: &str = include_str!("../runtime/anvil_hw.h");
 /// The host embedding goldens and fuzzing link a freestanding build with: its hooks on the C
 /// library, the hosted build's leak check and virtual clock.
 const EMBED_HOST: &str = include_str!("../runtime/anvil_embed_host.c");
@@ -76,12 +77,14 @@ pub fn freestanding(program: &Program) -> Result<Freestanding, String> {
     }
     let source = String::from_utf8(code).map_err(|e| e.to_string())?;
     let clock = imports.contains("anvil_clock_ns");
+    let ports = imports.contains("anvil_port_in") || imports.contains("anvil_port_out");
     let mut files = vec![
         ("program.c".to_string(), c::freestanding(&source)?),
         ("anvil_core.c".to_string(), CORE.to_string()),
         ("anvil_free.c".to_string(), FREE.to_string()),
-        ("anvil_platform.h".to_string(), header(clock)),
+        ("anvil_platform.h".to_string(), header(clock, ports)),
         ("anvil_embed.h".to_string(), EMBED.to_string()),
+        ("anvil_hw.h".to_string(), HW.to_string()),
     ];
     let mut c_files: Vec<String> = ["program.c", "anvil_core.c", "anvil_free.c"].map(String::from).to_vec();
     // The program's own C files, by their names alone, so none lands outside the directory.
@@ -101,6 +104,9 @@ pub fn freestanding(program: &Program) -> Result<Freestanding, String> {
     if clock {
         hooks.push("anvil_embed_clock_ns");
     }
+    if ports {
+        hooks.extend(["anvil_embed_port_in", "anvil_embed_port_out"]);
+    }
     let c_type = |t: &Ty| if matches!(t, Ty::F64(_)) { "f64" } else { "i64" };
     let exports = program
         .exported
@@ -115,12 +121,16 @@ pub fn freestanding(program: &Program) -> Result<Freestanding, String> {
 }
 
 /// anvil_platform.h as this build writes it: the settings first, so the embedder needs no -D of its
-/// own; ANVIL_NO_CLOCK leaves out the one function that needs the clock hook.
-fn header(clock: bool) -> String {
+/// own; ANVIL_NO_CLOCK leaves out the one function that needs the clock hook, ANVIL_NO_PORTS the two
+/// that need the port hooks.
+fn header(clock: bool, ports: bool) -> String {
     let mut out =
         String::from("/* Written by anvil build --freestanding for this program. */\n#define ANVIL_FREESTANDING 1\n");
     if !clock {
         out.push_str("#define ANVIL_NO_CLOCK 1 /* the program never reads the clock: no clock hook needed */\n");
+    }
+    if !ports {
+        out.push_str("#define ANVIL_NO_PORTS 1 /* the program uses no I/O port: no port hooks needed */\n");
     }
     out.push('\n');
     out.push_str(PLATFORM);
@@ -190,7 +200,8 @@ mod tests {
     fn every_runtime_function_is_freestanding_or_host_only() {
         for (name, _, _) in crate::RUNTIME {
             // A definition starts its line with the result type: `void anvil_x(` or `AnvStr *anvil_x(`.
-            let defined = [CORE, FREE].iter().any(|src| {
+            // The hardware intrinsics are anvil_hw.h's, which anvil_core.c includes.
+            let defined = [CORE, FREE, HW].iter().any(|src| {
                 src.lines().any(|l| {
                     let at_start = !l.starts_with([' ', '#', '/', '*']);
                     at_start && (l.contains(&format!(" {name}(")) || l.contains(&format!(" *{name}(")))

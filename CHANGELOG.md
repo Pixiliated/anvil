@@ -3,6 +3,16 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.110.0
+- Hardware intrinsics, for kernels and drivers: `load8` to `load64` and `store8` to `store64`
+  (volatile, little-endian), `atomic_load`, `atomic_store`, `cas`, `fetch_add`, `fence`, `pause`,
+  `port_in8` to `port_in32` and `port_out8` to `port_out32`, and `raw_region` for raw memory to work
+  on. They need the new effect `hw`; a `sealed fn` uses it without passing it to its callers, and
+  `verify` and `review` list every sealed function. The interpreter runs them on simulated memory
+  (any address outside a region is a panic) and ports; release builds write them inline;
+  freestanding builds reach ports through two new hooks.
+- New errors: E0335 (a sealed function that touches no hardware), E0336 (one that declares hw).
+
 ## 0.109.0
 - Floats as text with no C library: printing an f64 (the fewest digits that read back as it), `fixed`
   (ties to even, by the exact value) and `parse_f64` (correctly rounded) are worked out exactly in
@@ -27,7 +37,7 @@ the way they are.
   function. E0804 (a type C cannot pass), E0805 (outside the root, generic, a method), E0806 (a name
   that cannot be its C symbol).
 - E0807, at each use, for what a freestanding build lacks: `args`, `env`, standard input, files, and
-  (until A1b) an f64 as text. `anvil check --freestanding` reports it without building. Only what
+  (until v0.109) an f64 as text. `anvil check --freestanding` reports it without building. Only what
   main and the exports reach counts, and only that is built.
 - `golden check --freestanding` and `fuzz --freestanding` hold freestanding builds to the other
   backends through a host embedding the compiler carries (runtime/anvil_embed_host.c): 198 of the

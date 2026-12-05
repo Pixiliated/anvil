@@ -1,0 +1,117 @@
+// Hardware intrinsics on raw memory the program makes for itself: loads and stores of each width,
+// little-endian and unaligned; the atomics; a ring of descriptors laid out by hand; and I/O ports,
+// which a hosted build simulates. A sealed function keeps its use of hw from its callers.
+
+// A ring of 8 descriptors of 16 bytes each: an address (8 bytes), a length (4), flags (2) and the
+// index of the next (2).
+const SLOTS: i64 = 8;
+const SLOT_BYTES: i64 = 16;
+
+fn slot(ring: i64, i: i64) -> i64 {
+    return ring + i % SLOTS * SLOT_BYTES;
+}
+
+fn write_slot(ring: i64, i: i64, addr: i64, len: i64, flags: i64) uses hw {
+    let at: i64 = slot(ring: ring, i: i);
+    store64(at: at, value: addr);
+    store32(at: at + 8, value: len);
+    store16(at: at + 12, value: flags);
+    store16(at: at + 14, value: (i + 1) % SLOTS);
+}
+
+// What a reader of the ring sees: callers need not declare hw.
+sealed fn slot_text(ring: i64, i: i64) -> str {
+    let at: i64 = slot(ring: ring, i: i);
+    return "addr {load64(at)} len {load32(at + 8)} flags {load16(at + 12)} next {load16(at + 14)}";
+}
+
+sealed fn ring_total(ring: i64) -> i64 {
+    var total: i64 = 0;
+    var i: i64 = 0;
+    for _ in 0..SLOTS {
+        total = total + load32(slot(ring: ring, i: i) + 8);
+        i = load16(slot(ring: ring, i: i) + 14);
+    }
+    return total;
+}
+
+fn widths(base: i64) uses io, hw {
+    store64(at: base, value: 0x0807060504030201);
+    print("{load8(base)} {load8(base + 7)} {load16(base)} {load32(base + 4)}");
+    print(load64(base) == 0x0807060504030201);
+    // Unaligned, across the word.
+    print(load32(base + 3) == 0x07060504);
+    store16(at: base + 7, value: 0xbeef);
+    print("{load8(base + 7)} {load8(base + 8)}");
+    store8(at: base, value: 255);
+    store32(at: base + 16, value: 0xffff_ffff);
+    print("{load8(base)} {load32(base + 16)} {load64(base + 16)}");
+    // All 64 bits, sign and all.
+    store64(at: base + 24, value: -2);
+    print("{load64(base + 24)} {load32(base + 24)} {load8(base + 31)}");
+}
+
+fn atomics(base: i64) uses io, hw {
+    let at: i64 = base + 64;
+    atomic_store(at: at, value: 5);
+    print(atomic_load(at));
+    print(cas(at: at, expected: 5, new: 9));
+    print(cas(at: at, expected: 5, new: 11));
+    print(atomic_load(at));
+    print(fetch_add(at: at, delta: 1));
+    print(fetch_add(at: at, delta: -20));
+    print(atomic_load(at));
+    store64(at: at, value: 0x7fff_ffff_ffff_ffff);
+    print(fetch_add(at: at, delta: 1));
+    print(load64(at));
+    fence();
+    pause();
+}
+
+// A spin lock over one word: 0 free, 1 held.
+sealed fn try_lock(word: i64) -> bool {
+    return cas(at: word, expected: 0, new: 1) == 0;
+}
+
+sealed fn unlock(word: i64) {
+    atomic_store(at: word, value: 0);
+}
+
+fn ports() uses io, hw {
+    print(port_in8(0x3f8));
+    port_out8(port: 0x3f8, value: 0x41);
+    print(port_in8(0x3f8));
+    port_out32(port: 0xcf8, value: 0x8000_f8a0);
+    print("{port_in32(0xcf8)} {port_in16(0xcf8)} {port_in8(0xcf8)}");
+    port_out16(port: 65535, value: 0xffff);
+    print(port_in16(65535));
+}
+
+fn main() uses io, hw {
+    let base: i64 = raw_region(4096);
+    let other: i64 = raw_region(100);
+    print(base % 4096 == 0 && other % 4096 == 0 && other != base);
+    print("{load64(base)} {load8(base + 4095)} {load8(other + 99)}");
+    widths(base);
+    atomics(base);
+    let ring: i64 = raw_region(SLOTS * SLOT_BYTES);
+    for i in 0..SLOTS {
+        write_slot(ring: ring, i: i, addr: 0x10_0000 + i * 4096, len: 64 * (i + 1), flags: 1 << i);
+    }
+    print(slot_text(ring: ring, i: 3));
+    print(slot_text(ring: ring, i: 7));
+    print(ring_total(ring));
+    let lock: i64 = raw_region(8);
+    print("{try_lock(lock)} {try_lock(lock)}");
+    unlock(lock);
+    print(try_lock(lock));
+    ports();
+}
+
+test "a ring's slots link in a circle" uses hw {
+    let ring: i64 = raw_region(SLOTS * SLOT_BYTES);
+    for i in 0..SLOTS {
+        write_slot(ring: ring, i: i, addr: i, len: 1, flags: 0);
+    }
+    assert(ring_total(ring) == SLOTS);
+}

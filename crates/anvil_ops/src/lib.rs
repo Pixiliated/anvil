@@ -1010,6 +1010,7 @@ pub fn outline_in(files: Files, file: &str) -> Report {
                     "effects": f.uses.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(),
                     "noalloc": f.noalloc.is_some(),
                     "sample": f.sample.is_some(),
+                    "sealed": f.sealed.is_some(),
                     "export": f.export.is_some(),
                     "extern": f.external.as_ref().map(|x| match &x.source {
                         Some((w, _)) => json!({ "file": anvil_front::c_file(&src.name, w) }),

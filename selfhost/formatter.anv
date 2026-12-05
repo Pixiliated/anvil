@@ -386,13 +386,13 @@ fn type_params(params: [Node]) -> str {
     return "[" + ps.join(", ") + "]";
 }
 
-// ` uses io`, or nothing: effects in one order (io, fs, clock, random), other names last.
+// ` uses io`, or nothing: effects in one order (io, fs, clock, random, hw), other names last.
 fn effects_text(names: [Node]) -> str {
     if names.len() == 0 {
         return "";
     }
     var out: [str] = [];
-    for e in ["io", "fs", "clock", "random"] {
+    for e in ["io", "fs", "clock", "random", "hw"] {
         for n in names {
             if n.text == e {
                 out.push(n.text);
@@ -400,7 +400,7 @@ fn effects_text(names: [Node]) -> str {
         }
     }
     for n in names {
-        if n.text != "io" && n.text != "fs" && n.text != "clock" && n.text != "random" {
+        if n.text != "io" && n.text != "fs" && n.text != "clock" && n.text != "random" && n.text != "hw" {
             out.push(n.text);
         }
     }
@@ -538,11 +538,15 @@ fn Printer.func(self, f: Node) -> Printer {
     if f.kids[15].kind != "none" {
         sample = "sample ";
     }
+    var sealed: str = "";
+    if f.kids[18].kind != "none" {
+        sealed = "sealed ";
+    }
     var exported: str = "";
     if f.kids[17].kind != "none" {
         exported = "export ";
     }
-    let lead: str = vis(f) + sample + external + exported;
+    let lead: str = vis(f) + sample + sealed + external + exported;
     let sig: Sig = p.signature_parts(f);
     p = sig.p;
     var head: str = lead + sig.open + sig.params.join(", ") + sig.close;

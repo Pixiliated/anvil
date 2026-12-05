@@ -1,0 +1,4 @@
+exit: 101
+panic: store16 of 65536, which does not fit in 16 bits (0..=65535), at tests/programs/hw_store_range.anv:6:5
+---
+65535

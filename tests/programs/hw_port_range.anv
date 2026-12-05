@@ -1,0 +1,6 @@
+// A port is 0..=65535; a negative one panics too, as a value outside the range.
+fn main() uses io, hw {
+    port_out8(port: 80, value: 7);
+    print(port_in8(80));
+    print(port_in8(-1));
+}

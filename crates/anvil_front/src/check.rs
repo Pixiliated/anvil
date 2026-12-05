@@ -42,9 +42,30 @@ pub const BUILTINS: &[&str] = &[
     "exit",
     "env",
     "list_dir",
+    "load8",
+    "load16",
+    "load32",
+    "load64",
+    "store8",
+    "store16",
+    "store32",
+    "store64",
+    "atomic_load",
+    "atomic_store",
+    "cas",
+    "fetch_add",
+    "fence",
+    "pause",
+    "port_in8",
+    "port_in16",
+    "port_in32",
+    "port_out8",
+    "port_out16",
+    "port_out32",
+    "raw_region",
 ];
 /// The effects `uses` can list, in the order it lists them.
-pub const EFFECTS: &[&str] = &["io", "fs", "clock", "random"];
+pub const EFFECTS: &[&str] = &["io", "fs", "clock", "random", "hw"];
 /// Constructors of the built-in Option and Result enums, usable without a type prefix.
 pub const CONSTRUCTORS: &[&str] = &["Some", "None", "Ok", "Err"];
 pub const TYPE_NAMES: &[&str] = &["i64", "f64", "bool", "str", "bytes", "Option", "Result", "Map", "FileError", "Self"];
@@ -77,6 +98,27 @@ pub const BUILTIN_SIGNATURES: &[(&str, &str)] = &[
     ("exit", "exit(code: i64) uses io: ends the program with the code"),
     ("env", "env(name: str) -> Option[str] uses io: an environment variable"),
     ("list_dir", "list_dir(path: str) -> Result[[str], FileError] uses fs: the names in a directory, sorted"),
+    ("load8", "load8(at: i64) -> i64 uses hw: the byte at the address"),
+    ("load16", "load16(at: i64) -> i64 uses hw: the 2 bytes at the address, little-endian"),
+    ("load32", "load32(at: i64) -> i64 uses hw: the 4 bytes at the address, little-endian"),
+    ("load64", "load64(at: i64) -> i64 uses hw: the 8 bytes at the address, little-endian"),
+    ("store8", "store8(at: i64, value: i64) uses hw: writes a byte (0..=255)"),
+    ("store16", "store16(at: i64, value: i64) uses hw: writes 2 bytes (0..=65535)"),
+    ("store32", "store32(at: i64, value: i64) uses hw: writes 4 bytes (0..=4294967295)"),
+    ("store64", "store64(at: i64, value: i64) uses hw: writes 8 bytes"),
+    ("atomic_load", "atomic_load(at: i64) -> i64 uses hw: 8 aligned bytes, acquire"),
+    ("atomic_store", "atomic_store(at: i64, value: i64) uses hw: 8 aligned bytes, release"),
+    ("cas", "cas(at: i64, expected: i64, new: i64) -> i64 uses hw: compare and swap; the value before"),
+    ("fetch_add", "fetch_add(at: i64, delta: i64) -> i64 uses hw: atomic wrapping add; the value before"),
+    ("fence", "fence() uses hw: a full memory fence"),
+    ("pause", "pause() uses hw: the spin-wait hint"),
+    ("port_in8", "port_in8(port: i64) -> i64 uses hw: reads a byte from an I/O port"),
+    ("port_in16", "port_in16(port: i64) -> i64 uses hw: reads 2 bytes from an I/O port"),
+    ("port_in32", "port_in32(port: i64) -> i64 uses hw: reads 4 bytes from an I/O port"),
+    ("port_out8", "port_out8(port: i64, value: i64) uses hw: writes a byte to an I/O port"),
+    ("port_out16", "port_out16(port: i64, value: i64) uses hw: writes 2 bytes to an I/O port"),
+    ("port_out32", "port_out32(port: i64, value: i64) uses hw: writes 4 bytes to an I/O port"),
+    ("raw_region", "raw_region(bytes: i64) -> i64 uses hw: zeroed raw memory of its own, page-aligned; its address"),
     ("Some", "Some(value) -> Option[T]"),
     ("None", "None: Option[T]"),
     ("Ok", "Ok(value) -> Result[T, E]"),
@@ -1911,7 +1953,7 @@ impl<'a> Checker<'a> {
                     let mut d = Diagnostic::new(
                         "E0332",
                         u.span,
-                        format!("unknown effect `{}`; the effects are io, fs, clock and random", u.name),
+                        format!("unknown effect `{}`; the effects are io, fs, clock, random and hw", u.name),
                     );
                     let names: Vec<String> = EFFECTS.iter().map(|e| e.to_string()).collect();
                     if u.name == "alloc" || u.name == "noalloc" {
@@ -2699,6 +2741,42 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `sealed fn`: it must touch hardware (E0335), and keep it inside rather than declare it (E0336).
+    fn check_sealed(&mut self, d: &ast::FnDecl, kw: Span, b: &Body) {
+        let name = &d.name.name;
+        if let Some(i) = b.uses_list.iter().position(|u| u.name == "hw") {
+            let list = &b.uses_list;
+            let span = if list.len() == 1 {
+                Span::new(b.uses_insert.start, b.uses_span.unwrap().end)
+            } else if i + 1 < list.len() {
+                Span::new(list[i].span.start, list[i + 1].span.start)
+            } else {
+                Span::new(list[i - 1].span.end, list[i].span.end)
+            };
+            self.err(
+                Diagnostic::new(
+                    "E0336",
+                    list[i].span,
+                    format!("`{name}` is sealed: its use of hw stays inside, so it does not declare `uses hw`"),
+                )
+                .note("sealed here", Some(kw))
+                .fix1(FixKind::Mechanical, "remove `hw`", span, ""),
+            );
+        } else if !b.used.has(Effect::Hw) {
+            let text = self.src.text.as_bytes();
+            let mut end = kw.end;
+            while text[end] == b' ' {
+                end += 1;
+            }
+            let remove = Span::new(kw.start, end);
+            self.err(
+                Diagnostic::new("E0335", kw, format!("`{name}` is sealed but never touches hardware"))
+                    .note("a sealed function hides its use of hw from its callers; this one has none to hide", None)
+                    .fix1(FixKind::Mechanical, "remove `sealed`", remove, ""),
+            );
+        }
+    }
+
     /// Valid `allow LINT "reason"` lines as (lint, reason); `fn_start` is where the `fn` keyword begins.
     fn allows(&mut self, decls: &[ast::AllowDecl], fn_start: usize) -> Vec<(String, String)> {
         let mut allows: Vec<(String, String)> = Vec::new();
@@ -2923,7 +3001,12 @@ impl<'a> Checker<'a> {
     fn func_body(&mut self, d: &ast::FnDecl, id: FuncId) -> Func {
         let ret = self.sigs[id].ret.clone();
         let effects = self.sigs[id].effects;
-        let mut b = self.new_body(ret.clone(), effects, &d.uses, d.uses_span, d.uses_insert, d.noalloc);
+        // A sealed function's body may touch hardware; its signature does not say so.
+        let mut inside = effects;
+        if d.sealed.is_some() {
+            inside.add(Effect::Hw);
+        }
+        let mut b = self.new_body(ret.clone(), inside, &d.uses, d.uses_span, d.uses_insert, d.noalloc);
         b.owner = Some(d.name.span);
         b.name = match &d.receiver {
             Some(r) => format!("{}.{}", r.ty.name, d.name.name),
@@ -3000,6 +3083,9 @@ impl<'a> Checker<'a> {
         }
         self.finish_locals(&b);
         self.check_effect_usage(&b);
+        if let Some(kw) = d.sealed.filter(|_| d.type_params.is_empty() || self.abstract_body) {
+            self.check_sealed(d, kw, &b);
+        }
         let allows = self.allows(&d.allows, d.span.start);
         // A generic's body is checked once on its own, then per instance: told once.
         if let Some(kw) = d.sample.filter(|_| d.type_params.is_empty() || self.abstract_body) {
@@ -5476,6 +5562,9 @@ impl<'a> Checker<'a> {
         if name == "write_file" || name == "write_bytes" {
             return self.write_file(b, e, callee, args);
         }
+        if let Some(op) = HwOp::from_name(name) {
+            return self.hw_builtin(b, e, callee, args, op);
+        }
         for a in args {
             if let Some(n) = &a.name {
                 self.err(
@@ -5733,6 +5822,29 @@ impl<'a> Checker<'a> {
             }
             _ => unreachable!("builtin {name}"),
         }
+    }
+
+    /// A hardware intrinsic (SPEC, "Hardware"): i64 arguments, named when there are two or more.
+    fn hw_builtin(&mut self, b: &mut Body, e: &ast::Expr, callee: &ast::Ident, args: &[ast::Arg], op: HwOp) -> Expr {
+        let name = op.name();
+        self.note_effect(b, Effect::Hw, callee.span, &format!("`{name}`"));
+        if op == HwOp::RawRegion {
+            self.note_alloc(b, callee.span, "`raw_region`");
+        }
+        let params: Vec<(String, Ty)> = op.params().iter().map(|p| (p.to_string(), Ty::I64)).collect();
+        let Some(ok) = self.check_args(name, e.span, args, &params, None) else {
+            for a in args {
+                self.expr(b, &a.value);
+            }
+            return Self::err_expr();
+        };
+        let vals: Vec<Expr> = args.iter().map(|a| self.expect(b, &a.value, &Ty::I64)).collect();
+        if !ok || vals.iter().any(|v| v.ty == Ty::Error) {
+            return Self::err_expr();
+        }
+        let site = self.site(e.span);
+        let ty = if op.gives() { Ty::I64 } else { Ty::Void };
+        Expr { kind: ExprKind::Builtin(Builtin::Hw { op, site }, vals), ty }
     }
 
     /// `write_file(path: p, text: t)` and `write_bytes(path: p, data: d)`: two parameters, so

@@ -1,0 +1,4 @@
+exit: 101
+panic: port_in8 of port -1, which is not a port (0..=65535), at tests/programs/hw_port_range.anv:5:11
+---
+7

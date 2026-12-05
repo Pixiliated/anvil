@@ -117,7 +117,10 @@ fn effect_doing(bit: i64) -> str {
     if bit == 2 {
         return "reads the clock";
     }
-    return "draws random numbers";
+    if bit == 3 {
+        return "draws random numbers";
+    }
+    return "touches hardware";
 }
 
 fn effect_bit(name: str) -> i64 {
@@ -133,6 +136,9 @@ fn effect_bit(name: str) -> i64 {
     if name == "random" {
         return 3;
     }
+    if name == "hw" {
+        return 4;
+    }
     return -1;
 }
 
@@ -146,7 +152,10 @@ fn effect_name(bit: i64) -> str {
     if bit == 2 {
         return "clock";
     }
-    return "random";
+    if bit == 3 {
+        return "random";
+    }
+    return "hw";
 }
 
 fn is_comparison(op: str) -> bool {
@@ -2109,7 +2118,7 @@ fn K.call(self, e: Node) -> Kx {
         return Kx { k: k.err(d).exprs(arg_values(args)), x: err_x() };
     };
     let sig: Sig = k.c.sigs[fid];
-    for bit in 0..4 {
+    for bit in 0..5 {
         if ((sig.effects >> bit) & 1) == 1 {
             k = k.note_effect(
                 bit: bit,
@@ -2429,7 +2438,7 @@ fn K.call_value(self, e: Node, l: i64) -> Kx {
         let d: Diag = diag(code: "E0303", start: e.start, end: e.end, message: "`{name}` takes {f.params.len()} argument(s), found {args.len()}").note("its type: {k.show(ft)}");
         return Kx { k: k.err(d).exprs(arg_values(args)), x: err_x() };
     }
-    for bit in 0..4 {
+    for bit in 0..5 {
         if ((f.effects >> bit) & 1) == 1 {
             k = k.note_effect(
                 bit: bit,
@@ -3560,7 +3569,7 @@ fn K.user_method(self, e: Node, rt: i64, pre: X, has_pre: bool) -> Kx {
         k = k.err(diag(code: "E0603", start: method.start, end: method.end, message: "`{full}` is private to module `{module}`").note("mark it pub in module `{module}` to call it here"));
     }
     let sig: Sig = k.c.sigs[fid];
-    for bit in 0..4 {
+    for bit in 0..5 {
         if ((sig.effects >> bit) & 1) == 1 {
             k = k.note_effect(
                 bit: bit,
@@ -5649,6 +5658,16 @@ fn no_beyond() -> Beyond {
     return Beyond { what: "", at: -1 };
 }
 
+// The hardware intrinsics, which this checker leaves to the compiler.
+fn is_hw(name: str) -> bool {
+    for n in ["load8", "load16", "load32", "load64", "store8", "store16", "store32", "store64", "atomic_load", "atomic_store", "cas", "fetch_add", "fence", "pause", "port_in8", "port_in16", "port_in32", "port_out8", "port_out16", "port_out32", "raw_region"] {
+        if n == name {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn beyond_expr(e: Node) -> Beyond {
     let k: str = e.kind;
     if k == "lambda" {
@@ -5671,6 +5690,9 @@ fn beyond_expr(e: Node) -> Beyond {
         return beyond_expr(e.kids[0]);
     }
     if k == "call" {
+        if is_hw(e.kids[0].text) {
+            return Beyond { what: "a hardware intrinsic", at: e.start };
+        }
         for a in e.kids[1].kids {
             let b: Beyond = beyond_expr(a.kids[1]);
             if b.at >= 0 {
@@ -5841,6 +5863,9 @@ fn beyond_item(item: Node) -> Beyond {
         }
         if item.kids[15].kind != "none" {
             return Beyond { what: "a sample function", at: item.start };
+        }
+        if item.kids[18].kind != "none" {
+            return Beyond { what: "a sealed function", at: item.start };
         }
         var contracts: [Node] = [];
         for e in item.kids[9].kids {

@@ -287,6 +287,25 @@ const RUNTIME: &[(&str, &[Type], &[Type])] = &[
     ("anvil_no_test", &[I], &[]),
     ("anvil_exit", &[I], &[]),
     ("anvil_check_exit", &[I], &[]),
+    ("anvil_panic_value", &[I, I, I], &[]),
+    // The hardware intrinsics (anvil_hw.h), which the release backend writes inline.
+    ("anvil_hw_load8", &[I], &[I]),
+    ("anvil_hw_load16", &[I], &[I]),
+    ("anvil_hw_load32", &[I], &[I]),
+    ("anvil_hw_load64", &[I], &[I]),
+    ("anvil_hw_store8", &[I, I], &[]),
+    ("anvil_hw_store16", &[I, I], &[]),
+    ("anvil_hw_store32", &[I, I], &[]),
+    ("anvil_hw_store64", &[I, I], &[]),
+    ("anvil_hw_atomic_load", &[I], &[I]),
+    ("anvil_hw_atomic_store", &[I, I], &[]),
+    ("anvil_hw_cas", &[I, I, I], &[I]),
+    ("anvil_hw_fetch_add", &[I, I], &[I]),
+    ("anvil_hw_fence", &[], &[]),
+    ("anvil_hw_pause", &[], &[]),
+    ("anvil_port_in", &[I, I], &[I]),
+    ("anvil_port_out", &[I, I, I], &[]),
+    ("anvil_raw_region", &[I], &[I]),
 ];
 
 /// The function the C runtime's `main` runs: the program's main, or a test chosen by argv.
@@ -466,6 +485,7 @@ fn compile(program: &Program, asm: bool, entry: Entry, release: bool, lines: boo
         be.funcs.push(id);
     }
     if release {
+        let hw = anvil_front::ir::touching_hw(program);
         for (i, f) in program.funcs.iter().enumerate() {
             if f.external.is_some() || f.captures.is_some() || !kept[i] {
                 continue;
@@ -489,7 +509,7 @@ fn compile(program: &Program, asm: bool, entry: Entry, release: bool, lines: boo
                     c.never_inline.insert(whole.as_u32());
                 }
             }
-            if sums_itself(i, f) {
+            if !hw[i] && sums_itself(i, f) {
                 let sig = be.func_signature(program, f);
                 let name = format!("anv{i}_{}_plain", symbol_part(&f.name));
                 let plain = be.module.declare_function(&name, Linkage::Local, &sig).map_err(|e| e.to_string())?;
@@ -1197,7 +1217,7 @@ const SUMMED_LARGEST: usize = 40;
 
 /// For a release build: whether function `fid` sums calls of itself into a loop (see `Summing`).
 /// It must be pure, so working a call out again from its arguments changes nothing anyone can
-/// see; hold only numbers and flags, so leaving a round frees nothing; return an `i64`, with no
+/// see (and touch no hardware, which the caller checks: a sealed function's signature looks pure); hold only numbers and flags, so leaving a round frees nothing; return an `i64`, with no
 /// contract to check at each call's end; and return `e + fid(args)` somewhere outside a loop.
 fn sums_itself(fid: FuncId, f: &Func) -> bool {
     f.external.is_none()
@@ -2232,6 +2252,72 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.ins().trap(TrapCode::user(1).unwrap());
         self.b.switch_to_block(cont);
         self.b.seal_block(cont);
+    }
+
+    /// Like `panic_if`, with a value in the message: the runtime writes it between the two texts.
+    fn panic_value_if(&mut self, fail: Value, before: &str, v: Value, after: &str) {
+        let panic = self.b.create_block();
+        let cont = self.b.create_block();
+        self.b.set_cold_block(panic);
+        self.b.ins().brif(fail, panic, &[], cont, &[]);
+        self.b.switch_to_block(panic);
+        self.b.seal_block(panic);
+        let (before, after) = (self.str_obj(before), self.str_obj(after));
+        self.call_rt("anvil_panic_value", &[before, v, after]);
+        self.b.ins().trap(TrapCode::user(1).unwrap());
+        self.b.switch_to_block(cont);
+        self.b.seal_block(cont);
+    }
+
+    /// A hardware intrinsic: its arguments in order, their checks (`HwCheck`), then a call to the
+    /// runtime. Cranelift cannot see into the call, so it never merges or drops an access; the
+    /// release backend writes the memory ones inline as volatile and atomic C (anvil_hw.h).
+    fn hw(&mut self, op: HwOp, site: &str, bargs: &[Expr]) -> Vec<Value> {
+        let mut vals: Vec<Value> = bargs.iter().map(|a| self.expr(a)[0]).collect();
+        for (i, check) in op.checks() {
+            let v = vals[i];
+            let fail = match check {
+                HwCheck::Fits(w) => {
+                    self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, v, (u64::MAX >> (64 - w as u32)) as i64)
+                }
+                HwCheck::Port => self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, v, 65535),
+                HwCheck::Aligned => {
+                    let low = self.b.ins().band_imm_u(v, 7);
+                    self.b.ins().icmp_imm_u(IntCC::NotEqual, low, 0)
+                }
+                HwCheck::Size => {
+                    let less = self.b.ins().iadd_imm_s(v, -1);
+                    self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, less, RAW_REGION_MOST)
+                }
+            };
+            let (before, after) = check.message_parts(op, site);
+            self.panic_value_if(fail, &before, v, &after);
+        }
+        let name = match op {
+            HwOp::Load(8) => "anvil_hw_load8",
+            HwOp::Load(16) => "anvil_hw_load16",
+            HwOp::Load(32) => "anvil_hw_load32",
+            HwOp::Load(_) => "anvil_hw_load64",
+            HwOp::Store(8) => "anvil_hw_store8",
+            HwOp::Store(16) => "anvil_hw_store16",
+            HwOp::Store(32) => "anvil_hw_store32",
+            HwOp::Store(_) => "anvil_hw_store64",
+            HwOp::AtomicLoad => "anvil_hw_atomic_load",
+            HwOp::AtomicStore => "anvil_hw_atomic_store",
+            HwOp::Cas => "anvil_hw_cas",
+            HwOp::FetchAdd => "anvil_hw_fetch_add",
+            HwOp::Fence => "anvil_hw_fence",
+            HwOp::Pause => "anvil_hw_pause",
+            HwOp::PortIn(_) => "anvil_port_in",
+            HwOp::PortOut(_) => "anvil_port_out",
+            HwOp::RawRegion => "anvil_raw_region",
+        };
+        // The ports take their width after the port.
+        if let HwOp::PortIn(w) | HwOp::PortOut(w) = op {
+            let bits = self.b.ins().iconst(I, w as i64);
+            vals.insert(1, bits);
+        }
+        self.call_rt(name, &vals).into_iter().collect()
     }
 
     fn function(mut self, f: &Func) {
@@ -6854,6 +6940,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 return vec![out];
             }
             Builtin::ClockNs => return vec![self.call_rt("anvil_clock_ns", &[]).unwrap()],
+            Builtin::Hw { op, site } => return self.hw(*op, site, bargs),
             Builtin::RandomF64 => return vec![self.call_rt("anvil_random_f64", &[]).unwrap()],
             Builtin::Len => {
                 // str and arrays both keep their length at the same offset.
@@ -6937,7 +7024,8 @@ impl<'a, 'b> Gen<'a, 'b> {
             | Builtin::Exit { .. }
             | Builtin::Env
             | Builtin::ListDir
-            | Builtin::ParallelMap => unreachable!(),
+            | Builtin::ParallelMap
+            | Builtin::Hw { .. } => unreachable!(),
             Builtin::RandomBelow { site } => {
                 let site = self.str_obj(site);
                 vec![self.call_rt("anvil_random_below", &[x, site]).unwrap()]

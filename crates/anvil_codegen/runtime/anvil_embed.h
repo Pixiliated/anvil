@@ -10,8 +10,9 @@
  *     -ffreestanding -fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno
  *     -fno-stack-protector -O2
  * With MSVC (for tests on Windows): /O2 /GS- /fp:precise. The build's anvil_platform.h already
- * defines what it needs (ANVIL_FREESTANDING, and ANVIL_NO_CLOCK for a program that never reads the
- * clock); add -DANVIL_ONE_CONTEXT or -DANVIL_CONTEXT()=... here if you want them.
+ * defines what it needs (ANVIL_FREESTANDING, ANVIL_NO_CLOCK for a program that never reads the
+ * clock, ANVIL_NO_PORTS for one that uses no I/O port); add -DANVIL_ONE_CONTEXT or
+ * -DANVIL_CONTEXT()=... here if you want them.
  *
  * The runtime's state is per core: each core that runs Anvil code has a context of its own, and
  * Anvil values never pass from one core to another. */
@@ -57,6 +58,11 @@ void *anvil_embed_context(void);
  * nanoseconds, counting from any point. The program sees the time since its core's context began
  * (anvil_context_init reads the clock once). */
 int64_t anvil_embed_clock_ns(void);
+/* Needed only by programs that use I/O ports (port_in8 ... port_out32; build.json says): read or
+ * write `bits` (8, 16 or 32) at `port`. A kernel on x86-64 does `in` and `out`; the value written
+ * fits in `bits`, and a read gives it zero-extended. */
+uint64_t anvil_embed_port_in(uint16_t port, int bits);
+void anvil_embed_port_out(uint16_t port, int bits, uint64_t value);
 
 /* ---- the entry points: the embedder calls these ---- */
 

@@ -4,6 +4,8 @@
  * system it asks the platform for (anvil_host.c, or anvil_free.c in a freestanding build; see
  * anvil_platform.h). */
 #include "anvil_platform.h"
+/* The hardware intrinsics on raw memory, as functions the native backend calls. */
+#include "anvil_hw.h"
 
 /* Objects allocated and not yet freed, counted and checked at exit only when ANVIL_CHECK_LEAKS is
  * set. Counted atomically, since parallel_map's workers allocate at once (reference counts are
@@ -521,6 +523,18 @@ void anvil_panic_sides(const AnvStr *message, const AnvStr *left, const AnvStr *
         piece_i64(&t, right->len);
         piece_text(&t, " bytes");
     }
+    pieces_end(&t);
+}
+
+/* A hardware intrinsic's argument it cannot take (ir::HwCheck): the texts the compiler wrote
+ * around the value, so every check shares this one function. */
+void anvil_panic_value(const AnvStr *before, int64_t v, const AnvStr *after) {
+    Pieces t;
+    t.len = 0;
+    panic_start();
+    piece(&t, before->bytes, (size_t)before->len);
+    piece_i64(&t, v);
+    piece(&t, after->bytes, (size_t)after->len);
     pieces_end(&t);
 }
 

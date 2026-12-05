@@ -209,6 +209,7 @@ pub(crate) fn check_contracts(
     root: &Path,
 ) -> Vec<(FuncId, Checked)> {
     let steps = max_steps.map_or(CONTRACT_STEPS, |m| m.min(CONTRACT_STEPS));
+    let hw = anvil_front::ir::touching_hw(program);
     let mut out = Vec::new();
     for (id, f) in program.funcs.iter().enumerate() {
         // A sample fn promises a value for any arguments, whether or not it says more.
@@ -219,6 +220,15 @@ pub(crate) fn check_contracts(
         }
         if !f.effects.is_pure() {
             out.push((id, Checked::Unchecked("it has effects, which generated arguments cannot stand in for")));
+            continue;
+        }
+        if hw[id] {
+            out.push((
+                id,
+                Checked::Unchecked(
+                    "it touches hardware (through a sealed function), which generated arguments cannot stand in for",
+                ),
+            ));
             continue;
         }
         if !f.params.iter().all(|p| anvil_interp::generatable(&f.locals[*p].ty, program)) {

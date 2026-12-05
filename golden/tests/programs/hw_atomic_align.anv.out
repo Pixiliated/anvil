@@ -1,0 +1,4 @@
+exit: 101
+panic: fetch_add at 4100, which is not a multiple of 8, at tests/programs/hw_atomic_align.anv:6:11
+---
+0

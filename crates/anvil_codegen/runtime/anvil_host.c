@@ -564,6 +564,26 @@ int64_t anvil_clock_ns(void) {
     return monotonic_ns() - clock_start;
 }
 
+/* ---- I/O ports and raw regions ---- */
+
+/* A hosted program runs where `in` and `out` fault, so its ports are simulated as the interpreter
+ * simulates them: each holds the last value written to it (0 before), read back to the width read.
+ * A freestanding build reaches the real ports through the embedder's hooks. */
+static uint64_t ports[65536];
+
+uint64_t anvil_port_in(uint64_t port, uint64_t bits) { return ports[port] & (UINT64_MAX >> (64 - bits)); }
+
+void anvil_port_out(uint64_t port, uint64_t bits, uint64_t v) {
+    (void)bits;
+    ports[port] = v;
+}
+
+/* raw_region: zeroed and page-aligned, kept until the program ends. Not an object, so no leak. */
+uint64_t anvil_raw_region(uint64_t bytes) {
+    char *p = xzalloc((size_t)bytes + 4095);
+    return ((uint64_t)(uintptr_t)p + 4095) & ~(uint64_t)4095;
+}
+
 /* ---- the entry point ---- */
 
 /* Generated: the program's main, or (in a test executable) the test argv[1] names. */

@@ -303,6 +303,12 @@ fn prototype(name: &str, sig: &Signature, storage: &str) -> Result<String, Strin
     Ok(format!("{storage}{} {name}({list})", ret_type(sig)?))
 }
 
+/// The hardware intrinsics on raw memory, inlined into the program (anvil_core.c holds the same
+/// text as functions, for the native backend): the runtime's imports named with this prefix are
+/// defined by it, not declared.
+const HW: &str = include_str!("../runtime/anvil_hw.h");
+const HW_PREFIX: &str = "anvil_hw_";
+
 /// The C program: the prelude, what the runtime and C files provide, the data, then every function.
 pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<String, String> {
     let names = Names { decls };
@@ -370,9 +376,15 @@ pub(crate) fn emit(decls: &ModuleDeclarations, program: &CProgram) -> Result<Str
     let defined: BTreeMap<u32, &Signature> =
         program.functions.iter().map(|(id, f)| (id.as_u32(), &f.signature)).collect();
     let mut entry = None;
+    // Every import is declared; only a program that calls one of these gets their text.
+    if called_imports(decls, program).iter().any(|n| n.starts_with(HW_PREFIX)) {
+        writeln!(out, "#define ANV_HW_FN ANV_INLINE").unwrap();
+        out.push_str(HW);
+    }
     for (id, d) in decls.get_functions() {
         let name = names.func(id);
         match d.linkage {
+            Linkage::Import if name.starts_with(HW_PREFIX) => {}
             Linkage::Import => writeln!(out, "{};", prototype(&name, &d.signature, "extern ")?).unwrap(),
             // An `export fn`: a C function of its own name, called from outside.
             Linkage::Export if name != crate::ENTRY => {

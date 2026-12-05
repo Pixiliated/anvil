@@ -1,0 +1,9 @@
+// expect: E0336
+// resolve: mechanical
+sealed fn status(reg: i64) -> i64 uses hw {
+    return load32(reg);
+}
+
+fn main() uses io, hw {
+    print(status(raw_region(8)));
+}

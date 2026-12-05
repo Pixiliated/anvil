@@ -877,6 +877,39 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M109
+
+- **Sealed functions, not a transitive `hw`.** Every intrinsic needs `uses hw`,
+  which spreads like any effect, but a `sealed fn` keeps it inside, as Rust's `unsafe` blocks do:
+  otherwise most of a kernel, and every program calling its drivers, would carry hw and the effect
+  would say nothing. The seal is checked both ways (one that touches nothing is E0335, one that
+  also declares hw is E0336) and every one is listed by `verify` and `review`, since what it claims
+  (no argument makes it touch what it should not) is for a person to judge.
+- **A sealed function looks pure, so purity is not asked of signatures where it matters.**
+  `ir::touching_hw` follows calls (and function values, once any function that touches hardware is
+  used as one) from every use of hw; release builds will not sum such a function's calls into a
+  loop, and `cost` and the contract lint will not run it on made-up arguments.
+- **Volatile, at its width, checked first.** A load is the access the code says: never merged with
+  another, split or dropped, so device registers work and a spin on a flag rereads it. In native
+  builds each intrinsic is a call into the runtime, which Cranelift cannot see into (its alias
+  analysis would merge two loads of one address); in release builds anvil_hw.h, the same text the
+  runtime compiles, is written into the program's C as inline functions, so a load is one
+  instruction. Out-of-range values, ports, unaligned atomics and region sizes are checked before
+  the access with one message per check (ir::HwCheck), the texts around the value made by the
+  compiler and the value written between them by the runtime (anvil_panic_value).
+- **Simulated memory is regions, not an address space.** The interpreter holds only what
+  `raw_region` made, at addresses fixed per run with a free page after each, so a test's overrun
+  is a panic naming the address rather than a read of zeros. Native code cannot check addresses,
+  so a program reading outside its memory differs between backends, like any undefined access in
+  C; the corpus never prints addresses.
+- **Ports are simulated wherever they cannot be real.** User-mode `in` and `out` fault, so `anvil
+  run`, tests, hosted builds and the host embedding give each port the last value written; a
+  freestanding build calls two hooks (needed only when used, as the clock's is), which a kernel
+  writes in a few lines of assembly. Port I/O takes about a microsecond, so the call costs nothing.
+- **Left out on purpose.** Reading the time-stamp counter is the clock hook's job (`uses clock`),
+  not an intrinsic. Atomics are 64-bit only: rings and locks need no other width yet. Which modules
+  may call intrinsics at all is left to a later project lint.
+
 ## M108
 
 - **The interpreter's definition, not Ryū's.** ir::format_f64 prints the fewest significant digits

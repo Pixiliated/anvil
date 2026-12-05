@@ -178,6 +178,9 @@ pub struct FnDecl {
     /// `sample fn`: the `sample` keyword. The function makes valid values of the struct or enum it
     /// returns, for everything that generates values of that type.
     pub sample: Option<Span>,
+    /// `sealed fn`: the `sealed` keyword. The function uses hardware (`hw`) inside a signature that
+    /// does not carry it, so its callers need not declare it.
+    pub sealed: Option<Span>,
     /// A method: its type. The first parameter is then `self`, of that type, and `type_params`
     /// starts with the receiver's.
     pub receiver: Option<Receiver>,

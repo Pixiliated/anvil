@@ -491,8 +491,9 @@ impl Printer<'_> {
             None => String::new(),
         };
         let sample = if f.sample.is_some() { "sample " } else { "" };
+        let sealed = if f.sealed.is_some() { "sealed " } else { "" };
         let export = if f.export.is_some() { "export " } else { "" };
-        let lead = format!("{}{sample}{external}{export}", vis(f.public));
+        let lead = format!("{}{sample}{sealed}{external}{export}", vis(f.public));
         let (open, params, close) = self.signature_parts(f);
         let mut head = format!("{lead}{open}{}{close}", params.join(", "));
         // Over WIDTH, a signature of two or more parameters takes one per line, as a call does.

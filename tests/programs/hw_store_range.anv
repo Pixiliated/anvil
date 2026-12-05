@@ -1,0 +1,8 @@
+// A store of a value wider than its width panics, naming it and where.
+fn main() uses io, hw {
+    let base: i64 = raw_region(16);
+    store16(at: base, value: 65535);
+    print(load16(base));
+    store16(at: base, value: 65536);
+    print("not reached");
+}

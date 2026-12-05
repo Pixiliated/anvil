@@ -1,0 +1,4 @@
+exit: 101
+panic: raw_region of 0 bytes, which is not in 1..=4294967296, at tests/programs/hw_region_size.anv:4:11
+---
+0

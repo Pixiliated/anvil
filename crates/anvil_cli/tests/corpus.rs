@@ -182,7 +182,7 @@ fn freestanding_builds_write_the_c_the_runtime_and_what_they_need() {
     assert!(program.contains("--freestanding") && program.contains("void anvil_program(void)"), "{program}");
     assert!(!program.contains("#include <stdlib.h>") && !program.contains("#include <math.h>"));
     // The runtime is the compiler's own, byte for byte; the header begins with this build's settings.
-    for f in ["anvil_core.c", "anvil_free.c", "anvil_embed.h"] {
+    for f in ["anvil_core.c", "anvil_free.c", "anvil_embed.h", "anvil_hw.h"] {
         assert_eq!(read(&format!("out/clock/{f}")), std::fs::read_to_string(runtime.join(f)).unwrap(), "{f}");
     }
     let header = read("out/clock/anvil_platform.h");
@@ -205,6 +205,18 @@ fn freestanding_builds_write_the_c_the_runtime_and_what_they_need() {
         ["anvil_embed_alloc", "anvil_embed_free", "anvil_embed_write", "anvil_embed_halt", "anvil_embed_context"]
     );
     assert!(read("out/hello/anvil_platform.h").contains("#define ANVIL_NO_CLOCK 1"));
+    // Ports need their two hooks; raw memory needs none, and its intrinsics are inline in the C.
+    p.write(
+        "src/ports.anv",
+        "fn main() uses io, hw {\n    let r: i64 = raw_region(8);\n    store8(at: r, value: 7);\n    port_out8(port: 128, value: load8(r));\n    print(port_in8(128));\n}\n",
+    );
+    let v = p.json(&["build", "src/ports.anv", "--release", "--freestanding", "-o", "out/ports"]);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(hooks(&v)[5..], ["anvil_embed_port_in", "anvil_embed_port_out"], "{v}");
+    assert!(!read("out/ports/anvil_platform.h").contains("ANVIL_NO_PORTS"));
+    assert!(read("out/hello/anvil_platform.h").contains("#define ANVIL_NO_PORTS 1"));
+    assert!(read("out/ports/program.c").contains("#define ANV_HW_FN ANV_INLINE"));
+    assert!(!read("out/hello/program.c").contains("ANV_HW_FN"));
     // What a freestanding build has not is an error naming it, and nothing is written; its f64
     // shown as text is not one.
     p.write(
@@ -294,6 +306,7 @@ const FREESTANDING_SAMPLE: &[&str] = &[
     "tests/programs/bytes_build.anv",
     "tests/programs/spec_contract.anv",
     "tests/programs/float_text.anv",
+    "tests/programs/hw_memory.anv",
 ];
 
 #[test]
@@ -906,6 +919,43 @@ fn hello_project(name: &str) -> Scratch {
     );
     p.write("docs/ROADMAP.md", "# Roadmap\n\n## M1: Start\n- [x] Hello\n\n## M2: Next\n- [ ] Maths\n- [ ] More\n");
     p
+}
+
+#[test]
+fn hardware_code_runs_on_raw_memory_it_made_and_sealed_functions_are_listed() {
+    let p = hello_project("hardware");
+    // The interpreter's raw memory is the regions made, with a free page after each: reading past
+    // one is a panic naming the address, where native code would read whatever is there.
+    p.write(
+        "src/over.anv",
+        "fn main() uses io, hw {\n    let r: i64 = raw_region(4096);\n    store8(at: r + 4095, value: 1);\n    print(load8(r + 4095));\n    print(load16(r + 4095));\n}\n",
+    );
+    let out = p.anvil(&["run", "src/over.anv"]);
+    assert_eq!(out.status.code(), Some(101));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(
+            "panic: load16 at 0x10000fff, which is not raw memory (raw_region makes it), at src/over.anv:5:11"
+        ),
+        "{err}"
+    );
+    std::fs::remove_file(p.0.join("src/over.anv")).unwrap();
+    // A sealed function's callers need not declare hw; verify lists it to be read.
+    p.write(
+        "src/dev.anv",
+        "sealed fn status(regs: i64) -> i64 {\n    return load32(regs + 16);\n}\n\ntest \"status reads its register\" uses hw {\n    let regs: i64 = raw_region(32);\n    store32(at: regs + 16, value: 5);\n    assert(status(regs) == 5);\n}\n",
+    );
+    let outline = p.json(&["outline", "src/dev.anv"]);
+    assert_eq!(outline["items"][0]["sealed"], true, "{outline}");
+    let out = p.anvil(&["verify", "--json"]);
+    let v = json_of(&out);
+    assert_eq!(v["sealed"], serde_json::json!([{ "file": "src/dev.anv", "at": "1:11", "function": "status" }]), "{v}");
+    let text = String::from_utf8_lossy(&p.anvil(&["verify"]).stdout).to_string();
+    assert!(
+        text.contains("sealed: src/dev.anv:1:11 `status` uses hw behind a signature that does not say so"),
+        "{text}"
+    );
 }
 
 #[test]

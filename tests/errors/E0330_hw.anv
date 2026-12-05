@@ -1,0 +1,8 @@
+// expect: E0330
+fn status(reg: i64) -> i64 {
+    return load32(reg);
+}
+
+fn main() uses io {
+    print(status(0x1000));
+}

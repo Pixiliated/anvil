@@ -211,6 +211,7 @@ fn fn_decl(f: &FnDecl) -> N {
                 bare("receiver", vec![id(&r.ty), list(r.type_params.iter().map(tparam).collect())])
             }),
             osp(f.export),
+            osp(f.sealed),
         ],
     )
 }
@@ -1645,6 +1646,9 @@ fn beyond(sources: &[SourceFile], order: &[(String, String)]) -> Option<(&'stati
             ExprKind::Method { receiver, args, .. } => {
                 in_expr(receiver).or_else(|| args.iter().find_map(|a| in_expr(&a.value)))
             }
+            ExprKind::Call { callee, .. } if anvil_front::ir::HwOp::from_name(&callee.name).is_some() => {
+                here("a hardware intrinsic")
+            }
             ExprKind::Call { args, .. } => args.iter().find_map(|a| in_expr(&a.value)),
             ExprKind::Field(x, _) | ExprKind::Unary(_, x) | ExprKind::Paren(x) => in_expr(x),
             ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => in_expr(a).or_else(|| in_expr(b)),
@@ -1710,6 +1714,9 @@ fn beyond(sources: &[SourceFile], order: &[(String, String)]) -> Option<(&'stati
                 }
                 if d.sample.is_some() {
                     return Some(("a sample function", d.span.start));
+                }
+                if d.sealed.is_some() {
+                    return Some(("a sealed function", d.span.start));
                 }
                 let mut contracts = d.requires.iter().chain(&d.ensures).chain(&d.steps).chain(&d.allocs);
                 contracts.find_map(in_expr).or_else(|| in_block(&d.body))

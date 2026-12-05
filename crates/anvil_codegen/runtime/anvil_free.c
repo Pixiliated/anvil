@@ -306,6 +306,24 @@ void anvil_no_test(int64_t index) {
 int64_t anvil_clock_ns(void) { return anvil_embed_clock_ns() - ANVIL_HERE()->clock_start; }
 #endif
 
+/* ---- I/O ports and raw regions ---- */
+
+/* The ports are the embedder's (a kernel's `in` and `out`, or a model of its devices); left out
+ * (ANVIL_NO_PORTS, which the build sets) when the program uses none, so the hooks are needed only
+ * then. */
+#ifndef ANVIL_NO_PORTS
+uint64_t anvil_port_in(uint64_t port, uint64_t bits) { return anvil_embed_port_in((uint16_t)port, (int)bits); }
+
+void anvil_port_out(uint64_t port, uint64_t bits, uint64_t v) { anvil_embed_port_out((uint16_t)port, (int)bits, v); }
+#endif
+
+/* raw_region, from the allocation hook: zeroed and page-aligned, kept until the program ends. Not
+ * an object, so no leak. A kernel takes its memory from the boot map instead. */
+uint64_t anvil_raw_region(uint64_t bytes) {
+    char *p = xzalloc((size_t)bytes + 4095);
+    return ((uint64_t)(uintptr_t)p + 4095) & ~(uint64_t)4095;
+}
+
 typedef void (*AnvWorker)(void *f, AnvArr *in, AnvArr *out, int64_t base);
 
 /* One worker, the caller: elements in order, each run before the next, as a loop would. A panic
