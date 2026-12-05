@@ -475,6 +475,9 @@ struct Body {
     owner: Option<Span>,
     /// The declared function this is the body of; None in a test or a function literal.
     func: Option<FuncId>,
+    /// Whether it has `var` parameters: in noalloc code only what they hand in can be owned, so
+    /// only then do writes and hand-overs wait for `owned::unowned`.
+    owns: bool,
     /// Statements the statement being checked needs before it (a reversed range's ends).
     before: Vec<Stmt>,
 }
@@ -2162,6 +2165,7 @@ impl<'a> Checker<'a> {
             captures: Vec::new(),
             owner: None,
             func: None,
+            owns: false,
             before: Vec::new(),
         }
     }
@@ -2894,14 +2898,14 @@ impl<'a> Checker<'a> {
             *v = Expr { ty: x.ty.clone(), kind: ExprKind::Builtin(Builtin::Owned { site: site.to_string() }, vec![x]) };
             let param = self.sigs[fid].params[i].0.clone();
             match (b.noalloc, b.func) {
-                (Some(_), Some(func)) => self.owned_sites.push(OwnedSite {
+                (Some(_), Some(func)) if b.owns => self.owned_sites.push(OwnedSite {
                     func,
                     site: site.to_string(),
                     what: OwnedUse::Hand { callee: name.to_string(), param, index: i },
                     file: self.module,
                     span: spans[i],
                 }),
-                (Some(kw), None) => self.err(
+                (Some(kw), _) => self.err(
                     Diagnostic::new(
                         "E0333",
                         spans[i],
@@ -3438,6 +3442,7 @@ impl<'a> Checker<'a> {
         });
         b.in_contract = false;
         let prefix = self.owned_params(&mut b, d, id, &params);
+        b.owns = !prefix.is_empty();
         let body = self.block(&mut b, &d.body);
         let body = if prefix.is_empty() { body } else { [prefix, body].concat() };
         self.close_scope(&mut b, d.body.span.end);
@@ -3968,7 +3973,7 @@ impl<'a> Checker<'a> {
                     // The array is copied first if anything else shares it: in a declared noalloc
                     // function, unless it is owned there (`owned::unowned` says, once moves are known).
                     match (b.noalloc, b.func) {
-                        (Some(_), Some(func)) => self.owned_sites.push(OwnedSite {
+                        (Some(_), Some(func)) if b.owns => self.owned_sites.push(OwnedSite {
                             func,
                             site: self.site(s.span),
                             what: OwnedUse::Write(b.locals[local].name.clone()),
