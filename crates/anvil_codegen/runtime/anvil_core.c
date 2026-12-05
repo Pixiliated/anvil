@@ -1946,3 +1946,520 @@ int64_t anvil_str_parse_i64(const AnvStr *s) { return parse_i64_bytes(s->bytes, 
 int64_t anvil_str_parse_i64_range(const AnvStr *s, int64_t from, int64_t to) {
     return parse_i64_bytes(s->bytes + from, to - from);
 }
+
+/* ---- floats as text, exactly and with no C library (docs/SPEC.md, "Text of values") ----
+ * What the interpreter's ir::format_f64, ir::fixed_text and ir::parse_f64_text say, worked out
+ * with whole numbers: a double is f * 2^e exactly, so every decision (which digits, which way a
+ * tie goes, whether text reads back as the same double) is a comparison of integers. */
+
+/* A whole number of up to BIG_LIMBS 32-bit limbs, least significant first, with no zero limbs at
+ * the top. The largest needed is a parse's 10^1124 times 2^56 (3790 bits, 119 limbs). */
+#define BIG_LIMBS 128
+typedef struct {
+    int n;
+    uint32_t d[BIG_LIMBS];
+} Big;
+
+static void big_set(Big *b, uint64_t v) {
+    b->n = 0;
+    while (v) {
+        b->d[b->n++] = (uint32_t)v;
+        v >>= 32;
+    }
+}
+
+static void big_copy(Big *to, const Big *from) {
+    to->n = from->n;
+    for (int i = 0; i < from->n; i++) to->d[i] = from->d[i];
+}
+
+static void big_mul_small(Big *b, uint32_t m) {
+    uint64_t carry = 0;
+    for (int i = 0; i < b->n; i++) {
+        uint64_t t = (uint64_t)b->d[i] * m + carry;
+        b->d[i] = (uint32_t)t;
+        carry = t >> 32;
+    }
+    if (carry) b->d[b->n++] = (uint32_t)carry;
+}
+
+static void big_add_small(Big *b, uint32_t a) {
+    uint64_t carry = a;
+    for (int i = 0; i < b->n && carry; i++) {
+        uint64_t t = (uint64_t)b->d[i] + carry;
+        b->d[i] = (uint32_t)t;
+        carry = t >> 32;
+    }
+    if (carry) b->d[b->n++] = (uint32_t)carry;
+}
+
+static void big_mul_pow10(Big *b, int k) {
+    static const uint32_t small[9] = {1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000};
+    for (; k >= 9; k -= 9) big_mul_small(b, 1000000000u);
+    if (k) big_mul_small(b, small[k]);
+}
+
+static void big_shl(Big *b, int s) {
+    if (b->n == 0 || s == 0) return;
+    int limbs = s / 32, bits = s % 32;
+    if (bits) {
+        uint32_t carry = 0;
+        for (int i = 0; i < b->n; i++) {
+            uint32_t v = b->d[i];
+            b->d[i] = (v << bits) | carry;
+            carry = v >> (32 - bits);
+        }
+        if (carry) b->d[b->n++] = carry;
+    }
+    if (limbs) {
+        for (int i = b->n - 1; i >= 0; i--) b->d[i + limbs] = b->d[i];
+        for (int i = 0; i < limbs; i++) b->d[i] = 0;
+        b->n += limbs;
+    }
+}
+
+static int big_bits(const Big *b) {
+    if (b->n == 0) return 0;
+    uint32_t top = b->d[b->n - 1];
+    int bits = 0;
+    while (top) {
+        bits++;
+        top >>= 1;
+    }
+    return (b->n - 1) * 32 + bits;
+}
+
+static int big_cmp(const Big *a, const Big *b) {
+    if (a->n != b->n) return a->n < b->n ? -1 : 1;
+    for (int i = a->n - 1; i >= 0; i--)
+        if (a->d[i] != b->d[i]) return a->d[i] < b->d[i] ? -1 : 1;
+    return 0;
+}
+
+/* a -= b, for a >= b. */
+static void big_sub(Big *a, const Big *b) {
+    int64_t borrow = 0;
+    for (int i = 0; i < a->n; i++) {
+        int64_t t = (int64_t)a->d[i] - (i < b->n ? (int64_t)b->d[i] : 0) - borrow;
+        borrow = t < 0;
+        a->d[i] = (uint32_t)(t + (borrow ? ((int64_t)1 << 32) : 0));
+    }
+    while (a->n > 0 && a->d[a->n - 1] == 0) a->n--;
+}
+
+/* Compares a + b with c. */
+static int big_cmp_sum(const Big *a, const Big *b, const Big *c) {
+    Big sum;
+    int n = a->n > b->n ? a->n : b->n;
+    uint64_t carry = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t t = (uint64_t)(i < a->n ? a->d[i] : 0) + (i < b->n ? b->d[i] : 0) + carry;
+        sum.d[i] = (uint32_t)t;
+        carry = t >> 32;
+    }
+    sum.n = n;
+    if (carry) sum.d[sum.n++] = (uint32_t)carry;
+    return big_cmp(&sum, c);
+}
+
+/* b / 10^9, leaving the remainder. */
+static uint32_t big_div_billion(Big *b) {
+    uint64_t rem = 0;
+    for (int i = b->n - 1; i >= 0; i--) {
+        uint64_t t = (rem << 32) | b->d[i];
+        b->d[i] = (uint32_t)(t / 1000000000u);
+        rem = t % 1000000000u;
+    }
+    while (b->n > 0 && b->d[b->n - 1] == 0) b->n--;
+    return (uint32_t)rem;
+}
+
+static double f64_inf(void) {
+    uint64_t bits = (uint64_t)0x7ff << 52;
+    double d;
+    memcpy(&d, &bits, sizeof d);
+    return d;
+}
+
+/* A finite double's parts: |v| = f * 2^e, f below 2^53. */
+static void f64_parts(double v, uint64_t *f, int *e) {
+    uint64_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    uint64_t mant = bits & (((uint64_t)1 << 52) - 1);
+    int biased = (int)((bits >> 52) & 0x7ff);
+    *f = biased ? mant | ((uint64_t)1 << 52) : mant;
+    *e = biased ? biased - 1075 : -1074;
+}
+
+/* The shortest digits that read back as v (finite, above 0): for each count from 1, the digits
+ * rounded to the nearest (ties to even, by the exact value), until they lie inside the interval of
+ * decimals that read back as v. Its ends are halfway to the neighbouring doubles, in it when f is
+ * even, as reading rounds a tie to the even one. The digits go to out; returns how many, and the
+ * decimal exponent of the first in *exp10. Steele and White's scaling, with r/s the value and
+ * mp/s, mm/s the half gaps above and below it. */
+static int shortest_digits(double v, char *out, int *exp10) {
+    uint64_t f;
+    int e;
+    f64_parts(v, &f, &e);
+    int even = (f & 1) == 0;
+    /* The double below is closer when v is a power of two above the smallest normal one. */
+    int closer = f == ((uint64_t)1 << 52) && e > -1074;
+    Big r, s, mp, mm;
+    big_set(&r, f);
+    big_set(&s, 1);
+    big_set(&mp, 1);
+    if (e >= 0) {
+        big_shl(&r, e + (closer ? 2 : 1));
+        big_shl(&s, closer ? 2 : 1);
+        big_shl(&mp, e + (closer ? 1 : 0));
+        big_set(&mm, 1);
+        big_shl(&mm, e);
+    } else {
+        big_shl(&r, closer ? 2 : 1);
+        big_shl(&s, (closer ? 2 : 1) - e);
+        if (closer) big_shl(&mp, 1);
+        big_set(&mm, 1);
+    }
+    /* 10^k <= v < 10^(k+1): an estimate from the binary exponent, then put right. */
+    int top = e - 1;
+    for (uint64_t x = f; x; x >>= 1) top++;
+    int64_t t = (int64_t)top * 78913;
+    int k = (int)(t >= 0 ? t >> 18 : -((-t + (1 << 18) - 1) >> 18));
+    if (k >= 0) {
+        big_mul_pow10(&s, k);
+    } else {
+        big_mul_pow10(&r, -k);
+        big_mul_pow10(&mp, -k);
+        big_mul_pow10(&mm, -k);
+    }
+    Big ten_s;
+    big_copy(&ten_s, &s);
+    big_mul_small(&ten_s, 10);
+    if (big_cmp(&r, &ten_s) >= 0) {
+        k++;
+        big_copy(&s, &ten_s);
+    } else if (big_cmp(&r, &s) < 0) {
+        k--;
+        big_mul_small(&r, 10);
+        big_mul_small(&mp, 10);
+        big_mul_small(&mm, 10);
+    }
+    int n = 0;
+    for (;;) {
+        if (n > 0) {
+            big_mul_small(&r, 10);
+            big_mul_small(&mp, 10);
+            big_mul_small(&mm, 10);
+        }
+        int d = 0;
+        while (big_cmp(&r, &s) >= 0) {
+            big_sub(&r, &s);
+            d++;
+        }
+        out[n++] = (char)('0' + d);
+        /* Rounded to n digits: up when what is left is over half a digit, or half and d odd. */
+        Big twice;
+        big_copy(&twice, &r);
+        big_shl(&twice, 1);
+        int half = big_cmp(&twice, &s);
+        int up = half > 0 || (half == 0 && (d & 1));
+        int inside;
+        if (up) {
+            int c = big_cmp_sum(&r, &mp, &s); /* s - r against mp */
+            inside = even ? c >= 0 : c > 0;
+        } else {
+            int c = big_cmp(&r, &mm);
+            inside = even ? c <= 0 : c < 0;
+        }
+        if (inside || n == 17) {
+            if (up) {
+                int i = n - 1;
+                while (i >= 0 && out[i] == '9') out[i--] = '0';
+                if (i < 0) {
+                    out[0] = '1';
+                    k++;
+                } else {
+                    out[i]++;
+                }
+            }
+            while (n > 1 && out[n - 1] == '0') n--;
+            *exp10 = k;
+            return n;
+        }
+    }
+}
+
+/* v as print writes it: Anvil's layout (ir::format_f64). out holds 32 bytes. */
+int format_f64(double v, char *out) {
+    if (isnan(v)) {
+        memcpy(out, "nan", 3);
+        return 3;
+    }
+    uint64_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    int n = 0;
+    if (bits >> 63) out[n++] = '-';
+    if ((bits & ~((uint64_t)1 << 63)) == ((uint64_t)0x7ff << 52)) {
+        memcpy(out + n, "inf", 3);
+        return n + 3;
+    }
+    char digits[20];
+    int nd, exp10;
+    if ((bits & ~((uint64_t)1 << 63)) == 0) {
+        digits[0] = '0';
+        nd = 1;
+        exp10 = 0;
+    } else {
+        nd = shortest_digits(v < 0 ? -v : v, digits, &exp10);
+    }
+    if (exp10 >= -5 && exp10 < 17) {
+        if (exp10 < 0) {
+            out[n++] = '0';
+            out[n++] = '.';
+            for (int i = 0; i < -exp10 - 1; i++) out[n++] = '0';
+            for (int i = 0; i < nd; i++) out[n++] = digits[i];
+        } else {
+            int i;
+            for (i = 0; i <= exp10; i++) out[n++] = i < nd ? digits[i] : '0';
+            out[n++] = '.';
+            if (i >= nd) out[n++] = '0';
+            for (; i < nd; i++) out[n++] = digits[i];
+        }
+    } else {
+        out[n++] = digits[0];
+        out[n++] = '.';
+        if (nd == 1) out[n++] = '0';
+        for (int i = 1; i < nd; i++) out[n++] = digits[i];
+        out[n++] = 'e';
+        char buf[8];
+        char *start = i64_digits(exp10, buf + sizeof buf);
+        for (; start < buf + sizeof buf; start++) out[n++] = *start;
+    }
+    return n;
+}
+
+AnvStr *anvil_str_from_f64(double v) {
+    char buf[32];
+    return str_from(buf, format_f64(v, buf));
+}
+
+/* x.fixed(n): the decimal with n digits after the point nearest x, ties to even by the exact value
+ * (ir::fixed_text); a value that rounds to zero keeps its sign, as -0.0 does. */
+AnvStr *anvil_f64_fixed(double v, int64_t n, const AnvStr *message) {
+    if (n < 0 || n > 17) anvil_panic(message);
+    if (isnan(v)) return str_from("nan", 3);
+    uint64_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    int neg = (int)(bits >> 63);
+    if ((bits & ~((uint64_t)1 << 63)) == ((uint64_t)0x7ff << 52)) return neg ? str_from("-inf", 4) : str_from("inf", 3);
+    uint64_t f;
+    int e;
+    f64_parts(v, &f, &e);
+    /* N = |v| * 10^n, rounded to a whole number. */
+    Big N;
+    big_set(&N, f);
+    big_mul_pow10(&N, (int)n);
+    if (e >= 0) {
+        big_shl(&N, e);
+    } else {
+        int shift = -e;
+        /* The bit below the point, and whether any below it is set. */
+        int half = 0, sticky = 0;
+        for (int i = 0; i < shift && i / 32 < N.n; i++) {
+            int bit = (int)((N.d[i / 32] >> (i % 32)) & 1);
+            if (i == shift - 1)
+                half = bit;
+            else
+                sticky |= bit;
+        }
+        /* N >>= shift */
+        int limbs = shift / 32, bits_ = shift % 32;
+        if (limbs >= N.n) {
+            N.n = 0;
+        } else {
+            for (int i = 0; i + limbs < N.n; i++) {
+                uint64_t lo = N.d[i + limbs];
+                uint64_t hi = i + limbs + 1 < N.n ? N.d[i + limbs + 1] : 0;
+                N.d[i] = (uint32_t)(((hi << 32) | lo) >> bits_);
+            }
+            N.n -= limbs;
+            while (N.n > 0 && N.d[N.n - 1] == 0) N.n--;
+        }
+        int odd = N.n > 0 && (N.d[0] & 1);
+        if (half && (sticky || odd)) big_add_small(&N, 1);
+    }
+    /* N's digits, least significant first, nine at a time. */
+    char rev[400];
+    int len = 0;
+    while (N.n > 0) {
+        uint32_t part = big_div_billion(&N);
+        for (int i = 0; i < 9; i++) {
+            rev[len++] = (char)('0' + part % 10);
+            part /= 10;
+        }
+    }
+    while (len > 0 && rev[len - 1] == '0') len--;
+    while (len <= n) rev[len++] = '0'; /* at least one digit before the point */
+    char out[420];
+    int m = 0;
+    if (neg) out[m++] = '-';
+    for (int i = len - 1; i >= 0; i--) {
+        if (i == n - 1) out[m++] = '.';
+        out[m++] = rev[i];
+    }
+    return str_from(out, m);
+}
+
+/* The double nearest M * 10^q (M has `nd` digits, at least one, the first not 0), or infinity
+ * past the largest; exact. Clinger's fast path when M and 10^|q| are both exact doubles; else
+ * the value is a fraction num/den of whole numbers and its bits are found by division. */
+static double nearest_double(const char *digits, int nd, int q) {
+    static const double tens[23] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+                                    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    if (nd + q > 310) return f64_inf();
+    if (nd + q < -324) return 0.0;
+    if (nd <= 15 && q >= -22 && q <= 22) {
+        uint64_t w = 0;
+        for (int i = 0; i < nd; i++) w = w * 10 + (uint64_t)(digits[i] - '0');
+        double d = (double)w;
+        return q >= 0 ? d * tens[q] : d / tens[-q];
+    }
+    Big num, den;
+    big_set(&num, 0);
+    for (int i = 0; i < nd; i++) {
+        big_mul_small(&num, 10);
+        big_add_small(&num, (uint32_t)(digits[i] - '0'));
+    }
+    big_set(&den, 1);
+    if (q >= 0)
+        big_mul_pow10(&num, q);
+    else
+        big_mul_pow10(&den, -q);
+    /* 2^e2 <= num/den < 2^(e2+1) */
+    int e2 = big_bits(&num) - big_bits(&den);
+    {
+        Big a, b;
+        big_copy(&a, &num);
+        big_copy(&b, &den);
+        if (e2 >= 0)
+            big_shl(&b, e2);
+        else
+            big_shl(&a, -e2);
+        if (big_cmp(&a, &b) < 0) e2--;
+    }
+    if (e2 > 1023) return f64_inf();
+    /* Bits kept: 53, fewer below the smallest normal double; then one more, to round by. The value
+     * times 2^shift is below 2^(kept + 1). */
+    int kept = e2 >= -1022 ? 53 : 53 - (-1022 - e2);
+    if (kept < 0) return 0.0; /* below half the smallest double */
+    int shift = kept - e2;    /* = kept + 1 - 1 - e2 */
+    if (shift >= 0)
+        big_shl(&num, shift);
+    else
+        big_shl(&den, -shift);
+    /* Q = num / den, below 2^(kept + 1): one bit at a time. */
+    uint64_t Q = 0;
+    Big part;
+    for (int i = kept; i >= 0; i--) {
+        big_copy(&part, &den);
+        big_shl(&part, i);
+        if (big_cmp(&num, &part) >= 0) {
+            big_sub(&num, &part);
+            Q |= (uint64_t)1 << i;
+        }
+    }
+    int round = (int)(Q & 1), sticky = num.n > 0;
+    Q >>= 1;
+    if (round && (sticky || (Q & 1))) Q++;
+    /* Q * 2^(e2 - kept + 1): a subnormal's bits are Q itself (its exponent is -1074), and a
+     * normal one's are its exponent above Q's top bit. */
+    int ex = e2 - kept + 1;
+    if (Q == 0) return 0.0;
+    uint64_t bits;
+    if (ex == -1074 && Q < ((uint64_t)1 << 52)) {
+        bits = Q;
+    } else {
+        if (Q == ((uint64_t)1 << 53)) {
+            Q >>= 1;
+            ex++;
+        }
+        int unbiased = ex + 52;
+        if (unbiased > 1023) return f64_inf();
+        bits = ((uint64_t)(unbiased + 1023) << 52) | (Q & (((uint64_t)1 << 52) - 1));
+    }
+    double d;
+    memcpy(&d, &bits, sizeof d);
+    return d;
+}
+
+/* parse_f64 (ir::parse_f64_text): an optional `-`, digits, optionally `.` and digits, optionally
+ * `e` or `E`, an optional sign and digits; the nearest double, which must be finite. */
+double anvil_str_parse_f64(const AnvStr *s) {
+    parse_ok = 0;
+    const char *p = s->bytes;
+    int64_t len = s->len, i = 0;
+    int neg = len > 0 && p[0] == '-';
+    i = neg;
+    /* Significant digits, kept up to MAX_DIGITS, and a decimal exponent. Halfway between two
+     * doubles has at most 768 significant digits, so past 800 only whether any is not 0 counts:
+     * a 1 after the last kept one stands for them. */
+    enum { MAX_DIGITS = 800 };
+    char digits[MAX_DIGITS + 1];
+    int nd = 0, sticky = 0;
+    int64_t q = 0;
+    int64_t start = i;
+    for (; i < len && p[i] >= '0' && p[i] <= '9'; i++) {
+        if (nd == 0 && p[i] == '0') continue;
+        if (nd < MAX_DIGITS)
+            digits[nd++] = p[i];
+        else {
+            q++;
+            sticky |= p[i] != '0';
+        }
+    }
+    if (i == start) return 0.0;
+    if (i < len && p[i] == '.') {
+        int64_t from = ++i;
+        for (; i < len && p[i] >= '0' && p[i] <= '9'; i++) {
+            if (nd == 0 && p[i] == '0') {
+                q--;
+                continue;
+            }
+            if (nd < MAX_DIGITS) {
+                digits[nd++] = p[i];
+                q--;
+            } else {
+                sticky |= p[i] != '0';
+            }
+        }
+        if (i == from) return 0.0;
+    }
+    if (i < len && (p[i] == 'e' || p[i] == 'E')) {
+        i++;
+        int eneg = 0;
+        if (i < len && (p[i] == '+' || p[i] == '-')) eneg = p[i++] == '-';
+        int64_t from = i, x = 0;
+        for (; i < len && p[i] >= '0' && p[i] <= '9'; i++)
+            if (x < 100000000) x = x * 10 + (p[i] - '0');
+        if (i == from) return 0.0;
+        q += eneg ? -x : x;
+    }
+    if (i != len) return 0.0;
+    double v = 0.0;
+    if (nd > 0) {
+        if (sticky) {
+            digits[nd++] = '1';
+            q--;
+        }
+        /* Far past either end, the answer is known without the digits. */
+        if (q > 400)
+            v = f64_inf();
+        else if (q < -2000)
+            v = 0.0;
+        else
+            v = nearest_double(digits, nd, (int)q);
+    }
+    if (v - v != 0.0) return 0.0; /* infinite */
+    parse_ok = 1;
+    return neg ? -v : v;
+}

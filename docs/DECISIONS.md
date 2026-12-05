@@ -877,6 +877,41 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M108
+
+- **The interpreter's definition, not Ryū's.** ir::format_f64 prints the fewest significant digits
+  that, rounded to the nearest (ties to even), read back as the same double. Ryū prints the shortest
+  digits anywhere in the interval that reads back, which beside a power of two (where the gap below
+  is half the gap above) can be a string the nearest-rounding at that length is not. So the C works
+  the definition itself: for each count of digits from 1, the digits rounded to the nearest by the
+  exact value, and whether they lie in the interval, its ends in it when the double's significand is
+  even (reading rounds a tie to the even one). No parse is needed to know they read back.
+- **Exact, with whole numbers.** A double is f * 2^e exactly, so the digits, a tie, and the interval
+  are comparisons of whole numbers: Steele and White's scaling (the value r/s, the half gaps mp/s and
+  mm/s) in a bignum of 32-bit limbs on the stack, at most 128 of them. `fixed(n)` rounds |x| * 10^n to
+  a whole number, ties to even, and writes its digits; a value that rounds to zero keeps its sign, as
+  -0.0 does. Parsing takes Clinger's fast path when the digits and 10^|q| are exact doubles (15
+  digits, |q| <= 22: one correctly rounded operation), and otherwise divides num by den for 54 bits
+  and a sticky one; past 800 significant digits only whether any is not zero counts (halfway between
+  two doubles has at most 768), kept as a 1 after the last.
+- **In anvil_core.c, for every build.** Hosted builds use it too, so every backend has one
+  implementation, and the C library's `snprintf` and `strtod` are gone from float text. Floats as
+  text leave E0807 and the build's list of host-only functions; the checker no longer records them.
+  E0807's generic-instance note stays: a use in a generic is reported once, naming the instance.
+- **Checked against the interpreter, beyond the corpus.** tests/programs/float_text.anv (written by a
+  script from seeded random doubles of every kind, powers of two and their neighbours, the ends, and
+  for parsing the exact halfway points between neighbouring doubles and just past them, long digit
+  runs and the syntax's shapes) matches its golden on native, release and freestanding, on Windows
+  and, freestanding with gcc 13, on Linux, as all 233 corpus programs that build freestanding do. By hand, a
+  version with 20,619 doubles and 18,036 texts matched natively line for line (38,657 lines).
+- **Quicker.** The old loop made up to 17 `snprintf` and `strtod` calls a number. Printing and then
+  parsing 300,000 doubles of 15-17 digits took 5,453 ms of processor time in a release build, now
+  1,172 ms (4.6x); of short ones (0.1 plus quarters), 1,203 ms, now 234 ms (5.1x).
+- **`anvil hot` reads runtime symbols without their prefix.** Since v0.108 a function one runtime file
+  defines for another is `anvil_rt_`-prefixed, and on Linux copying an array (anvil_rt_retain_elements)
+  showed as "the C library". CI found it once its lints passed again: they had failed on Linux since
+  v0.101 (gcc 13 rejected the hosted runtime, fixed in M107), so its tests had not run there.
+
 ## M107
 
 - **The runtime is two halves, not two copies.** anvil_core.c holds the objects and everything that

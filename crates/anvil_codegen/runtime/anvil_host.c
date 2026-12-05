@@ -1,6 +1,6 @@
 /* Anvil runtime, the half that needs an operating system: output, panics and exit, the workers of
  * parallel_map, the stack guard, sampling for `anvil hot`, the clock, arguments, the environment,
- * stdin and files, floats as text, measuring, and main. The objects themselves are anvil_core.c's
+ * stdin and files, measuring, and main. The objects themselves are anvil_core.c's
  * (see anvil_platform.h for what the two share). Text formatting here has twins in anvil_front
  * (ir.rs); the parity tests keep them identical. */
 #include "anvil_platform.h"
@@ -124,56 +124,6 @@ void xfree(void *block, size_t n) {
     free(block);
 }
 
-/* Shortest digits that round-trip, then Anvil's layout (see docs/SPEC.md, "Text of values").
- * out must hold 64 bytes. Mirrors ir::format_f64. */
-static int format_f64(double v, char *out) {
-    if (isnan(v)) return snprintf(out, 64, "nan");
-    if (isinf(v)) return snprintf(out, 64, v < 0 ? "-inf" : "inf");
-    char sci[64];
-    int prec;
-    for (prec = 1; prec <= 17; prec++) {
-        snprintf(sci, sizeof sci, "%.*e", prec - 1, v);
-        if (strtod(sci, NULL) == v) break;
-    }
-    /* sci looks like [-]d[.ddd]e[+-]xx */
-    char digits[32];
-    int nd = 0, neg = 0;
-    const char *p = sci;
-    if (*p == '-') { neg = 1; p++; }
-    while (*p && *p != 'e') { if (*p != '.') digits[nd++] = *p; p++; }
-    int exp10 = atoi(p + 1);
-    while (nd > 1 && digits[nd - 1] == '0') nd--;
-    int n = 0;
-    if (neg) out[n++] = '-';
-    if (exp10 >= -5 && exp10 < 17) {
-        if (exp10 < 0) {
-            out[n++] = '0'; out[n++] = '.';
-            for (int i = 0; i < -exp10 - 1; i++) out[n++] = '0';
-            for (int i = 0; i < nd; i++) out[n++] = digits[i];
-        } else {
-            int i;
-            for (i = 0; i <= exp10; i++) out[n++] = i < nd ? digits[i] : '0';
-            out[n++] = '.';
-            if (i >= nd) out[n++] = '0';
-            for (; i < nd; i++) out[n++] = digits[i];
-        }
-    } else {
-        out[n++] = digits[0];
-        out[n++] = '.';
-        if (nd == 1) out[n++] = '0';
-        for (int i = 1; i < nd; i++) out[n++] = digits[i];
-        n += snprintf(out + n, 64 - n, "e%d", exp10);
-    }
-    out[n] = 0;
-    return n;
-}
-
-AnvStr *anvil_str_from_f64(double v) {
-    char buf[64];
-    int n = format_f64(v, buf);
-    return str_from(buf, n);
-}
-
 /* `stream` 0 is stdout (print), 1 stderr (eprint). */
 static FILE *stream_of(int64_t stream) {
     init_stdout();
@@ -208,7 +158,7 @@ void anvil_print_bool(int64_t v, int64_t stream) { fputs(v ? "true\n" : "false\n
 
 /* `unit` is the text after the digits: "" or " m/s". */
 void anvil_print_f64(double v, const AnvStr *unit, int64_t stream) {
-    char buf[64];
+    char buf[32];
     int n = format_f64(v, buf);
     FILE *f = stream_of(stream);
     fwrite(buf, 1, (size_t)n, f);
@@ -911,20 +861,6 @@ AnvStr *anvil_read_file(const AnvStr *path) { return read_any(path, 1); }
 
 AnvStr *anvil_read_bytes(const AnvStr *path) { return read_any(path, 0); }
 
-AnvStr *anvil_f64_fixed(double v, int64_t n, const AnvStr *message) {
-    if (n < 0 || n > 17) anvil_panic(message);
-    if (isnan(v)) return str_from("nan", 3);
-    if (isinf(v)) return v > 0 ? str_from("inf", 3) : str_from("-inf", 4);
-    char small[64];
-    int len = snprintf(small, sizeof small, "%.*f", (int)n, v);
-    if (len < (int)sizeof small) return str_from(small, len);
-    char *big = xmalloc((size_t)len + 1);
-    snprintf(big, (size_t)len + 1, "%.*f", (int)n, v);
-    AnvStr *s = str_from(big, len);
-    free(big);
-    return s;
-}
-
 /* ---- parallel_map: a map on worker threads, with the result of a map in order ---- */
 
 /* What the workers share is frozen while they run, not copied for each: a count c is kept as
@@ -1278,39 +1214,6 @@ int64_t anvil_write_file(const AnvStr *path, const AnvStr *text) {
         return -1;
     }
     return text->len;
-}
-
-static int64_t digits_at(const AnvStr *s, int64_t i) {
-    int64_t start = i;
-    while (i < s->len && s->bytes[i] >= '0' && s->bytes[i] <= '9') i++;
-    return i - start;
-}
-
-double anvil_str_parse_f64(const AnvStr *s) {
-    parse_ok = 0;
-    int64_t i = s->len > 0 && s->bytes[0] == '-' ? 1 : 0;
-    int64_t n = digits_at(s, i);
-    if (n == 0) return 0.0;
-    i += n;
-    if (i < s->len && s->bytes[i] == '.') {
-        n = digits_at(s, i + 1);
-        if (n == 0) return 0.0;
-        i += 1 + n;
-    }
-    if (i < s->len && (s->bytes[i] == 'e' || s->bytes[i] == 'E')) {
-        i++;
-        if (i < s->len && (s->bytes[i] == '+' || s->bytes[i] == '-')) i++;
-        n = digits_at(s, i);
-        if (n == 0) return 0.0;
-        i += n;
-    }
-    if (i != s->len) return 0.0;
-    char *text = path_copy(s, 0);
-    double v = strtod(text, NULL);
-    free(text);
-    if (!isfinite(v)) return 0.0;
-    parse_ok = 1;
-    return v;
 }
 
 /* ---- the system: exit, env and list_dir (docs/SPEC.md, Input and files) ---- */

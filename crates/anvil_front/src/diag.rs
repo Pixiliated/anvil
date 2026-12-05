@@ -451,10 +451,9 @@ pub fn explain(code: &str) -> Option<&'static str> {
                     `anvil check --freestanding`): with no operating system beneath it there is no command \
                     line (`args`), no environment variables (`env`), no standard input (`read_line`, \
                     `read_stdin`) and no file system (`read_file`, `read_bytes`, `write_file`, \
-                    `write_bytes`, `list_dir`); nor yet an f64 as text (interpolating or printing one, \
-                    `fixed`, `parse_f64`, an assertion comparing f64s). Which replacement is right depends \
-                    on the program: take the value from the embedder through an extern function, print \
-                    an i64 (thousandths, say) in place of an f64, or leave that part to a hosted build."
+                    `write_bytes`, `list_dir`). Only what main and the exports reach counts. Which \
+                    replacement is right depends on the program: take the value from the embedder \
+                    through an extern function, or leave that part to a hosted build."
         }
         "E0500" => {
             "Unknown lint in an allow. `allow LINT \"reason\"` names one of the lints that \

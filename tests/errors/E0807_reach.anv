@@ -1,0 +1,24 @@
+// expect: E0807
+// check: --freestanding
+fn tagged[T: text](x: T) -> str uses io {
+    let tag: str = env("TAG") else {
+        return "{x}";
+    };
+    return "{tag}{x}";
+}
+
+fn main() uses io {
+    print(tagged(1.5));
+    print(tagged(2));
+    print(args().len());
+}
+
+// Neither is in a freestanding build: nothing reaches the function, and tests are left out.
+fn words() -> [str] uses io {
+    return args();
+}
+
+test "tags" uses io {
+    assert(tagged(1).len() > 0);
+    assert(words().len() >= 0);
+}

@@ -281,7 +281,7 @@ pub struct Program {
 }
 
 /// A use of something only a hosted build has: command-line arguments, environment variables,
-/// standard input, files, or an f64 as text (docs/SPEC.md, "Freestanding builds").
+/// standard input or files (docs/SPEC.md, "Freestanding builds").
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostUse {
     /// The file it is in, as `Diagnostic::file` counts them, and where.
@@ -290,15 +290,14 @@ pub struct HostUse {
     /// The function it is in (an instance's, in a generic function); None in a test, which a
     /// freestanding build leaves out, as it does every function its entries do not reach.
     pub func: Option<FuncId>,
-    /// What is used, as an error names it: "`args`", "printing an f64".
+    /// What is used, as an error names it: "`args`".
     pub what: String,
     /// What it needs that a freestanding build has none of: "a command line".
     pub needs: &'static str,
     /// Its kind, as the freestanding build's list of host-only runtime functions names it:
-    /// "args", "env", "stdin", "files" or "floats as text".
+    /// "args", "env", "stdin" or "files".
     pub feature: &'static str,
-    /// In an instance of a generic function, which instance and where it is used: a `T` that is
-    /// f64 there makes the body's `"{x}"` an f64 as text.
+    /// In an instance of a generic function, which instance and where it is used.
     pub instance: Option<String>,
 }
 

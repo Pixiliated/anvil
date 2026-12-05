@@ -791,13 +791,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `note_host` for an f64 shown as text by `what` (interpolation, print, an assertion).
-    fn note_float_text(&mut self, span: Span, ty: &Ty, what: &str) {
-        if matches!(ty, Ty::F64(_)) {
-            self.note_host(span, what, "f64 formatting", "floats as text");
-        }
-    }
-
     fn err(&mut self, mut d: Diagnostic) {
         d.file = self.module;
         if self.quiet > 0 {
@@ -4713,7 +4706,6 @@ impl<'a> Checker<'a> {
                                     format!("{t} has no text form; only i64, f64, bool and str can be interpolated"),
                                 ));
                             }
-                            self.note_float_text(pe.span, &x.ty, "interpolating an f64");
                             out.push(x);
                         }
                     }
@@ -5565,7 +5557,6 @@ impl<'a> Checker<'a> {
                 );
                 return Self::err_expr();
             }
-            self.note_float_text(args[0].value.span, &vals[0].ty, &format!("`{name}` of an f64"));
             let b = if name == "print" { Builtin::Print } else { Builtin::EPrint };
             return Expr { kind: ExprKind::Builtin(b, vals), ty: Ty::Void };
         }
@@ -5624,9 +5615,6 @@ impl<'a> Checker<'a> {
                         } else {
                             format!("assertion failed at {site}: {text}")
                         };
-                        if let ExprKind::Cmp(_, l, _) = &x.kind {
-                            self.note_float_text(a.span, &l.ty, "an assertion comparing f64s");
-                        }
                         assert_one(message, x)
                     })
                     .collect();
@@ -6159,10 +6147,6 @@ impl<'a> Checker<'a> {
             };
             self.note_alloc(b, e.span, "`parallel_map`");
             return Expr { kind: ExprKind::Builtin(Builtin::ParallelMap, vec![x, f]), ty: Ty::Array(Box::new(ret)) };
-        }
-        if let ("fixed", Ty::F64(_)) | ("parse_f64", Ty::Str) = (m, &x.ty) {
-            let needs = if m == "fixed" { "f64 formatting" } else { "f64 parsing" };
-            self.note_host(method.span, format!("`{m}`"), needs, "floats as text");
         }
         let (builtin, ty) = match (m, x.ty.clone()) {
             ("len", Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(..)) => (Builtin::Len, Ty::I64),

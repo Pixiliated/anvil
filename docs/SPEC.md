@@ -1878,13 +1878,12 @@ to compile, the hooks needed, and the C flags the generated code's meaning depen
 integers, no type-based alias assumptions, no fused multiply-adds) or that keep it from calling a C
 library (no stack protector). A freestanding build has no
 command line (`args`), environment variables (`env`), standard input (`read_line`, `read_stdin`) or
-file system (`read_file`, `read_bytes`, `write_file`, `write_bytes`, `list_dir`), nor yet an f64 as
-text (printing or interpolating one, `fixed`, `parse_f64`, an assertion comparing f64s, whose failure
-shows both sides): each use in main, an export, or a function they reach is error E0807, where it
-is, and nothing is written. Tests, and functions only tests reach, are not in the build. In a generic
-function, a use that is one only when a type parameter is f64 (`"{x}"` for `x: T`) is reported in
-its body with a note naming the instance and where it is used. `anvil check --freestanding` reports
-the same without building.
+file system (`read_file`, `read_bytes`, `write_file`, `write_bytes`, `list_dir`): each use in main,
+an export, or a function they reach is error E0807, where it is, and nothing is written. Tests, and
+functions only tests reach, are not in the build. A use in a generic function is reported in its
+body with a note naming the instance and where it is used. `anvil check --freestanding` reports the
+same without building. Floats as text are in every build, with the same digits: the runtime works
+them out itself, exactly, with no C library.
 `parallel_map` runs its elements in order on the calling core, with the same result.
 
 `golden check --freestanding` and `fuzz --freestanding` hold freestanding builds to the other

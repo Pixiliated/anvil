@@ -2,7 +2,7 @@
  * that share this header. anvil_core.c holds the objects and everything that only touches memory;
  * what it needs of the system (memory, a panic's output, the end of the program) it asks of the
  * platform below it. That is anvil_host.c in hosted builds, which also holds what needs an
- * operating system (output, threads, files, the clock, floats as text, main), and anvil_free.c in
+ * operating system (output, threads, files, the clock, main), and anvil_free.c in
  * freestanding ones (ANVIL_FREESTANDING), which builds the same on the hooks of anvil_embed.h. A
  * symbol one file defines for another is renamed below into the runtime's reserved prefix,
  * anvil_rt_, so it cannot meet a C function of the program's own.
@@ -225,6 +225,7 @@ extern AnvContext anvil_rt_one_context;
 #define pool_give_back anvil_rt_pool_give_back
 #define retain_elements anvil_rt_retain_elements
 #define str_from anvil_rt_str_from
+#define format_f64 anvil_rt_format_f64
 #define utf8_valid anvil_rt_utf8_valid
 #define leak_checking anvil_rt_leak_checking
 #define live_objects anvil_rt_live_objects
@@ -254,6 +255,8 @@ void anvil_retain(AnvObj *o);
 void anvil_release(AnvObj *o);
 AnvStr *str_from(const char *p, int64_t len);
 char *i64_digits(int64_t v, char *end);
+/* v as print writes it (docs/SPEC.md, "Text of values"), into out, which holds 32 bytes. */
+int format_f64(double v, char *out);
 int64_t anvil_str_cmp(const AnvStr *a, const AnvStr *b);
 void anvil_panic(const AnvStr *message);
 AnvArr *anvil_arr_new(const AnvTypeInfo *ti, int64_t cap);

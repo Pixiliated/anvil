@@ -3,6 +3,16 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.109.0
+- Floats as text with no C library: printing an f64 (the fewest digits that read back as it), `fixed`
+  (ties to even, by the exact value) and `parse_f64` (correctly rounded) are worked out exactly in
+  the runtime itself, the same in every build, so freestanding builds have them too: 233 of the 254
+  corpus programs now build freestanding and match their goldens, from 198. Quicker everywhere:
+  printing and parsing a double takes a fifth of the time it did through `snprintf` and `strtod`.
+- tests/programs/float_text.anv holds every backend to the interpreter on doubles of every kind and
+  on the halfway points between neighbouring doubles.
+- Fixed: `anvil hot` called the time spent copying arrays "the C library" on Linux.
+
 ## 0.108.0
 - Freestanding builds, for kernels, firmware and anything else with no operating system or C
   library beneath it: `anvil build --release --freestanding -o DIR` writes the program's C, the

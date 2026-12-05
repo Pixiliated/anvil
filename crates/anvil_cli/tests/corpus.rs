@@ -205,7 +205,8 @@ fn freestanding_builds_write_the_c_the_runtime_and_what_they_need() {
         ["anvil_embed_alloc", "anvil_embed_free", "anvil_embed_write", "anvil_embed_halt", "anvil_embed_context"]
     );
     assert!(read("out/hello/anvil_platform.h").contains("#define ANVIL_NO_CLOCK 1"));
-    // What a freestanding build has not is an error naming it, and nothing is written.
+    // What a freestanding build has not is an error naming it, and nothing is written; its f64
+    // shown as text is not one.
     p.write(
         "src/float.anv",
         "fn main() uses io, fs {\n    print(1.5);\n    match write_file(path: \"x\", text: \"y\") {\n        Ok(value: _) => { print(\"wrote\"); }\n        Err(error: _) => { print(\"did not\"); }\n    }\n}\n",
@@ -213,7 +214,7 @@ fn freestanding_builds_write_the_c_the_runtime_and_what_they_need() {
     let out = p.anvil(&["build", "src/float.anv", "--release", "--freestanding", "-o", "out/float"]);
     assert_eq!(out.status.code(), Some(1));
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("error[E0807]: `print` of an f64 needs f64 formatting"), "{said}");
+    assert!(!said.contains("print"), "{said}");
     assert!(said.contains("error[E0807]: `write_file` needs a file system"), "{said}");
     assert!(!p.0.join("out/float").exists());
     // Freestanding chooses the runtime; only the C backend has one.
@@ -292,6 +293,7 @@ const FREESTANDING_SAMPLE: &[&str] = &[
     "tests/programs/parallel_shared_map.anv",
     "tests/programs/bytes_build.anv",
     "tests/programs/spec_contract.anv",
+    "tests/programs/float_text.anv",
 ];
 
 #[test]
@@ -302,14 +304,19 @@ fn goldens_hold_on_the_freestanding_backend_through_the_host_embedding() {
         "src/clock.anv",
         "fn main() uses io, clock {\n    let a: i64 = clock_ns();\n    let b: i64 = clock_ns();\n    print(\"{a} {b - a}\");\n}\n",
     );
-    p.write("src/float.anv", "fn main() uses io {\n    print(2.5);\n}\n");
-    // A function nothing calls is not in the build, so its f64 as text is not lacked (E0807 judges
-    // the same functions); the fuzzer found the build holding it.
+    p.write("src/args.anv", "fn main() uses io {\n    print(args().len());\n}\n");
+    // Floats as text are in every build, with the hosted build's digits.
+    p.write(
+        "src/float.anv",
+        "fn main() uses io {\n    print(2.5);\n    print(\"{0.1 + 0.2} {(1.0 / 3.0).fixed(4)}\");\n}\n",
+    );
+    // A function nothing calls is not in the build, so what it uses is not lacked (E0807 judges the
+    // same functions); the fuzzer found the build holding one.
     p.write(
         "src/dead.anv",
-        "fn shown(x: f64) -> str {\n    return \"{x}\";\n}\n\nfn main() uses io {\n    print(\"alive\");\n}\n",
+        "fn shown() -> [str] uses io {\n    return args();\n}\n\nfn main() uses io {\n    print(\"alive\");\n}\n",
     );
-    for f in ["src/hello.anv", "src/clock.anv", "src/float.anv", "src/dead.anv"] {
+    for f in ["src/hello.anv", "src/clock.anv", "src/args.anv", "src/float.anv", "src/dead.anv"] {
         assert!(p.anvil(&["golden", "approve", f]).status.success(), "{f}");
     }
     let out = p.anvil(&["golden", "check", "--freestanding"]);
@@ -317,12 +324,10 @@ fn goldens_hold_on_the_freestanding_backend_through_the_host_embedding() {
     assert!(out.status.success(), "{text}");
     // Skipped, never passed: the program and what its freestanding build would lack are named.
     assert!(
-        text.contains(
-            "SKIPPED src/float.anv: freestanding: uses floats as text, which a freestanding build does not have"
-        ),
+        text.contains("SKIPPED src/args.anv: freestanding: uses args, which a freestanding build does not have"),
         "{text}"
     );
-    assert!(text.contains("3 of 4 program(s) match their goldens (interpreter and freestanding); 1 skipped"), "{text}");
+    assert!(text.contains("4 of 5 program(s) match their goldens (interpreter and freestanding); 1 skipped"), "{text}");
     let v = p.json(&["build", "src/dead.anv", "--release", "--freestanding", "-o", "out/dead"]);
     assert_eq!(v["ok"], true, "{v}");
     let c = std::fs::read_to_string(p.0.join("out/dead/program.c")).unwrap();
@@ -330,7 +335,7 @@ fn goldens_hold_on_the_freestanding_backend_through_the_host_embedding() {
     let v = p.json(&["golden", "check", "--freestanding"]);
     assert_eq!((v["freestanding"].as_bool(), v["skipped"].as_u64()), (Some(true), Some(1)), "{v}");
     // A sample of the corpus: panics, running out of stack, maps, closures, parallel_map, exits,
-    // contracts, text and bytes, each against its golden.
+    // contracts, text and bytes, floats as text, each against its golden.
     for program in FREESTANDING_SAMPLE {
         let v = json_of(&anvil(&["golden", "check", program, "--freestanding", "--json"]));
         assert_eq!(v["results"][0]["status"], "ok", "{program}: {v}");
@@ -338,16 +343,13 @@ fn goldens_hold_on_the_freestanding_backend_through_the_host_embedding() {
 }
 
 #[test]
-fn fuzzed_programs_agree_on_the_freestanding_backend_or_are_skipped() {
+fn fuzzed_programs_agree_on_the_freestanding_backend() {
     let p = Scratch::new("fuzz_freestanding");
     let v = p.json(&["fuzz", "--seed", "1", "--count", "6", "--freestanding"]);
-    assert_eq!((v["ok"].as_bool(), v["failed"].as_u64()), (Some(true), Some(0)), "{v}");
-    let programs = v["programs"].as_array().unwrap();
-    // Most print an f64, which waits for A1b; the rest ran on all three backends.
-    assert!(programs.iter().any(|r| r["status"] == "same"), "{v}");
-    for r in programs.iter().filter(|r| r["status"] == "skipped") {
-        assert!(r["detail"].as_str().unwrap().starts_with("freestanding: uses "), "{v}");
-    }
+    assert_eq!((v["ok"].as_bool(), v["failed"].as_u64(), v["skipped"].as_u64()), (Some(true), Some(0), Some(0)), "{v}");
+    // Fuzzed programs print f64s, which every build has: each ran on all three backends.
+    let statuses: Vec<&str> = v["programs"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect();
+    assert_eq!(statuses, ["same"; 6]);
 }
 
 #[test]
@@ -361,17 +363,15 @@ fn freestanding_checks_report_each_use_of_what_the_build_lacks() {
     };
     // Every call of args, env, read_line, read_stdin and the five file functions.
     assert_eq!(lines("tests/errors/E0807_host_only.anv"), (4..=12).collect::<Vec<_>>());
-    // print, eprint, interpolation, fixed, parse_f64 and an assertion's sides; and the generic's
-    // `"{x}"` once, for `show(x)`, not for `show(3)`. Not `label`, which only a test calls, nor the
-    // test's own assertion: a freestanding build holds main and what it reaches.
-    assert_eq!(lines("tests/errors/E0807_float_text.anv"), [4, 9, 10, 11, 12, 13, 14]);
-    let (_, v) = check_json_with("tests/errors/E0807_float_text.anv", &["--freestanding"]);
+    // The generic's `env` once, naming the instance it is reported for, and main's `args`; not
+    // `words`, which nothing calls, nor the test: a freestanding build holds main and what it reaches.
+    assert_eq!(lines("tests/errors/E0807_reach.anv"), [4, 13]);
+    let (_, v) = check_json_with("tests/errors/E0807_reach.anv", &["--freestanding"]);
     let note = &v["diagnostics"][0]["notes"][0]["message"];
-    assert!(note.as_str().unwrap().starts_with("in `show[f64]`, used at "), "{v}");
+    assert!(note.as_str().unwrap().starts_with("in `tagged[f64]`, used at "), "{v}");
     // A hosted build has them all.
     assert!(check_json("tests/errors/E0807_host_only.anv").0);
-    let out = anvil(&["check", "tests/errors/E0807_float_text.anv"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(check_json("tests/errors/E0807_reach.anv").0);
 }
 
 #[test]

@@ -19,10 +19,6 @@ const EMBED_HOST: &str = include_str!("../runtime/anvil_embed_host.c");
 /// The runtime functions only anvil_host.c defines, and what a program uses that needs them. A
 /// freestanding build has none of them (docs/SPEC.md, "Freestanding builds").
 pub const HOST_ONLY: &[(&str, &str)] = &[
-    ("anvil_str_from_f64", "floats as text"),
-    ("anvil_print_f64", "floats as text"),
-    ("anvil_f64_fixed", "floats as text"),
-    ("anvil_str_parse_f64", "floats as text"),
     ("anvil_args", "args"),
     ("anvil_env", "env"),
     ("anvil_read_stdin", "stdin"),
@@ -320,7 +316,7 @@ int main(void) {
             seen += 1;
             lacking += !checker.is_empty() as usize;
         }
-        assert!(seen > 200 && lacking > 30, "{seen} programs, {lacking} lacking something");
+        assert!(seen > 200 && lacking >= 5, "{seen} programs, {lacking} lacking something");
     }
 
     /// A freestanding build linked with no C library at all (`-nostdlib -static`) against

@@ -77,11 +77,10 @@ pub fn freestanding_errors(program: &ir::Program) -> Vec<Diagnostic> {
     freestanding_uses(program)
         .iter()
         .map(|h| {
-            let yet = if h.feature == "floats as text" { " yet" } else { "" };
             let mut d = Diagnostic::new(
                 "E0807",
                 h.span,
-                format!("{} needs {}, which a freestanding build does not have{yet}", h.what, h.needs),
+                format!("{} needs {}, which a freestanding build does not have", h.what, h.needs),
             );
             d.file = h.file;
             match &h.instance {

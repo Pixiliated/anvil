@@ -38,8 +38,11 @@ const TEXT: (&str, &str) = ("text", "");
 const PRINTING: (&str, &str) = ("printing", "");
 const FILES: (&str, &str) = ("reading and writing files", "");
 
-/// The group of a symbol that is not one of the program's functions.
+/// The group of a symbol that is not one of the program's functions. A runtime function one of
+/// its files defines for another has the runtime's prefix, `anvil_rt_` (anvil_platform.h), and is
+/// read without it: since v0.108 copying an array showed as the C library on Linux.
 fn group_of(name: &str) -> (&'static str, &'static str) {
+    let name = name.strip_prefix("anvil_rt_").unwrap_or(name);
     let starts = |prefixes: &[&str]| prefixes.iter().any(|p| name.starts_with(p));
     if matches!(
         name,
@@ -423,4 +426,16 @@ pub fn hot(root: &Path, file: &str, input: &ProgramInput, release: bool) -> Repo
         }
     }
     Report::ok(v, text)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn runtime_symbols_are_grouped_with_or_without_their_prefix() {
+        for name in ["retain_elements", "anvil_rt_retain_elements"] {
+            assert_eq!(super::group_of(name), super::COPYING, "{name}");
+        }
+        assert_eq!(super::group_of("anvil_rt_format_f64"), super::TEXT);
+        assert_eq!(super::group_of("anvil_rt_xmalloc"), super::OBJECTS);
+    }
 }

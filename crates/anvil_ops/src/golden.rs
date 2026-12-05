@@ -1290,8 +1290,7 @@ fn check_golden(
 pub(crate) fn lacks_freestanding(program: &Program) -> Option<String> {
     let used: Vec<&str> = anvil_front::freestanding_uses(program).iter().map(|h| h.feature).collect();
     // In one order, so the same lack always reads the same.
-    let features: Vec<&str> =
-        ["args", "env", "stdin", "files", "floats as text"].into_iter().filter(|f| used.contains(f)).collect();
+    let features: Vec<&str> = ["args", "env", "stdin", "files"].into_iter().filter(|f| used.contains(f)).collect();
     if features.is_empty() {
         return None;
     }

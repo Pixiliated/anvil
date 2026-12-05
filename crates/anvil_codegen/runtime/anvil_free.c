@@ -3,7 +3,7 @@
  * the program's C, it makes a program that needs nothing but those hooks.
  *
  * What it leaves out, a freestanding program cannot use (the checker says so, E0807): files,
- * args, env, stdin, and floats as text. parallel_map runs in order on the caller's core, which
+ * args, env and stdin. Floats as text are anvil_core.c's, as in every build. parallel_map runs in order on the caller's core, which
  * the specification already allows: its result is the same. */
 #define ANVIL_DEFINES_MEMORY
 #include "anvil_platform.h"
@@ -173,6 +173,14 @@ void anvil_print_i64(int64_t v, int64_t stream) {
 }
 
 void anvil_print_bool(int64_t v, int64_t stream) { put(stream, v ? "true\n" : "false\n", v ? 5 : 6); }
+
+/* `unit` is the text after the digits: "" or " m/s". */
+void anvil_print_f64(double v, const AnvStr *unit, int64_t stream) {
+    char buf[32];
+    put(stream, buf, (size_t)format_f64(v, buf));
+    put(stream, unit->bytes, (size_t)unit->len);
+    put(stream, "\n", 1);
+}
 
 /* ---- what the core asks of the system (anvil_platform.h) ---- */
 

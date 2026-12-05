@@ -432,7 +432,7 @@ What the fastest programs in other languages do with bytes, written so an agent 
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
 ## M108: Floats as text without libc (v0.109)
-- [ ] Shortest round-trip printing and correctly rounded parsing in anvil_core.c, every backend
+- [x] Shortest round-trip printing and correctly rounded parsing in anvil_core.c, every backend
   agreeing with the interpreter; floats as text allowed in freestanding builds
 
 ## M107: Freestanding builds (v0.108)
