@@ -421,6 +421,7 @@ fn lint_names() -> [str] {
         "recursion",
         "float",
         "allocating",
+        "unbounded",
         "hardware",
     ];
 }

@@ -5237,6 +5237,7 @@ fn allowed(decls: [Node]) -> [X] {
         "recursion",
         "float",
         "allocating",
+        "unbounded",
         "hardware",
     ];
     for a in decls {

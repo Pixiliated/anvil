@@ -431,6 +431,14 @@ What the fastest programs in other languages do with bytes, written so an agent 
 - [x] Left for next: an arm of several variants binding the field they share; `+` on arrays (asked
   twice); goldens of output that is not UTF-8 compare it as text (all in v0.57)
 
+## M114: Bounds held in the tests (v0.115)
+Every `steps` bound checked somewhere, including on code over memory and devices that generated
+arguments cannot stand in for.
+- [x] `verify` holds each call its tests make of a bounded function to its `steps` and `allocs`
+  bounds, worked out apart from the run so its counts do not change; a call over is a `contract`
+  finding naming the test and the call, and a function checked only there is `tested`
+- [x] Kernel lint `unbounded`: a pub or exported function of a kernel module with no `steps` bound
+
 ## M113: Owned parameters (v0.114)
 Hot state in Anvil arrays: a function that owns an array may change it in `noalloc` code, and the
 compiler proves no write copies it.

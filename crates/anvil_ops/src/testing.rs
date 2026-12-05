@@ -67,6 +67,9 @@ pub(crate) fn run_all(
 ) -> Vec<Ran> {
     (0..program.tests.len())
         .map(|i| {
+            if let Some(b) = rec.as_deref_mut().and_then(|r| r.bounds.as_mut()) {
+                b.test = i;
+            }
             let mut r =
                 run_one(program, i, cases, seed, Some(max_steps.unwrap_or(TEST_STEPS)), rec.as_deref_mut(), ffi, root);
             if r.stopped && max_steps.is_none() {
@@ -189,7 +192,6 @@ pub(crate) enum Checked {
     Unmade {
         message: String,
     },
-    /// It kept its steps bound on every call, but its steps grow faster than the bound does.
     /// It kept its bounds on every call, but what one bounds (`clause`, in `unit`) grows faster
     /// than the bound does.
     Outgrows {
@@ -197,6 +199,22 @@ pub(crate) enum Checked {
         unit: &'static str,
         used: String,
         bound: String,
+    },
+    /// Generated arguments could not check it (why), but every call the tests made kept its bounds.
+    Tested {
+        why: &'static str,
+        calls: u64,
+    },
+    /// A call the tests made used more than its bound: `clause` (in `unit`), in test `test`, its
+    /// `call`th call there, for `inputs` when they are plain values.
+    Exceeded {
+        clause: &'static str,
+        unit: &'static str,
+        used: u64,
+        bound: u64,
+        test: String,
+        call: u64,
+        inputs: Option<String>,
     },
 }
 
@@ -269,6 +287,51 @@ pub(crate) fn check_contracts(
         out.push((id, checked));
     }
     out
+}
+
+/// `contracts` with what the tests showed of the bounds (`bounds`, recorded while they ran): a call
+/// over its bound breaks the contract, and one generated arguments could not check whose calls in
+/// the tests kept their bounds is `Tested`. A contract broken on generated arguments stays so.
+pub(crate) fn with_tests(
+    program: &Program,
+    contracts: Vec<(FuncId, Checked)>,
+    bounds: &anvil_interp::Bounds,
+) -> Vec<(FuncId, Checked)> {
+    contracts
+        .into_iter()
+        .map(|(id, c)| {
+            let calls = &bounds.funcs[id];
+            let c = match (c, &calls.exceeded) {
+                (c @ Checked::Broken { .. }, _) => c,
+                (_, Some(e)) => {
+                    let f = &program.funcs[id];
+                    let inputs = e.args.as_ref().map(|args| {
+                        let parts: Vec<String> = f
+                            .params
+                            .iter()
+                            .zip(args)
+                            .map(|(p, v)| {
+                                format!("{}: {}", f.locals[*p].name, anvil_interp::show(v, &f.locals[*p].ty, program))
+                            })
+                            .collect();
+                        parts.join(", ")
+                    });
+                    Checked::Exceeded {
+                        clause: e.clause,
+                        unit: if e.clause == "steps" { "steps" } else { "bytes" },
+                        used: e.used,
+                        bound: e.bound,
+                        test: program.tests[e.test].name.clone(),
+                        call: e.call,
+                        inputs,
+                    }
+                }
+                (Checked::Unchecked(why), None) if calls.checked > 0 => Checked::Tested { why, calls: calls.checked },
+                (c, None) => c,
+            };
+            (id, c)
+        })
+        .collect()
 }
 
 /// What the native executable did for one test, run in `root` without input.

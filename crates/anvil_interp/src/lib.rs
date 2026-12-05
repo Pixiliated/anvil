@@ -557,7 +557,53 @@ pub struct Recorder {
     line_from: [u64; 2],
     /// The files the run wrote, when writes are kept in memory, by `memory_file_key`.
     pub written: BTreeMap<String, Rc<Vec<u8>>>,
+    /// Each call of a function with a `steps` or `allocs` bound held to it, when asked for
+    /// (`verify`, over the tests).
+    pub bounds: Option<Bounds>,
 }
+
+/// The `steps` and `allocs` bounds of the calls a run made: what each function's calls used,
+/// against their bounds for their arguments.
+#[derive(Clone, Debug, Default)]
+pub struct Bounds {
+    /// The test running now, by index in `Program::tests`, which a call over its bound names.
+    pub test: usize,
+    /// By FuncId.
+    pub funcs: Vec<BoundCalls>,
+}
+
+/// One function's calls held to its bounds.
+#[derive(Clone, Debug, Default)]
+pub struct BoundCalls {
+    /// Calls whose bounds could be worked out, and so were checked.
+    pub checked: u64,
+    /// The first call over a bound.
+    pub exceeded: Option<Exceeded>,
+    /// The test last counted in, and the calls checked there.
+    in_test: (usize, u64),
+}
+
+/// A call that used more than its bound.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exceeded {
+    /// `steps` or `allocs`.
+    pub clause: &'static str,
+    pub used: u64,
+    pub bound: u64,
+    /// The test it was made in, and which of the function's calls there it was (from 1).
+    pub test: usize,
+    pub call: u64,
+    /// Its arguments, when they are all numbers and truth values (others are not kept: holding
+    /// them would share them, and the call would copy what it changes).
+    pub args: Option<Vec<Value>>,
+}
+
+/// A call's `steps` and `allocs` bounds for its arguments (None where it has none, or it could not
+/// be worked out), and the arguments when they are all plain values.
+type CallBounds = ([Option<u64>; 2], Option<Vec<Value>>);
+
+/// The most steps working out a call's bounds may take; past it the call is not checked.
+const BOUND_STEPS: u64 = 1_000_000;
 
 /// The copies made at one site.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -656,7 +702,14 @@ impl Recorder {
             line: None,
             line_from: [0; 2],
             written: BTreeMap::new(),
+            bounds: None,
         }
+    }
+
+    /// The recorder, also holding each call of a function with a `steps` or `allocs` bound to it.
+    pub fn holding_bounds(mut self, program: &Program) -> Recorder {
+        self.bounds = Some(Bounds { test: 0, funcs: vec![BoundCalls::default(); program.funcs.len()] });
+        self
     }
 
     /// Counts what happened since the last change of line to the line that was running.
@@ -1882,12 +1935,17 @@ impl<'p, 'h> Interp<'p, 'h> {
             return panic("stack overflow: calls nested too deeply");
         }
         self.depth += 1;
+        let bound = self.bounds_for(fid, &args);
+        let at = [self.taken, self.allocated];
         if let Some(r) = &mut self.rec {
             r.enter(fid, &args, [self.taken, self.allocated, self.copied], self.depth, site);
         }
         let line = self.line_now();
         let result = self.call_body(fid, args);
         self.at_line(line);
+        if let (Some(b), Ok(_)) = (bound, &result) {
+            self.hold_to(fid, b, [self.taken - at[0], self.allocated - at[1]]);
+        }
         // A panic leaving a call the test itself made: where in the test (round fourteen's failure
         // named only the panic inside a helper twenty asserts called).
         if self.in_test && self.depth == 1 && !site.is_empty() && self.test_call.is_none() {
@@ -1902,6 +1960,62 @@ impl<'p, 'h> Interp<'p, 'h> {
         }
         self.depth -= 1;
         result
+    }
+
+    /// When the run holds calls to their bounds and `fid` has any: its `steps` and `allocs` bounds
+    /// for `args`, and the arguments when they are all plain values. A bound is worked out apart
+    /// from the run, which counts none of it, and one that cannot be (it panics, or takes too
+    /// long) is not held to.
+    fn bounds_for(&mut self, fid: FuncId, args: &[Value]) -> Option<CallBounds> {
+        let f = &self.program.funcs[fid];
+        if (f.steps.is_none() && f.allocs.is_none())
+            || f.captures.is_some()
+            || f.external.is_some()
+            || !self.rec.as_ref().is_some_and(|r| r.bounds.is_some())
+        {
+            return None;
+        }
+        let saved = (self.taken, self.allocated, self.copied, self.steps_left, self.rec.take(), self.sides.take());
+        self.steps_left = Some(BOUND_STEPS);
+        let mut frame: Vec<Value> = args.to_vec();
+        frame.resize(f.locals.len(), Value::Void);
+        let mut bound = [None, None];
+        for (k, c) in [&f.steps, &f.allocs].into_iter().enumerate() {
+            if let Some(c) = c {
+                bound[k] = self.eval(&c.expr, &mut frame).ok().map(|v| v.as_i64().max(0) as u64);
+            }
+        }
+        drop(frame);
+        (self.taken, self.allocated, self.copied, self.steps_left, self.rec, self.sides) = saved;
+        if bound == [None, None] {
+            return None;
+        }
+        let plain = args.iter().all(|a| matches!(a, Value::I64(_) | Value::F64(_) | Value::Bool(_)));
+        Some((bound, plain.then(|| args.to_vec())))
+    }
+
+    /// Holds a call of `fid` that used `used` (steps, bytes) to `bound`, worked out as it began.
+    fn hold_to(&mut self, fid: FuncId, (bound, args): CallBounds, used: [u64; 2]) {
+        let Some(b) = self.rec.as_mut().and_then(|r| r.bounds.as_mut()) else { return };
+        let test = b.test;
+        let calls = &mut b.funcs[fid];
+        calls.checked += 1;
+        if calls.in_test.0 != test {
+            calls.in_test = (test, 0);
+        }
+        calls.in_test.1 += 1;
+        if calls.exceeded.is_some() {
+            return;
+        }
+        for (k, clause) in ["steps", "allocs"].into_iter().enumerate() {
+            if let Some(most) = bound[k] {
+                if used[k] > most {
+                    calls.exceeded =
+                        Some(Exceeded { clause, used: used[k], bound: most, test, call: calls.in_test.1, args });
+                    return;
+                }
+            }
+        }
     }
 
     /// A call of a `Native` standard function, made directly: None when it is not one, or when the

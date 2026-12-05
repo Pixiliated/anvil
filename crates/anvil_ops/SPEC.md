@@ -426,7 +426,8 @@ A last clause `steps EXPR` bounds the **work** of a call: an `i64` of the parame
 `result`), pure, such as `steps 2 * xs.len() + 3`. A step is what `profile` and `trace` count:
 one statement or one loop iteration, callees included, so the bound is exact and the same on
 every machine. It is a promise checked by `verify`, not at run time: native code does not count
-steps, and both backends must agree. `steps` is a name everywhere else (`var steps: i64` is
+steps, and both backends must agree. `verify` holds it on generated arguments and on every call
+the file's tests make (see the `contract` lint). `steps` is a name everywhere else (`var steps: i64` is
 fine); only after a signature, as the last clause, does it start one. The expression may call
 pure functions (a bound that grows by a factor per level of a search is a helper that stops at
 `i64::MAX`); a bound whose own arithmetic overflows counts that call as one that overflowed.
@@ -1878,6 +1879,13 @@ covered by the files that import it):
   its steps or bytes grow faster than the bound does (quadratic against linear, say), the bound holds
   for the sizes checked but will break for larger ones, and that is a finding too. A function with effects,
   or a function parameter, is not checked (`verify --json` says so in `contracts`).
+  Bounds are also held **in the tests**: while `verify` runs the file's tests, each call of one
+  of its functions with a `steps` or `allocs` bound has the bound worked out from its arguments
+  as it begins (counted apart from the run, which reports what it did before) and is measured
+  against it; a call that uses more is a finding naming the test, which of the function's calls
+  there it was, and its arguments when they are numbers and truth values. So a function generated
+  arguments cannot stand in for, one with effects or over memory made by `raw_region`, has its
+  bounds checked by the tests that call it: `tested` in `verify --json`, with the `calls` checked.
 - **`undocumented`**: a `pub` function, method, struct, enum, interface, unit or constant with no
   doc comment (one doc above a run of constants, one per line with no blank line between, covers
   each of them).
@@ -1892,6 +1900,9 @@ covered by the files that import it):
     runtime either.
   - **`allocating`**: a `pub` or exported function of a kernel module that does not promise
     `noalloc`.
+  - **`unbounded`**: a `pub` or exported function of a kernel module with no `steps` bound: a
+    kernel's entry points must finish in bounded work. The bound is held on generated arguments
+    where they can stand in, and on every call the tests make (see `contract`).
   - **`hardware`**: when `[kernel] hardware` is given, a function in any project file it does not
     list that calls a raw intrinsic itself (a load, store, atomic, `fence`, `pause` or port), so
     raw access stays in the few modules made for it. A layout's accessors and `raw_region` are
@@ -1901,13 +1912,14 @@ covered by the files that import it):
 
 Fix a finding with a test, for `contract` in the function or its contract, and for
 `undocumented` with a doc; where that cannot be, write `allow untested "reason"` (or
-`unreached`, `contract`, `undocumented`, `recursion`, `float`, `allocating`, `hardware`) on its own
+`unreached`, `contract`, `undocumented`, `recursion`, `float`, `allocating`, `unbounded`, `hardware`) on its own
 line before the `fn`. An allow of a kernel lint is stale, too, on a function the lint does not
 apply to. The reason is required, an unknown
 lint or a repeated allow is an error, and an allow that switches nothing off is reported as
 stale. `verify --json` gives each file's `untested` functions, `unreached` branches,
 `branches` (`total` and `taken`) and `contracts` (each function's status: `held` with the
-cases `checked`, `excluded`, `overflowed` and `beyond`, `broken`, `stopped` or `unchecked`); the review
+cases `checked`, `excluded`, `overflowed` and `beyond`, `broken`, `stopped`, `outgrows`,
+`exceeded` with the `test`, `call` and `bound`, `tested` with the `calls`, or `unchecked`); the review
 sheet sums the branches.
 
 **Mutation testing.** Coverage says what the tests run; `anvil mutate FILE` asks whether they

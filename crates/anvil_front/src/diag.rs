@@ -580,6 +580,13 @@ pub const LINTS: &[(&str, &str)] = &[
          `allow allocating \"why\"` before its `fn`.",
     ),
     (
+        "unbounded",
+        "A pub or exported function of a kernel module with no `steps` bound: a kernel's entry points \
+         must finish in bounded work, and the bound says how much, for its arguments. Add \
+         `steps EXPR` after the signature (`verify` holds it to the bound on generated arguments and \
+         on every call its tests make), or write `allow unbounded \"why\"` before its `fn`.",
+    ),
+    (
         "hardware",
         "A function that calls a raw hardware intrinsic (a load, store, atomic, fence, pause or port) \
          in a project file `[kernel] hardware` in anvil.toml does not list: raw access stays in the \

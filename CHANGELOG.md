@@ -3,6 +3,13 @@
 Each version is one roadmap milestone (docs/ROADMAP.md); docs/DECISIONS.md says why things are
 the way they are.
 
+## 0.115.0
+- `verify` holds every call its tests make of a function with a `steps` or `allocs` bound to the
+  bound, so functions over memory and devices, which generated arguments cannot check, have their
+  bounds checked by their tests (`tested` in `verify --json`). A call over its bound is a
+  `contract` finding naming the test, the call and its arguments; the tests' counts do not change.
+- Kernel lint `unbounded`: a pub or exported function of a kernel module with no `steps` bound.
+
 ## 0.114.0
 - Owned parameters: `fn step(var s: State) -> State noalloc` takes `s` handed over, unshared (the
   call copies in the caller what is shared), so `s.items[i] = v` writes in place, and noalloc code

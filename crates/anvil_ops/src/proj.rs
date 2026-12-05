@@ -445,11 +445,14 @@ fn verify_file(
     let (results, mut ran, mut reached, contracts) = anvil_interp::run_on_big_stack(move || {
         let mut ran = vec![false; p2.funcs.len()];
         let mut reached = vec![false; p2.branches.len()];
-        let mut rec = Recorder::new(&p2);
+        // Every call the tests make of a function with a bound is held to it, which reaches the
+        // functions generated arguments cannot stand in for: those over memory and devices.
+        let mut rec = Recorder::new(&p2).holding_bounds(&p2);
         let results =
             crate::testing::run_all(&p2, crate::PROPERTY_CASES, 0, max_steps, Some(&mut rec), &mut ffi, &root2);
         mark_ran(&mut ran, &mut reached, &Counts::of(&rec));
         let contracts = crate::testing::check_contracts(&p2, max_steps, &mut ffi, &root2);
+        let contracts = crate::testing::with_tests(&p2, contracts, rec.bounds.as_ref().expect("held above"));
         (results, ran, reached, contracts)
     });
     let mut test_failures = 0;
@@ -606,6 +609,24 @@ fn contract_findings(
         let fix = "fix the function or its contract, or write `allow contract \"why\"` before it";
         let json = match result {
             Checked::Unchecked(why) => json!({ "function": name, "status": "unchecked", "why": why }),
+            Checked::Tested { why, calls } => {
+                json!({ "function": name, "status": "tested", "why": why, "calls": calls })
+            }
+            Checked::Exceeded { clause, unit, used, bound, test, call, inputs } => {
+                if !allowed {
+                    let nth = ordinal(call);
+                    let args = inputs.as_ref().map(|i| format!(", for {i}")).unwrap_or_default();
+                    add(
+                        "contract",
+                        format!("`{name}` used {used} {unit} in test \"{test}\" (its {nth} call there{args}), over its {clause} bound of {bound}; {fix}"),
+                        at.clone(),
+                    );
+                }
+                json!({
+                    "function": name, "status": "exceeded", "clause": clause, unit: used, "bound": bound,
+                    "test": test, "call": call, "inputs": inputs,
+                })
+            }
             Checked::Held { checked, excluded, overflowed, beyond } => {
                 if allowed && checked > 0 {
                     add("allow", format!("`{name}` keeps its contract on every generated input, so its `allow contract` is stale: remove it"), at.clone());
@@ -664,6 +685,18 @@ fn contract_findings(
         out.push(json);
     }
     out
+}
+
+/// `n` as an ordinal: 1st, 2nd, 3rd, 4th, 11th, 21st.
+fn ordinal(n: u64) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
 }
 
 /// An offset on the first line of the run of `const` lines, with no blank line between, that the
@@ -798,7 +831,8 @@ fn kernel_findings(
         let verdicts = [("recursion", kernel, recursion), ("float", kernel, float), ("hardware", walled, hardware)];
         judge(&name, &allows, format!("{l}:{c}"), &verdicts);
     }
-    // `allocating` reads the declarations: noalloc is a promise of the signature.
+    // `allocating` and `unbounded` read the declarations: noalloc and steps are promises of the
+    // signature.
     let Ok(ast) = anvil_front::parse(src) else { return };
     for item in &ast.items {
         let Item::Fn(f) = item else { continue };
@@ -818,9 +852,18 @@ fn kernel_findings(
                 if f.public { "pub" } else { "exported" }
             )
         });
+        let unbounded = (entry && f.steps.is_none()).then(|| {
+            format!(
+                "`{name}` is {} and has no `steps` bound, and a kernel module's entry points must finish in \
+                 bounded work: add `steps EXPR` after its signature (verify holds it to that on generated \
+                 arguments and on every call its tests make), or write `allow unbounded \"why\"` before it",
+                if f.public { "pub" } else { "exported" }
+            )
+        });
         let allows: Vec<String> = f.allows.iter().map(|a| a.lint.name.clone()).collect();
         let (l, c) = src.line_col(f.name.span.start);
-        judge(&name, &allows, format!("{l}:{c}"), &[("allocating", kernel && entry, fires)]);
+        let verdicts = [("allocating", kernel && entry, fires), ("unbounded", kernel && entry, unbounded)];
+        judge(&name, &allows, format!("{l}:{c}"), &verdicts);
     }
 }
 

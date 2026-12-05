@@ -877,6 +877,22 @@ Short records of choices that are not obvious from the code. Newest last.
   statements; a line is what `profile` shows anyway, and the read in a loop's next round is named
   as that.
 
+## M114
+
+- **Bounds are checked where the code runs.** Generated arguments cannot stand in for memory or a
+  device, so a function over either had its bounds checked nowhere. The tests already run it over
+  simulated memory, so `verify` holds each of their calls to its bounds: what was a promise of the
+  signature is now checked on the inputs that matter, and a kernel can require one on each entry
+  point (`unbounded`) knowing it means something.
+- **Off the books, and only in verify.** A bound is worked out with the run's counters, step limit
+  and recorder put aside, so the steps and bytes the tests report, and their usage goldens, are
+  what they were. `anvil test` does not hold bounds, as native code does not count steps, and a
+  test must pass or fail alike on both backends.
+- **The first call over is named, not shown in full.** Keeping every call's arguments in case it
+  breaks its bound would hold a second reference to each array, so the call would copy what it
+  changes in place; they are kept only when they are all numbers and truth values, and the
+  finding names the test and which of the function's calls there it was.
+
 ## M113
 
 - **Ownership is a parameter's, proven where it is used.** A write in `noalloc` code copies only

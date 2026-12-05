@@ -1047,7 +1047,7 @@ fn kernel_lints_hold_kernel_modules_and_hardware_files() {
             (s("check"), s("file"), s("at"), s("message"))
         })
         // The kernel lints and stale allows; the fresh project's usage, API and docs are its own.
-        .filter(|f| ["recursion", "float", "allocating", "hardware", "allow"].contains(&f.0.as_str()))
+        .filter(|f| ["recursion", "float", "allocating", "unbounded", "hardware", "allow"].contains(&f.0.as_str()))
         .collect();
     let has = |check: &str, file: &str, at: &str, words: &str| {
         open.iter().any(|(c, f, a, m)| c == check && f == file && a == at && m.contains(words))
@@ -1055,6 +1055,8 @@ fn kernel_lints_hold_kernel_modules_and_hardware_files() {
     assert!(has("recursion", "src/core.anv", "1:8", "(depth -> depth)"), "{open:?}");
     assert!(has("float", "src/core.anv", "8:8", "`half` uses f64"), "{open:?}");
     assert!(has("allocating", "src/core.anv", "12:8", "`grown` is pub and does not promise noalloc"), "{open:?}");
+    assert!(has("unbounded", "src/core.anv", "12:8", "`grown` is pub and has no `steps` bound"), "{open:?}");
+    assert!(has("unbounded", "src/core.anv", "1:8", "`depth` is pub"), "{open:?}");
     assert!(has("hardware", "src/core.anv", "16:4", "`peek` calls `load64`"), "{open:?}");
     assert!(has("allow", "src/core.anv", "29:4", "`allow float`"), "{open:?}");
     assert!(has("hardware", "src/app.anv", "8:4", "`byte` calls `load8`"), "{open:?}");
@@ -1063,11 +1065,84 @@ fn kernel_lints_hold_kernel_modules_and_hardware_files() {
         !open.iter().any(|o| o.3.contains("`walk`") || o.3.contains("`count`") || o.1 == "src/mmio.anv"),
         "{open:?}"
     );
-    assert_eq!(open.len(), 6, "{open:?}");
+    // depth, half and grown are pub with no steps bound.
+    assert_eq!(open.len(), 9, "{open:?}");
     // The lists name project files.
     p.write("anvil.toml", "[project]\nname = \"k\"\nfiles = [\"src/*.anv\"]\n\n[kernel]\nfiles = [\"lib/core.anv\"]\n");
     let out = p.anvil(&["verify"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("[kernel] files `lib/core.anv` matches no file"), "{out:?}");
+}
+
+#[test]
+fn bounds_are_held_on_every_call_the_tests_make() {
+    // Generated arguments cannot stand in for memory, so these bounds are checked only where the
+    // tests call the functions: `total`'s holds, `slow`'s is broken on its second call.
+    let p = Scratch::new("bounds_in_tests");
+    p.write("anvil.toml", "[project]\nname = \"k\"\nfiles = [\"src/*.anv\"]\n\n[kernel]\nfiles = [\"src/k.anv\"]\n");
+    p.write(
+        "src/k.anv",
+        r#"/// The sum of the first `n` words at `base`.
+pub fn total(base: i64, n: i64) -> i64 uses hw noalloc
+    steps 10 * n + 10
+{
+    var sum: i64 = 0;
+    for i in 0..n {
+        sum = sum + load64(base + 8 * i);
+    }
+    return sum;
+}
+
+/// The same, promising too little.
+pub fn slow(base: i64, n: i64) -> i64 uses hw noalloc
+    steps n + 3
+{
+    var sum: i64 = 0;
+    for i in 0..n {
+        sum = sum + load64(base + 8 * i);
+    }
+    return sum;
+}
+
+test "tables" uses hw {
+    let t: i64 = raw_region(64);
+    assert(total(base: t, n: 4) == 0 && total(base: t, n: 8) == 0);
+    assert(slow(base: t, n: 0) == 0 && slow(base: t, n: 3) == 0);
+}
+"#,
+    );
+    let v = json_of(&p.anvil(&["verify", "--json"]));
+    let file = v["files"].as_array().unwrap().iter().find(|f| f["file"] == "src/k.anv").unwrap().clone();
+    let contract =
+        |name: &str| file["contracts"].as_array().unwrap().iter().find(|c| c["function"] == name).unwrap().clone();
+    let total = contract("total");
+    assert_eq!(total["status"], "tested", "{total}");
+    assert_eq!(total["calls"], 2, "{total}");
+    let slow = contract("slow");
+    assert_eq!(slow["status"], "exceeded", "{slow}");
+    assert_eq!(
+        (slow["test"].as_str(), slow["call"].as_u64(), slow["bound"].as_u64()),
+        (Some("tables"), Some(2), Some(6))
+    );
+    let found: Vec<String> = v["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["check"] == "contract" || f["check"] == "unbounded")
+        .map(|f| f["message"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("`slow` used 9 steps in test \"tables\" (its 2nd call there, for base: "), "{found:?}");
+    assert!(found[0].contains(", n: 3), over its steps bound of 6"), "{found:?}");
+    // With a bound that holds, nothing is found; the counts the tests report are what they were.
+    let before = file["usage"].clone();
+    p.write(
+        "src/k.anv",
+        &std::fs::read_to_string(p.0.join("src/k.anv")).unwrap().replace("steps n + 3", "steps 10 * n + 10"),
+    );
+    let v = json_of(&p.anvil(&["verify", "--json"]));
+    assert!(!v["open"].as_array().unwrap().iter().any(|f| f["check"] == "contract"), "{v}");
+    let file = v["files"].as_array().unwrap().iter().find(|f| f["file"] == "src/k.anv").unwrap().clone();
+    assert_eq!(file["usage"], before);
 }
 
 #[test]
